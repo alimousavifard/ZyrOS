@@ -123,33 +123,33 @@ pub const PROD_INIT_SLEEP_TICKS: u64 = 32;
 /// write probe, -ENOSYS probe.
 #[allow(dead_code)]
 pub const PROD_RESUMES_TOTAL: u64 = 4;
-/// NV-02 init script: GATE-02b script, then spawn(-ENOENT),
-/// wait(-ECHILD), 8 spawn/exit-7/wait cycles, one fault child
-/// spawn/wait, then 7 concurrent children, one spawn(-EAGAIN) at
-/// the cap, 7 waits, exit(0). 42 init syscalls in total.
+/// Init script through NV-04: GATE-02b script, NV-02
+/// spawn/wait cycles and cap proof, NV-03 console/IPC script,
+/// then malformed-ELF spawn (-EINVAL), ELF workload spawn/wait
+/// (exit 42), console shutdown, exit(0). 62 init syscalls.
 #[allow(dead_code)]
-pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 59;
-/// Children spawned in the NV-02 production script.
-pub const PROD_CHILDREN: u64 = 19;
-/// Spawn attempts (16 ok + unknown image + at-cap).
+pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 62;
+/// Children spawned in the production script (through NV-04).
+pub const PROD_CHILDREN: u64 = 20;
+/// Spawn attempts (20 ok + unknown + at-cap + malformed ELF).
 #[allow(dead_code)]
-pub const PROD_SPAWN_ATTEMPTS: u64 = 21;
-/// Wait calls (16 reaping + one -ECHILD probe).
+pub const PROD_SPAWN_ATTEMPTS: u64 = 23;
+/// Wait calls (20 reaping + one -ECHILD probe).
 #[allow(dead_code)]
-pub const PROD_WAIT_CALLS: u64 = 20;
-/// Resumable-syscall + wait-block transitions: init resumes
-/// (getpid/write/-EFAULT/-ENOSYS, 18 spawn attempts, -ECHILD wait,
-/// immediate waits) plus child getpid resumes (16), with each
-/// blocking wait counted instead of its resume.
-pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 253;
-/// NV-03 total user syscalls in the production script
-/// (init 59 + exit-7/fault children 31 + console 25 +
-/// ping/producer 79 + pong/consumer 80).
+pub const PROD_WAIT_CALLS: u64 = 21;
+/// Resumable-syscall + wait/ipc-block transitions across
+/// init and children; each blocking wait/recv counted
+/// instead of its resume. NV-04 adds 7 (malformed spawn,
+/// ELF spawn/wait, ELF getpid/write, console recv/write).
+pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 260;
+/// Total user syscalls in the production script through
+/// NV-04 (init 62 + exit-7/fault children 31 + console 27 +
+/// ping/producer 79 + pong/consumer 80 + ELF workload 3).
 #[allow(dead_code)]
-pub const PROD_SYSCALLS_TOTAL: u64 = 274;
-/// Entity exits: 4 workers + init + 16 children (fault kill
+pub const PROD_SYSCALLS_TOTAL: u64 = 282;
+/// Entity exits: 4 workers + init + 20 children (fault kill
 /// counts as an exit transition).
-pub const PROD_EXITS_TOTAL: u64 = 24;
+pub const PROD_EXITS_TOTAL: u64 = 25;
 /// Exact production yield total across all five entities.
 pub const PROD_YIELDS_TOTAL: u64 = PROD_WORKERS * PROD_WORKER_YIELDS + PROD_INIT_YIELDS;
 /// Exact production sleep/wake total across all five entities.
@@ -1563,6 +1563,8 @@ pub struct ProdSnapshot {
     pub console_injected_bytes: u64,
     pub console_serial_bytes: u64,
     pub console_polls: u64,
+    pub elf_loads: u64,
+    pub elf_rejects: u64,
 }
 
 #[cfg(test)]
@@ -2039,10 +2041,10 @@ mod tests {
                     children_live -= 1;
                     exited += 1;
                 }
-            } else if init_resumes < 63 {
-                // Init resumes 63 + child resumes 19*10 = 253
-                // resumes/wait/ipc blocks; the first 19 init
-                // resumes create the 19 children.
+            } else if init_resumes < 60 {
+                // Init resumes 60 + child resumes 20*10 = 260
+                // resumes/wait/ipc blocks; the first 20 init
+                // resumes create the 20 children.
                 if spawned < PROD_CHILDREN && children_live < 7 {
                     table.create(EntityKind::UserProcess).unwrap();
                     spawned += 1;

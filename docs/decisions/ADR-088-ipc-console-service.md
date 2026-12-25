@@ -1,7 +1,10 @@
 # ADR-088 — IPC and console service in normal boot (NV-03)
 
-Status: candidate pending exact-commit CI with all 34 smoke
-profiles. WBS `ZYR.02.03` and `ZYR.03.03`. Version stays
+Status: accepted. PR #26; CI Run #440 failed only on
+the `lapic-expiry` host flake, Run #441 on a stale
+`[RT-INIT-WRITE]` pin in the APIC replay checker
+(fixed), Run #442 passed (5m13s, all 34 profiles),
+Governance green; squash-merged as `46297a7`. WBS `ZYR.02.03` and `ZYR.03.03`. Version stays
 0.0.80. Default ELF (local release build): 574,480 B, sha256
 `dd1fdd8eea05046bf4e48c2e7cf92ef70851cccaf0436435824d6bbf16781363`.
 

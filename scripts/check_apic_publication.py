@@ -878,6 +878,11 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
                 f"normal boot wrong {prefix} count")
     require(normal.count("[RT-INIT-WRITE]") == 2,
             "normal boot wrong [RT-INIT-WRITE] count")
+    # NV-04: exactly one ELF load and one malformed-ELF
+    # rejection in normal boot (ADR-089).
+    require(normal.count("[RT-ELF-LOAD]") == 1
+            and normal.count("[RT-ELF-REJECT]") == 1,
+            "normal boot wrong [RT-ELF-*] count")
     require(normal.count("[RT-LOAD]") == 5
             and normal.count("[RT-WAKE]") == 8
             and "[RT-FAIL]" not in normal and "[RT-SKIP]" not in normal

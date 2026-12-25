@@ -113,11 +113,15 @@ ABI v0.2) is accepted: PR #25, CI Runs #435/#436/#437
 failed only on the `lapic-expiry` host flake, Run #438
 passed (5m3s, all 34 profiles) with the Governance check
 green, squash-merged as `b5310da`. NV-03 IPC + console
-service (ADR-088, ABI v0.3) is the next candidate and
-awaits CI: bounded directed channels with spawn grants,
-ping-pong and producer/consumer proofs, a console service
-owning serial output, and COM1-polled input via a labelled
-injected script. Node v0 is not complete.
+service (ADR-088, ABI v0.3) is accepted: PR #26, CI
+Run #440 failed only on the `lapic-expiry` host flake,
+Run #441 on a stale `[RT-INIT-WRITE]` checker pin
+(fixed), Run #442 passed (5m13s, all 34 profiles) with
+the Governance check green, squash-merged as `46297a7`.
+NV-04 ELF loader (ADR-089) is the next candidate and
+awaits CI: static non-PIE ELF64, PT_LOAD only, W^X
+enforced, classed malformed rejection, an ELF workload
+spawned by init in normal boot. Node v0 is not complete.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.

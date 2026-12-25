@@ -1,3 +1,26 @@
+## NV-04 — ELF loader in normal boot
+
+- `feat(runtime): add ELF loader in normal boot (NV-04)`
+- Based on `46297a7` on `main`. NV-03 accepted: PR #26;
+  CI Run #440 failed only on the `lapic-expiry` host
+  flake; Run #441 failed on a stale `[RT-INIT-WRITE]`
+  count pin in the APIC replay checker (fixed); Run #442
+  passed (5m13s, all 34 profiles), Governance check
+  green; squash-merged `46297a7`. Acceptance recorded in
+  STATUS, README, PROJECT_COMPLETION, WBS, ADR-088/089
+  and the decisions index.
+- NV-04 (ADR-089, no new profile; count stays 34; no
+  `ci.yml` change): static non-PIE ELF64 loader, PT_LOAD
+  only, W^X enforced, fixed-order validation classes,
+  placement in the existing code/data child window
+  (10-frame claim unchanged), entry ABI v1, embedded
+  ELF workload image 6 (console write, exit 42) and
+  malformed RWX twin image 7 rejected at spawn with
+  `-EINVAL` and no frame claim. Host parser in
+  `src/process.rs` reuses its `MODEL=` step; Python
+  mutation suite mirrors every class; checkers replay
+  exact `[RT-ELF-LOAD]`/`[RT-ELF-REJECT]` records.
+
 ## NV-03 — IPC and console service in normal boot
 
 - `feat(runtime): add IPC and console service in normal boot (NV-03)`

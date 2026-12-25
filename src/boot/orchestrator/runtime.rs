@@ -742,6 +742,8 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         console_injected_bytes: snapshot.console_injected_bytes,
         console_serial_bytes: snapshot.console_serial_bytes,
         init_write_epipe: snapshot.init_write_epipe,
+        elf_loads: snapshot.elf_loads,
+        elf_rejects: snapshot.elf_rejects,
         buddy_delta_frames: buddy_delta,
         init_preemptions: snapshot.preempts[4],
         init_dispatches: snapshot.init_dispatches,
@@ -893,6 +895,8 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (" console_injected_bytes=", snapshot.console_injected_bytes),
         (" console_serial_bytes=", snapshot.console_serial_bytes),
         (" console_polls=", snapshot.console_polls),
+        (" elf_loads=", snapshot.elf_loads),
+        (" elf_rejects=", snapshot.elf_rejects),
     ] {
         serial::write_str(key);
         serial::write_dec_u64(value);

@@ -67,16 +67,16 @@ use crate::memory::{
     PhysicalFrameAllocator, VirtualAddress,
 };
 use crate::process::{
-    authorize_event, checksum_fnv1a64, is_authorized_kill, is_authorized_production_kill,
-    leaf_is_writable_user, process_magic, validate_write_range, write_page_span, Expectations,
-    IpcError, IpcTable, LineDiscipline, LineEvent, PreemptSnapshot, ProcessState, ProcessTable,
-    SpawnError, SpawnTable, UserEvent, UserFrame, WriteRangeError, CHAN_CONSOLE_IN,
-    CHAN_CONSOLE_OUT, CODE_VA, CONSOLE_EXPECTED_LINE, CONSOLE_INJECTED, DATA_VA, EAGAIN, EBUSY,
-    ECHILD, EFAULT, EINVAL, ENOENT, ENOSYS, EPERM, EPIPE, EXPECTED_BLOCKER_MASK,
-    EXPECTED_EXIT_CODE, EXTRA_VA, GUARD_VA, IMAGE_CONSOLE, IMAGE_PING, IMAGE_PONG, IPC_MSG_BYTES,
-    PREEMPT_MIN, QUANTUM_TICKS, SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP, SYS_EXIT, SYS_GETPID,
-    SYS_RECV, SYS_SEND, SYS_SLEEP, SYS_SPAWN, SYS_WAIT, SYS_WRITE, SYS_YIELD, WAIT_KILL_BASE,
-    WINDOW_END,
+    authorize_event, checksum_fnv1a64, elf_image_bytes, is_authorized_kill,
+    is_authorized_production_kill, leaf_is_writable_user, parse_elf, process_magic,
+    validate_write_range, write_page_span, Expectations, IpcError, IpcTable, LineDiscipline,
+    LineEvent, PreemptSnapshot, ProcessState, ProcessTable, SpawnError, SpawnTable, UserEvent,
+    UserFrame, WriteRangeError, CHAN_CONSOLE_IN, CHAN_CONSOLE_OUT, CODE_VA, CONSOLE_EXPECTED_LINE,
+    CONSOLE_INJECTED, DATA_VA, EAGAIN, EBUSY, ECHILD, EFAULT, EINVAL, ENOENT, ENOSYS, EPERM, EPIPE,
+    EXPECTED_BLOCKER_MASK, EXPECTED_EXIT_CODE, EXTRA_VA, GUARD_VA, IMAGE_CONSOLE, IMAGE_PING,
+    IMAGE_PONG, IPC_MSG_BYTES, PREEMPT_MIN, QUANTUM_TICKS, SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP,
+    SYS_EXIT, SYS_GETPID, SYS_RECV, SYS_SEND, SYS_SLEEP, SYS_SPAWN, SYS_WAIT, SYS_WRITE, SYS_YIELD,
+    WAIT_KILL_BASE, WINDOW_END,
 };
 
 const PAGE_BYTES: u64 = 4096;
@@ -1972,6 +1972,8 @@ mod unified_guest {
         write_epipe: u64,
         console_out_msgs: u64,
         console_out_bytes: u64,
+        elf_loads: u64,
+        elf_rejects: u64,
         line: LineDiscipline,
         input_armed: bool,
         input_done: bool,
@@ -4047,6 +4049,8 @@ mod unified_guest {
                 write_epipe: 0,
                 console_out_msgs: 0,
                 console_out_bytes: 0,
+                elf_loads: 0,
+                elf_rejects: 0,
                 line: LineDiscipline::new(),
                 input_armed: false,
                 input_done: false,
@@ -4785,6 +4789,8 @@ mod unified_guest {
                 write_epipe: 0,
                 console_out_msgs: 0,
                 console_out_bytes: 0,
+                elf_loads: 0,
+                elf_rejects: 0,
                 line: LineDiscipline::new(),
                 input_armed: false,
                 input_done: false,
@@ -4856,6 +4862,29 @@ mod unified_guest {
             };
             match pending {
                 Pending::Spawn { image, grants } => {
+                    // NV-04: ELF images validate before any
+                    // frame claim; a malformed image is a
+                    // classed -EINVAL for init, never a boot
+                    // failure, and claims no Buddy frames.
+                    let elf = match elf_image_bytes(image) {
+                        Some(bytes) => match parse_elf(bytes) {
+                            Ok(parsed) => Some((bytes, parsed)),
+                            Err(error) => {
+                                let context = ctx();
+                                context.elf_rejects += 1;
+                                context.user_frames[0].rax = (-EINVAL) as u64;
+                                serial::write_str("[RT-ELF-REJECT] image=");
+                                serial::write_dec_u64(image);
+                                serial::write_str(" class=");
+                                serial::write_str(error.as_str());
+                                serial::write_str(" errno=");
+                                serial::write_dec_u64(EINVAL as u64);
+                                serial::write_str(" frames=0\r\n");
+                                return true;
+                            }
+                        },
+                        None => None,
+                    };
                     let buddy_before = match manager.audit() {
                         Ok(accounting) => accounting.free_frames(),
                         Err(_) => return false,
@@ -4914,6 +4943,28 @@ mod unified_guest {
                             physical | 0x7 | NX,
                         );
                     }
+                    if let Some((bytes, parsed)) = elf {
+                        // Segment copy into the claimed code /
+                        // data frames (zeroed above, so the
+                        // memsz tail is bss). Placement was
+                        // validated by parse_elf.
+                        for segment in parsed.segments.iter().filter_map(|s| *s) {
+                            let (frame, page_base) = if segment.vaddr < DATA_VA {
+                                (ccode, CODE_VA)
+                            } else {
+                                (cdata, DATA_VA)
+                            };
+                            // SAFETY: claimed frame via HHDM;
+                            // source is the embedded image table.
+                            unsafe {
+                                core::ptr::copy_nonoverlapping(
+                                    bytes.as_ptr().add(segment.offset as usize),
+                                    (hhdm_offset + frame + (segment.vaddr - page_base)) as *mut u8,
+                                    segment.filesz as usize,
+                                );
+                            }
+                        }
+                    }
                     let (blob_start, blob_end) = match image {
                         crate::process::IMAGE_EXIT7 => (
                             zyros_child_exit7_blob_start as *const () as u64,
@@ -4936,18 +4987,23 @@ mod unified_guest {
                             zyros_child_fault_blob_end as *const () as u64,
                         ),
                     };
-                    if blob_end <= blob_start || blob_end - blob_start >= PAGE_BYTES {
+                    if elf.is_none()
+                        && (blob_end <= blob_start || blob_end - blob_start >= PAGE_BYTES)
+                    {
                         return false;
                     }
                     let blob_len = (blob_end - blob_start) as usize;
                     // SAFETY: kernel-text blob into claimed code
-                    // frame via HHDM; stack fill via HHDM.
+                    // frame via HHDM; stack fill via HHDM. ELF
+                    // images already copied their segments.
                     unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            blob_start as *const u8,
-                            (hhdm_offset + ccode) as *mut u8,
-                            blob_len,
-                        );
+                        if elf.is_none() {
+                            core::ptr::copy_nonoverlapping(
+                                blob_start as *const u8,
+                                (hhdm_offset + ccode) as *mut u8,
+                                blob_len,
+                            );
+                        }
                         for physical in cstacks {
                             core::ptr::write_bytes(
                                 (hhdm_offset + physical) as *mut u8,
@@ -4985,6 +5041,13 @@ mod unified_guest {
                     context.ipc.claim_receivers(pid, grants);
                     context.user_roots[slot] = croot;
                     context.user_frames[slot] = UserFrame::first_entry_preempt(pid);
+                    if let Some((_, parsed)) = elf {
+                        // ELF entry ABI v1: rip = e_entry, the
+                        // rest of first_entry_preempt (rsp, rdi
+                        // pid, rsi magic) is unchanged.
+                        context.user_frames[slot].rip = parsed.entry;
+                        context.elf_loads += 1;
+                    }
                     context.user_frames[0].rax = pid;
                     context.spawn_ok += 1;
                     let buddy_after = match manager.audit() {
@@ -5007,6 +5070,23 @@ mod unified_guest {
                     serial::write_str(" buddy_free_after=");
                     serial::write_dec_u64(buddy_after);
                     serial::write_str("\r\n");
+                    if let Some((bytes, parsed)) = elf {
+                        serial::write_str("[RT-ELF-LOAD] pid=");
+                        serial::write_dec_u64(pid);
+                        serial::write_str(" image=");
+                        serial::write_dec_u64(image);
+                        serial::write_str(" entry=");
+                        serial::write_hex_u64(parsed.entry);
+                        serial::write_str(" segments=");
+                        serial::write_dec_u64(parsed.segment_count as u64);
+                        serial::write_str(" filesz=");
+                        serial::write_dec_u64(parsed.filesz_total());
+                        serial::write_str(" memsz=");
+                        serial::write_dec_u64(parsed.memsz_total());
+                        serial::write_str(" checksum=");
+                        serial::write_hex_u64(checksum_fnv1a64(bytes));
+                        serial::write_str(" frames=10\r\n");
+                    }
                     true
                 }
                 Pending::Reap { pid, slot, status } => {
@@ -5138,16 +5218,16 @@ mod unified_guest {
                 && context.spawn.live_or_zombie() == 1;
             let clean = terminal == 0
                 && table.is_clean_production(ticks)
-                && context.getpid == 20
+                && context.getpid == 21
                 && context.init_syscalls == um::PROD_INIT_SYSCALLS_TOTAL
                 && context.syscalls == um::PROD_SYSCALLS_TOTAL
-                && context.spawn_ok == 19
+                && context.spawn_ok == 20
                 && context.spawn_enoent == 1
                 && context.spawn_eagain == 1
-                && context.wait_ok == 19
+                && context.wait_ok == 20
                 && context.wait_echild == 1
-                && context.reaps == 19
-                && context.child_exits == 18
+                && context.reaps == 20
+                && context.child_exits == 19
                 && context.child_kills == 1
                 && context.enosys == 1
                 && context.write_ok == 2
@@ -5157,7 +5237,7 @@ mod unified_guest {
                 && context.sleep_einval == 0
                 && context.init_faults == 0
                 && context.ipc.send_ok() == 78
-                && context.ipc.recv_ok() == 90
+                && context.ipc.recv_ok() == 91
                 && context.ipc.kernel_sends() == 10
                 && context.ipc.send_eagain() == 1
                 && context.ipc.send_epipe() == 1
@@ -5167,12 +5247,14 @@ mod unified_guest {
                 && context.ipc_recv_efault == 1
                 && context.ipc_recv_einval == 1
                 && context.ipc.all_queues_empty()
-                && context.console_out_msgs == 11
-                && context.console_out_bytes == 40
+                && context.console_out_msgs == 12
+                && context.console_out_bytes == 47
                 && context.console_line_len == CONSOLE_EXPECTED_LINE.len() as u64
                 && context.injected_bytes == CONSOLE_INJECTED.len() as u64
                 && context.serial_bytes == 0
                 && context.console_polls > 0
+                && context.elf_loads == 1
+                && context.elf_rejects == 1
                 && context.input_done;
             let non_clean = (terminal == 1 && context.init_faults == 1) || terminal == 2;
             if !common || !(clean || non_clean) {
@@ -5372,6 +5454,8 @@ mod unified_guest {
             console_injected_bytes: context.injected_bytes,
             console_serial_bytes: context.serial_bytes,
             console_polls: context.console_polls,
+            elf_loads: context.elf_loads,
+            elf_rejects: context.elf_rejects,
         }
     }
 }
@@ -6149,6 +6233,27 @@ zyros_init_blob_fill:
         cmp dword ptr [r12 + 512], 0x74617473
         jne zyros_init_blob_bad
         cmp word ptr [r12 + 516], 0x7375
+        jne zyros_init_blob_bad
+        // NV-04: malformed ELF image 7 (RWX text) -> -EINVAL,
+        // init survives; ELF workload image 6 (send grant
+        // channel 0 = mask 1) writes through the console and
+        // exits 42 computed.
+        mov eax, 5
+        mov edi, 7
+        xor esi, esi
+        int 0x80
+        cmp rax, -22
+        jne zyros_init_blob_bad
+        mov eax, 5
+        mov edi, 6
+        mov esi, 1
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov rdi, rax
+        mov eax, 6
+        int 0x80
+        cmp rax, 42
         jne zyros_init_blob_bad
         // Final console write, shutdown message, reap console.
         mov eax, 1

@@ -1543,8 +1543,8 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
     echo "BOOT DIAGNOSIS: NV-01b wake evidence is not exactly eight records." >&2
     exit 1
   fi
-  # NV-03: IPC + console service evidence counts.
-  for RT_COUNT in '[RT-INIT-WRITE] 2' '[RT-IPC-SEND] 90' '[RT-IPC-RECV] 90' '[RT-CONSOLE-OUT] 11' '[RT-SPAWN] 19' '[RT-REAP] 19'; do
+  # NV-03/NV-04: IPC + console + ELF loader evidence counts.
+  for RT_COUNT in '[RT-INIT-WRITE] 2' '[RT-IPC-SEND] 91' '[RT-IPC-RECV] 91' '[RT-CONSOLE-OUT] 12' '[RT-SPAWN] 20' '[RT-REAP] 20' '[RT-ELF-LOAD] 1' '[RT-ELF-REJECT] 1'; do
     RT_RECORD="${RT_COUNT% *}"
     RT_EXPECTED="${RT_COUNT##* }"
     if [[ "$(grep -Fc "$RT_RECORD" "$SERIAL_LOG" 2>/dev/null || true)" -ne "$RT_EXPECTED" ]]; then
@@ -1554,6 +1554,10 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
   done
   if ! grep -Fq 'ZYROS-CONSOLE-OK' "$SERIAL_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: NV-03 console service raw output is missing." >&2
+    exit 1
+  fi
+  if ! grep -Fq 'elf-ok' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: NV-04 ELF workload console output is missing." >&2
     exit 1
   fi
   if grep -Fq -e '[RT-FAIL]' -e '[RT-SKIP]' -e '[RT-INIT-KILL]' -e '[RT-INIT-LIVE]' "$SERIAL_LOG" 2>/dev/null; then

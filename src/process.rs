@@ -1123,7 +1123,13 @@ impl SpawnTable {
     pub fn check_spawn(&self, image: u64, grants: u64) -> Result<(), SpawnError> {
         if !matches!(
             image,
-            IMAGE_EXIT7 | IMAGE_FAULT | IMAGE_CONSOLE | IMAGE_PING | IMAGE_PONG
+            IMAGE_EXIT7
+                | IMAGE_FAULT
+                | IMAGE_CONSOLE
+                | IMAGE_PING
+                | IMAGE_PONG
+                | IMAGE_ELF
+                | IMAGE_ELF_MALFORMED
         ) {
             return Err(SpawnError::NoEnt);
         }
@@ -1241,6 +1247,392 @@ impl SpawnTable {
         count
     }
 }
+
+/// NV-04 embedded ELF image ids (ADR-089): a valid static
+/// ELF64 workload and a deliberately malformed twin whose text
+/// segment is RWX, so spawn-time rejection is proven in normal
+/// boot without killing init. Blob images remain for
+/// kernel-adjacent services; ELF images load through
+/// `parse_elf` plus the guest segment copy.
+pub const IMAGE_ELF: u64 = 6;
+pub const IMAGE_ELF_MALFORMED: u64 = 7;
+/// ELF loader caps (v0): file size, program headers, PT_LOAD
+/// segments and total mapped memory. The placement window is
+/// the existing child window: each segment lies inside the
+/// code page (RX) or the data page (RW/NX), so a child still
+/// claims exactly 10 Buddy frames.
+pub const ELF_MAX_FILE_BYTES: usize = 8192;
+pub const ELF_MAX_PHDRS: usize = 8;
+pub const ELF_MAX_SEGMENTS: usize = 4;
+pub const ELF_MAX_MEM_BYTES: u64 = 8192;
+/// Exit code the embedded ELF workload computes (sum 1..=8,
+/// plus 6) after getpid and a console write.
+#[allow(dead_code)]
+pub const ELF_EXPECTED_EXIT: u64 = 42;
+/// Message the ELF workload writes through the console
+/// service from its RW segment.
+pub const ELF_MESSAGE: &[u8] = b"elf-ok\n";
+
+/// Why an ELF image was rejected. Every class is a spawn-time
+/// `-EINVAL` with an `[RT-ELF-REJECT]` record; no frames are
+/// claimed and init survives. Validation order is fixed so a
+/// malformed image always reports the same first class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ElfError {
+    /// Shorter than an ELF64 header, or above the file cap.
+    Size,
+    /// Missing `\x7fELF` magic.
+    Magic,
+    /// EI_CLASS is not ELFCLASS64.
+    Class,
+    /// EI_DATA is not little-endian.
+    Data,
+    /// EI_VERSION / e_version / EI_OSABI / e_flags unsupported.
+    Version,
+    /// e_type is not ET_EXEC (PIE/shared objects rejected).
+    Type,
+    /// e_machine is not EM_X86_64.
+    Machine,
+    /// Program-header table bounds, entry size or count.
+    Phdr,
+    /// Non-PT_LOAD header other than PT_NULL (no PT_INTERP or
+    /// PT_DYNAMIC: static images only), or no PT_LOAD at all.
+    PhdrType,
+    /// More PT_LOAD segments than the cap.
+    Segments,
+    /// Segment field violation: flags outside R/W/X, missing
+    /// read, filesz above memsz, zero memsz, file range past
+    /// the image, bad p_align or alignment congruence.
+    Segment,
+    /// Writable and executable segment (W^X violation).
+    Wx,
+    /// Two PT_LOAD memory ranges overlap.
+    Overlap,
+    /// Entry point outside the file-backed part of an
+    /// executable segment.
+    Entry,
+    /// Segment outside the code/data placement pages, an
+    /// executable segment outside the code page, or a writable
+    /// segment outside the data page.
+    Placement,
+}
+
+impl ElfError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Size => "size",
+            Self::Magic => "magic",
+            Self::Class => "class",
+            Self::Data => "data",
+            Self::Version => "version",
+            Self::Type => "type",
+            Self::Machine => "machine",
+            Self::Phdr => "phdr",
+            Self::PhdrType => "phdr-type",
+            Self::Segments => "segments",
+            Self::Segment => "segment",
+            Self::Wx => "wx",
+            Self::Overlap => "overlap",
+            Self::Entry => "entry",
+            Self::Placement => "placement",
+        }
+    }
+}
+
+/// One validated PT_LOAD segment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ElfSegment {
+    pub offset: u64,
+    pub vaddr: u64,
+    pub filesz: u64,
+    pub memsz: u64,
+    /// PF_R=4, PF_W=2, PF_X=1; only R, RX and RW survive.
+    pub flags: u32,
+}
+
+/// A validated ELF64 image: entry point plus PT_LOAD segments
+/// in program-header order. Entry ABI v1 (versioned with this
+/// loader): rsp = STACK_TOP, rdi = pid, rsi = process magic,
+/// no argv/envp/auxv on the stack; other registers zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ElfImage {
+    pub entry: u64,
+    pub segments: [Option<ElfSegment>; ELF_MAX_SEGMENTS],
+    pub segment_count: usize,
+}
+
+impl ElfImage {
+    #[allow(dead_code)]
+    pub fn filesz_total(&self) -> u64 {
+        self.segments
+            .iter()
+            .filter_map(|segment| *segment)
+            .map(|segment| segment.filesz)
+            .sum()
+    }
+
+    #[allow(dead_code)]
+    pub fn memsz_total(&self) -> u64 {
+        self.segments
+            .iter()
+            .filter_map(|segment| *segment)
+            .map(|segment| segment.memsz)
+            .sum()
+    }
+}
+
+fn elf_u16(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
+}
+
+fn elf_u32(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ])
+}
+
+fn elf_u64(bytes: &[u8], offset: usize) -> u64 {
+    let mut value = [0u8; 8];
+    value.copy_from_slice(&bytes[offset..offset + 8]);
+    u64::from_le_bytes(value)
+}
+
+/// Parse and validate a static, non-PIE ELF64 x86-64 image.
+/// Pure and allocation-free: the guest copies each segment's
+/// file bytes into the already-claimed code/data frame at
+/// `vaddr - page_base` and zeroes the memsz tail (bss).
+pub fn parse_elf(bytes: &[u8]) -> Result<ElfImage, ElfError> {
+    if bytes.len() < 64 || bytes.len() > ELF_MAX_FILE_BYTES {
+        return Err(ElfError::Size);
+    }
+    if bytes[0..4] != [0x7f, b'E', b'L', b'F'] {
+        return Err(ElfError::Magic);
+    }
+    if bytes[4] != 2 {
+        return Err(ElfError::Class);
+    }
+    if bytes[5] != 1 {
+        return Err(ElfError::Data);
+    }
+    if bytes[6] != 1 || bytes[7] != 0 || elf_u32(bytes, 20) != 1 || elf_u32(bytes, 48) != 0 {
+        return Err(ElfError::Version);
+    }
+    if elf_u16(bytes, 16) != 2 {
+        return Err(ElfError::Type);
+    }
+    if elf_u16(bytes, 18) != 62 {
+        return Err(ElfError::Machine);
+    }
+    let entry = elf_u64(bytes, 24);
+    let phoff = elf_u64(bytes, 32);
+    let ehsize = elf_u16(bytes, 52);
+    let phentsize = elf_u16(bytes, 54);
+    let phnum = elf_u16(bytes, 56) as usize;
+    if ehsize != 64 || phentsize != 56 || phnum == 0 || phnum > ELF_MAX_PHDRS {
+        return Err(ElfError::Phdr);
+    }
+    let phdr_end = phoff
+        .checked_add((phnum as u64) * 56)
+        .ok_or(ElfError::Phdr)?;
+    if phoff < 64 || phdr_end > bytes.len() as u64 {
+        return Err(ElfError::Phdr);
+    }
+    let mut segments: [Option<ElfSegment>; ELF_MAX_SEGMENTS] = [None; ELF_MAX_SEGMENTS];
+    let mut segment_count = 0usize;
+    let mut mem_total = 0u64;
+    for index in 0..phnum {
+        let base = phoff as usize + index * 56;
+        let p_type = elf_u32(bytes, base);
+        if p_type == 0 {
+            continue; // PT_NULL: ignored, documented.
+        }
+        if p_type != 1 {
+            return Err(ElfError::PhdrType);
+        }
+        if segment_count >= ELF_MAX_SEGMENTS {
+            return Err(ElfError::Segments);
+        }
+        let segment = ElfSegment {
+            flags: elf_u32(bytes, base + 4),
+            offset: elf_u64(bytes, base + 8),
+            vaddr: elf_u64(bytes, base + 16),
+            filesz: elf_u64(bytes, base + 32),
+            memsz: elf_u64(bytes, base + 40),
+        };
+        let align = elf_u64(bytes, base + 48);
+        if segment.flags & !0x7 != 0 || segment.flags & 0x4 == 0 {
+            return Err(ElfError::Segment);
+        }
+        if segment.flags & 0x3 == 0x3 {
+            return Err(ElfError::Wx);
+        }
+        if segment.memsz == 0 || segment.filesz > segment.memsz {
+            return Err(ElfError::Segment);
+        }
+        let file_end = segment
+            .offset
+            .checked_add(segment.filesz)
+            .ok_or(ElfError::Segment)?;
+        if file_end > bytes.len() as u64 {
+            return Err(ElfError::Segment);
+        }
+        if segment.vaddr.checked_add(segment.memsz).is_none() {
+            return Err(ElfError::Segment);
+        }
+        if align > 4096 || (align > 1 && !align.is_power_of_two()) {
+            return Err(ElfError::Segment);
+        }
+        if align > 1 && segment.vaddr % align != segment.offset % align {
+            return Err(ElfError::Segment);
+        }
+        mem_total += segment.memsz;
+        if mem_total > ELF_MAX_MEM_BYTES {
+            return Err(ElfError::Segment);
+        }
+        segments[segment_count] = Some(segment);
+        segment_count += 1;
+    }
+    if segment_count == 0 {
+        return Err(ElfError::PhdrType);
+    }
+    for left in 0..segment_count {
+        for right in left + 1..segment_count {
+            let a = segments[left].unwrap();
+            let b = segments[right].unwrap();
+            if a.vaddr < b.vaddr + b.memsz && b.vaddr < a.vaddr + a.memsz {
+                return Err(ElfError::Overlap);
+            }
+        }
+    }
+    for segment in segments.iter().filter_map(|segment| *segment) {
+        let in_code = segment.vaddr >= CODE_VA && segment.vaddr + segment.memsz <= DATA_VA;
+        let in_data = segment.vaddr >= DATA_VA && segment.vaddr + segment.memsz <= GUARD_VA;
+        // The first 16 data-page bytes are the reserved
+        // magic/pid slots the guest writes after loading.
+        let in_data = in_data && segment.vaddr >= DATA_VA + 16;
+        let placed = if segment.flags & 0x1 != 0 {
+            in_code
+        } else if segment.flags & 0x2 != 0 {
+            in_data
+        } else {
+            in_code || in_data
+        };
+        if !placed {
+            return Err(ElfError::Placement);
+        }
+    }
+    let entry_ok = segments
+        .iter()
+        .filter_map(|segment| *segment)
+        .any(|segment| {
+            segment.flags & 0x1 != 0
+                && entry >= segment.vaddr
+                && entry < segment.vaddr + segment.filesz
+        });
+    if !entry_ok {
+        return Err(ElfError::Entry);
+    }
+    Ok(ElfImage {
+        entry,
+        segments,
+        segment_count,
+    })
+}
+
+/// Embedded ELF image table: image id to file bytes. The
+/// workload source is the assembly documented in ADR-089
+/// (getpid verified, RW-segment magic and bss verified,
+/// console write of `elf-ok\n`, exit 42 computed); the bytes
+/// below are that program in a hand-laid-out ELF64 container
+/// (RX text at CODE_VA, RW data at DATA_VA + 0x200), checked
+/// with readelf at authoring time. The malformed twin differs
+/// only in its text segment flags (RWX).
+pub fn elf_image_bytes(image: u64) -> Option<&'static [u8]> {
+    match image {
+        IMAGE_ELF => Some(&ELF_WORKLOAD_IMAGE),
+        IMAGE_ELF_MALFORMED => Some(&ELF_MALFORMED_IMAGE),
+        _ => None,
+    }
+}
+
+/// Valid embedded ELF64 workload (image 6), 535 bytes.
+pub static ELF_WORKLOAD_IMAGE: [u8; 535] = [
+    0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x02, 0x00, 0x3e, 0x00, 0x01, 0x00, 0x00, 0x00, 0xb0, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x38, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x01, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x3b, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3b, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00,
+    0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x12, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x17, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x48, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x48, 0x39, 0x34, 0x25, 0x00, 0x10, 0x40, 0x00, 0x75, 0x7f, 0x48, 0x39, 0x3c, 0x25, 0x08, 0x10,
+    0x40, 0x00, 0x75, 0x75, 0x49, 0x89, 0xfd, 0xb8, 0x03, 0x00, 0x00, 0x00, 0xcd, 0x80, 0x4c, 0x39,
+    0xe8, 0x75, 0x66, 0x48, 0xb8, 0x46, 0x4c, 0x45, 0x53, 0x4f, 0x52, 0x59, 0x5a, 0x48, 0x39, 0x04,
+    0x25, 0x00, 0x12, 0x40, 0x00, 0x75, 0x52, 0x48, 0x83, 0x3c, 0x25, 0x40, 0x12, 0x40, 0x00, 0x00,
+    0x75, 0x47, 0x4c, 0x89, 0x2c, 0x25, 0x40, 0x12, 0x40, 0x00, 0x4c, 0x39, 0x2c, 0x25, 0x40, 0x12,
+    0x40, 0x00, 0x75, 0x35, 0xb8, 0x01, 0x00, 0x00, 0x00, 0xbf, 0x10, 0x12, 0x40, 0x00, 0xbe, 0x07,
+    0x00, 0x00, 0x00, 0xcd, 0x80, 0x48, 0x83, 0xf8, 0x07, 0x75, 0x1e, 0x31, 0xc0, 0xb9, 0x01, 0x00,
+    0x00, 0x00, 0x48, 0x01, 0xc8, 0x48, 0xff, 0xc1, 0x48, 0x83, 0xf9, 0x09, 0x75, 0xf4, 0x48, 0x83,
+    0xc0, 0x06, 0x48, 0x89, 0xc7, 0x31, 0xc0, 0xcd, 0x80, 0x0f, 0x0b, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x46, 0x4c, 0x45, 0x53, 0x4f, 0x52, 0x59, 0x5a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x65, 0x6c, 0x66, 0x2d, 0x6f, 0x6b, 0x0a,
+];
+
+/// Malformed twin (image 7): text segment flags RWX.
+pub static ELF_MALFORMED_IMAGE: [u8; 535] = [
+    0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x02, 0x00, 0x3e, 0x00, 0x01, 0x00, 0x00, 0x00, 0xb0, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x38, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x01, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x3b, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3b, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00,
+    0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x12, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x12, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x17, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x48, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x48, 0x39, 0x34, 0x25, 0x00, 0x10, 0x40, 0x00, 0x75, 0x7f, 0x48, 0x39, 0x3c, 0x25, 0x08, 0x10,
+    0x40, 0x00, 0x75, 0x75, 0x49, 0x89, 0xfd, 0xb8, 0x03, 0x00, 0x00, 0x00, 0xcd, 0x80, 0x4c, 0x39,
+    0xe8, 0x75, 0x66, 0x48, 0xb8, 0x46, 0x4c, 0x45, 0x53, 0x4f, 0x52, 0x59, 0x5a, 0x48, 0x39, 0x04,
+    0x25, 0x00, 0x12, 0x40, 0x00, 0x75, 0x52, 0x48, 0x83, 0x3c, 0x25, 0x40, 0x12, 0x40, 0x00, 0x00,
+    0x75, 0x47, 0x4c, 0x89, 0x2c, 0x25, 0x40, 0x12, 0x40, 0x00, 0x4c, 0x39, 0x2c, 0x25, 0x40, 0x12,
+    0x40, 0x00, 0x75, 0x35, 0xb8, 0x01, 0x00, 0x00, 0x00, 0xbf, 0x10, 0x12, 0x40, 0x00, 0xbe, 0x07,
+    0x00, 0x00, 0x00, 0xcd, 0x80, 0x48, 0x83, 0xf8, 0x07, 0x75, 0x1e, 0x31, 0xc0, 0xb9, 0x01, 0x00,
+    0x00, 0x00, 0x48, 0x01, 0xc8, 0x48, 0xff, 0xc1, 0x48, 0x83, 0xf9, 0x09, 0x75, 0xf4, 0x48, 0x83,
+    0xc0, 0x06, 0x48, 0x89, 0xc7, 0x31, 0xc0, 0xcd, 0x80, 0x0f, 0x0b, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x46, 0x4c, 0x45, 0x53, 0x4f, 0x52, 0x59, 0x5a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x65, 0x6c, 0x66, 0x2d, 0x6f, 0x6b, 0x0a,
+];
 
 /// NV-03 bounded directed-channel IPC model (ADR-088). Pure and
 /// allocation-free: four channels, each a FIFO of at most
@@ -2247,5 +2639,120 @@ mod tests {
         assert_eq!(line.feed(b'b'), LineEvent::Ignored);
         assert_eq!(line.dropped(), 1);
         assert_eq!(line.line().len(), CONSOLE_LINE_BYTES);
+    }
+
+    #[test]
+    fn elf_workload_parses_and_malformed_twin_is_wx() {
+        let image = parse_elf(&ELF_WORKLOAD_IMAGE).unwrap();
+        assert_eq!(image.entry, CODE_VA + 0xb0);
+        assert_eq!(image.segment_count, 2);
+        let text = image.segments[0].unwrap();
+        assert_eq!((text.vaddr, text.flags), (CODE_VA, 5));
+        let data = image.segments[1].unwrap();
+        assert_eq!((data.vaddr, data.flags), (DATA_VA + 0x200, 6));
+        assert!(data.filesz < data.memsz, "bss tail present");
+        assert_eq!(image.memsz_total(), text.memsz + data.memsz);
+        assert_eq!(
+            &ELF_WORKLOAD_IMAGE[0x210..0x217],
+            ELF_MESSAGE,
+            "message lives in the RW segment"
+        );
+        assert_eq!(parse_elf(&ELF_MALFORMED_IMAGE), Err(ElfError::Wx));
+        assert_eq!(ElfError::Wx.as_str(), "wx");
+        assert!(elf_image_bytes(IMAGE_ELF).is_some());
+        assert!(elf_image_bytes(IMAGE_ELF_MALFORMED).is_some());
+        assert!(elf_image_bytes(IMAGE_PING).is_none());
+        // Spawn table knows both ELF ids; rejection is the
+        // loader's, not -ENOENT.
+        let table = SpawnTable::new();
+        assert_eq!(table.check_spawn(IMAGE_ELF, 1), Ok(()));
+        assert_eq!(table.check_spawn(IMAGE_ELF_MALFORMED, 0), Ok(()));
+    }
+
+    #[test]
+    fn elf_mutations_reject_with_exact_classes() {
+        // (byte offset, new bytes, expected class). Offsets are
+        // ELF64 header / program-header fields of the fixture:
+        // phdr0 at 64, phdr1 at 120; flags +4, offset +8,
+        // vaddr +16, filesz +32, memsz +40, align +48.
+        let cases: &[(usize, &[u8], ElfError)] = &[
+            (0, &[0], ElfError::Magic),
+            (4, &[1], ElfError::Class),
+            (5, &[2], ElfError::Data),
+            (6, &[2], ElfError::Version),
+            (7, &[3], ElfError::Version),
+            (16, &[3, 0], ElfError::Type),       // ET_DYN (PIE)
+            (18, &[0x28, 0], ElfError::Machine), // AArch64
+            (20, &[2, 0, 0, 0], ElfError::Version),
+            (52, &[63, 0], ElfError::Phdr),          // e_ehsize
+            (54, &[55, 0], ElfError::Phdr),          // e_phentsize
+            (56, &[9, 0], ElfError::Phdr),           // e_phnum above cap
+            (32, &[0xff, 0xff], ElfError::Phdr),     // e_phoff past end
+            (64, &[3, 0, 0, 0], ElfError::PhdrType), // PT_INTERP
+            (64, &[2, 0, 0, 0], ElfError::PhdrType), // PT_DYNAMIC
+            (68, &[7, 0, 0, 0], ElfError::Wx),
+            (68, &[1, 0, 0, 0], ElfError::Segment), // X without R
+            (68, &[0x0d, 0, 0, 0], ElfError::Segment), // unknown flag bit
+            (96, &[0xff, 0x0f], ElfError::Segment), // filesz > memsz
+            (104, &[0, 0], ElfError::Segment),      // memsz zero
+            (72, &[0xff, 0xff], ElfError::Segment), // file range past end
+            (112, &[3, 0], ElfError::Segment),      // align not power of two
+            (128, &[0x01], ElfError::Segment),      // data offset congruence
+            (136, &[0x00, 0x32, 0x40], ElfError::Placement), // data at stack
+            (80, &[0x00, 0x20, 0x40], ElfError::Placement), // text at guard page
+            (24, &[0x00, 0x12, 0x40], ElfError::Entry), // entry in RW segment
+            (24, &[0x00, 0x00, 0x50], ElfError::Entry), // entry outside
+        ];
+        for (offset, patch, expected) in cases {
+            let mut mutated = ELF_WORKLOAD_IMAGE;
+            mutated[*offset..*offset + patch.len()].copy_from_slice(patch);
+            assert_eq!(
+                parse_elf(&mutated),
+                Err(*expected),
+                "mutation at {offset} must reject as {expected:?}"
+            );
+        }
+        // Truncated and oversized images are size-class.
+        assert_eq!(parse_elf(&ELF_WORKLOAD_IMAGE[..32]), Err(ElfError::Size));
+        assert_eq!(
+            parse_elf(&[0u8; ELF_MAX_FILE_BYTES + 1]),
+            Err(ElfError::Size)
+        );
+        // Overlap: move the data segment into the text range
+        // (vaddr CODE_VA + 0x100, offset congruence kept by
+        // align 0x1000: 0x100 % 0x1000 == offset % 0x1000
+        // requires offset low bits 0x100; use offset 0x100).
+        let mut mutated = ELF_WORKLOAD_IMAGE;
+        mutated[128..136].copy_from_slice(&0x100u64.to_le_bytes());
+        mutated[136..144].copy_from_slice(&(CODE_VA + 0x100).to_le_bytes());
+        mutated[124..128].copy_from_slice(&4u32.to_le_bytes()); // R only
+        assert_eq!(parse_elf(&mutated), Err(ElfError::Overlap));
+        // Segment-count cap: five PT_LOAD headers (three
+        // extra R-only headers crafted in the file padding).
+        let mut mutated = ELF_WORKLOAD_IMAGE;
+        mutated[56..58].copy_from_slice(&5u16.to_le_bytes());
+        for (index, slot) in [0x300u64, 0x310, 0x320].into_iter().enumerate() {
+            let base = 176 + index * 56;
+            mutated[base..base + 56].fill(0);
+            mutated[base..base + 4].copy_from_slice(&1u32.to_le_bytes());
+            mutated[base + 4..base + 8].copy_from_slice(&4u32.to_le_bytes());
+            mutated[base + 8..base + 16].copy_from_slice(&0x200u64.to_le_bytes());
+            mutated[base + 16..base + 24].copy_from_slice(&(DATA_VA + slot).to_le_bytes());
+            mutated[base + 32..base + 40].copy_from_slice(&1u64.to_le_bytes());
+            mutated[base + 40..base + 48].copy_from_slice(&1u64.to_le_bytes());
+            mutated[base + 48..base + 56].copy_from_slice(&1u64.to_le_bytes());
+        }
+        assert_eq!(parse_elf(&mutated), Err(ElfError::Segments));
+        // vaddr + memsz overflow.
+        let mut mutated = ELF_WORKLOAD_IMAGE;
+        mutated[136..144].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert_eq!(parse_elf(&mutated), Err(ElfError::Segment));
+        // PT_NULL is the one ignored non-LOAD header.
+        let mut mutated = ELF_WORKLOAD_IMAGE;
+        // Turn the data header into PT_NULL and expect a
+        // 1-segment image whose entry is still valid.
+        mutated[120..124].copy_from_slice(&0u32.to_le_bytes());
+        let image = parse_elf(&mutated).unwrap();
+        assert_eq!(image.segment_count, 1);
     }
 }

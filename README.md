@@ -76,7 +76,9 @@ Validated milestones include:
 
 NV-02 (ADR-087) is accepted (PR #25, CI Run #438, merged `b5310da`): init spawns child processes from embedded images (syscall ABI v0.2 `spawn`/`wait`), reaps exit and fault-kill statuses, and frame reclaim is proven by exact Buddy accounting across repeated cycles.
 
-NV-03 (ADR-088) is a candidate pending exact-commit CI: bounded capability-checked IPC between init-spawned services (ABI v0.3 `send`/`recv`, channel grants at spawn) and a console service process owning serial output, with COM1-polled console input proven by a labelled deterministic injected script. Until that CI passes, IPC/console is not accepted.
+NV-03 (ADR-088) is accepted (PR #26, CI Run #442, merged `46297a7`): bounded capability-checked IPC between init-spawned services (ABI v0.3 `send`/`recv`, channel grants at spawn) and a console service process owning serial output, with COM1-polled console input proven by a labelled deterministic injected script.
+
+NV-04 (ADR-089) is a candidate pending exact-commit CI: a static, non-PIE ELF64 loader (PT_LOAD only, W^X enforced, classed malformed-image rejection) over the embedded image table; init spawns an ELF workload that writes through the console and exits 42, and a malformed RWX twin is rejected at spawn without killing init. Until that CI passes, the ELF loader is not accepted.
 
 **What this does not mean:** ZyrOS is not yet a generally usable OS. Filesystem, storage, networking, drivers, essential platform services, the Intelligence Core runtime, Device Fabric runtime, and the production user experience remain significant work. QEMU validation is not broad physical-hardware compatibility.
 
