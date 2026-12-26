@@ -1,0 +1,51 @@
+# Kernel architecture debt and migration
+
+Baseline 349136f (NW-02, package 0.1.0). This is an implementation plan.
+Acceptance requires CI on the exact candidate. Keep the two Cargo workspaces
+independent, the existing syscall numbers, all 34 profiles, and the strict
+two-boot Node v0 replay. The IDs below track cross-cutting work alongside the
+product WBS. They do not designate releases.
+
+## Why these changes belong together
+
+The boot orchestrator currently owns the runtime, device queues and user
+programs. A frame pipe change also changed scheduler totals and APIC replay.
+Normal shutdown requires a particular note, fixed command counts, zero serial
+input and a shutdown request. A valid reboot therefore fails two checks
+before the reset mechanism. With a NIC, gateway reachability is checked before
+first dispatch. Device integrity, reachability and demo success need separate
+verdicts. The following refinements to ADRs 086–095 are proposed.
+
+## Bottom-up delivery and checks
+
+| ID | Owner and change | Regression evidence required |
+|---|---|---|
+| AD-02a | x86 port primitives and PCI discovery leave boot | Same BAR and bus-master checks, absent and modern-only classification |
+| AD-02b | Share legacy split ring geometry, descriptor publication and ordering | Layout at 256, index wrap, unchanged fences and bounds |
+| AD-02c | Move block transport behind a device boundary | Write, flush, remount and counted completion |
+| AD-02d | Move frame transport out of process handling | RX repost, TX completion, independent denial counters |
+| AD-02e / AD-04c | Bind retained DMA allocations to device lifetime | Storage 5 frames, optional NIC 16, no release on service exit |
+| AD-03d | Consolidate user spans and copies | Preserve per-operation caps, page validation and direction |
+| AD-03e | Share freestanding ABI constants with assembly | Pin v0.8 numbers and errno values in independent host tests |
+| AD-03a / AD-04a | Give runtime control after boot handoff, scope BSP state | Exception and timer entry, isolated and unified profiles, no new SMP assumption |
+| AD-03b | Coordinate child termination across spawn, IPC, supervisor and scheduler | Exit, fault, operator kill, parent wake and reap exactly once |
+| AD-03c | Centralize syscall completion | Exactly one return, block or terminal transition per call |
+| AD-04b | Separate block submission from bounded completion | Slow I/O allows other dispatches, no commit before successful flush |
+| AD-01a | Represent shutdown and reboot as distinct valid clean outcomes | Reject missing, conflicting and duplicate requests, exercise both actions |
+| AD-01b | Separate structural accounting from scripted expectations | Reject corrupted queue, frame and tick evidence regardless of scenario |
+| AD-01c | Choose one console source per session | Interactive input never interleaves with injected bytes, preserve note whitespace contract |
+| AD-01d | Keep gateway probe in explicit diagnostics | Boot offline with NIC, preserve strict slirp proof in CI, fail closed on invalid DMA |
+| AD-04d / AD-04e | Centralize feature selection and separate replay responsibilities | Preserve exact scenario assertions and independent mutations, build every profile |
+
+## Operating rules
+
+Keep the bounded single-BSP model until a separate SMP proof exists. Polling
+may remain bounded while interrupt routing is deferred. Do not free retained
+DMA while a device can access it. Keep service restart separate from device
+reset. Preserve the existing strict demo input and evidence under an explicit
+test selection. Network protocol service work belongs to NW-03. Do not claim
+general hardware support, sustained operation or SMP from QEMU tests.
+
+Run the host models with the same standalone rustc invocations as CI, then
+the Python suite, release builds, two-boot replay, absent-NIC control and
+power-action checks. Record gaps and actual results separately from the plan.
