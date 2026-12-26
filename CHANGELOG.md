@@ -12,6 +12,8 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- AD-07 (ADR-099, exact commit `94b9e65`, CI Run #474): independent Rust userspace workspace, `zyros-hello` multi-page W^X ELF, per-process quota enforcement and proportional frame allocation. Kernel package version remains `0.2.0`.
+
 - AD-05+06 persistent runtime and production isolation (ADR-098, PR #37,
   merged `a09df2d`): the default `serial` boot is the operational runtime —
   no kernel test workers, no 1024-tick or dispatch cap, indefinite idle with
