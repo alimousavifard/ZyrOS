@@ -76,6 +76,10 @@ pub extern "C" fn zyros_kernel_main() -> ! {
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
     arch::x86_64::debugcon::write_str("[PANIC] ZYROS_KERNEL_PANIC\r\n");
+    // PERF-03: flush queued records before the panic
+    // record, then drain it (Error auto-drains too).
+    arch::x86_64::serial::drain();
     arch::x86_64::serial::write_str("\r\n[PANIC] ZyrOS kernel halted.\r\n");
+    arch::x86_64::serial::drain();
     arch::x86_64::halt_forever()
 }

@@ -1035,7 +1035,7 @@ ZYROS-CONSOLE-OK
 [RT-WAKE] seq=6 id=2 source=wake-sequence
 [RT-WAKE] seq=7 id=3 source=wake-sequence
 [RT-WAKE] seq=8 id=4 source=wake-sequence
-[RT-PERF] mode=validation console_tick=100 console_dispatches=500 console_trace_bytes=30000 trace_bytes=67000 dispatches=912 ticks=680
+[RT-PERF] mode=validation console_tick=100 console_dispatches=500 console_trace_bytes=30000 trace_bytes=67000 dispatches=912 ticks=680 log_suppressed_records=0 log_suppressed_bytes=0 log_ring_drains=42
 [RT-RESULT] terminal=clean ticks=680 eois=680 isr_evidence=680 spurious=0 kernel_worker_ticks=130 user_quantum_ticks=455 user_preempt_ticks=28 idle_ticks=67 dispatcher_ticks=0 irq_ticks=0 preemptions=59 deferred_preemptions=0 preempt_min=7 preempt_max=28 worker_preempt_min=7 dispatches=912 switches=1824 yields=33 sleeps=14 wakes=14 wake_sequence=12314234 sleep_requested=126 sleep_observed=126 sleep_min_slack=0 sleep_max_slack=0 idle_entries=67 idle_dispatches=9 exits=37 resumes=629 first_runs=37 queue_max_len=5 trans_kk=53 trans_ki=47 trans_kc=4 trans_ik=22 trans_ii=69 trans_ic=105 trans_ck=0 trans_ci=86 trans_cc=526 cr3_user_user_loads=187 cr3_loads=451 idle_cr3_loads=9 cr3_setup_loads=21 cr3_total_loads=481 work_total=24000000 lock_acquisitions=128 lock_releases=128 lock_max_depth=1 heap_allocs=64 heap_frees=64 heap_live=0 worker_heap_allocs=64 worker_heap_frees=64 buddy_free_before=64899 buddy_free_after=64783 buddy_delta=116 arena_frames=64 stack_frames=16 table_frames=5 init_frames=10 guard_pages=5 max_watermark=1368 min_headroom=15016 closure_latched=1 masked_lvt=0 svr_writes=0 init_pid=1 init_exit_code=0 init_faults=0 init_preemptions=28 init_dispatches=197 init_syscalls=169 init_yields=1 init_sleeps=6 init_wakes=6 init_sleep_observed=46 init_sleep_slack_max=0 init_write_ok=19 init_write_efault=1 init_write_einval=0 init_enosys=1 init_getpid=1 init_spin=24000000 init_error_mask=3 spawn_ok=32 spawn_enoent=1 spawn_eagain=2 wait_ok=32 wait_echild=1 wait_blocks=20 reaps=32 child_exits=25 child_kills=7 child_preemptions=0 buddy_child_frames=10 ipc_blocks=97 net_blocks=26 ipc_send_ok=95 ipc_recv_ok=271 ipc_kernel_sends=154 ipc_send_eagain=1 ipc_send_epipe=1 ipc_send_eperm=1 ipc_send_efault=1 ipc_send_einval=2 ipc_recv_efault=1 ipc_recv_einval=1 init_write_epipe=1 console_out_msgs=175 console_out_bytes=893 console_line_len=8 console_lines=17 console_injected_bytes=153 console_serial_bytes=0 console_polls=972 op_cmds=16 op_unknown=1 op_kills=3 kill_esrch=1 kill_eperm=1 power_shutdown=1 power_reboot=0 elf_loads=3 elf_rejects=2 svc_starts=10 svc_restarts=5 svc_failed=2 svc_stopped=3 svc_heartbeats=2 svc_rejects=2 svc_status_queries=8 store_boot_count=2 store_seq=4 store_note_len=11 store_note_at_boot=1 store_reads=2 store_writes=1 store_flushes=3 store_corrupt_slots=0 store_dma_frames=5 store_requests=21 node_health=1 net_present=1 net_tx=21 net_rx=27 net_drops=0 net_eperm=2 net_status=4 net_mac=2 net_dma_frames=16 mode=validation watchdog=bounded node_id=0x0123456789abcdef init_root=0x000000000fcb2000 retained=1 if=0
 """
 
@@ -2049,7 +2049,7 @@ ZYROS-CONSOLE-OK
 [RT-WAKE] seq=6 id=4 source=wake-sequence
 [RT-WAKE] seq=7 id=3 source=wake-sequence
 [RT-WAKE] seq=8 id=4 source=wake-sequence
-[RT-PERF] mode=validation console_tick=100 console_dispatches=500 console_trace_bytes=30000 trace_bytes=67000 dispatches=909 ticks=656
+[RT-PERF] mode=validation console_tick=100 console_dispatches=500 console_trace_bytes=30000 trace_bytes=67000 dispatches=909 ticks=656 log_suppressed_records=0 log_suppressed_bytes=0 log_ring_drains=42
 [RT-RESULT] terminal=clean ticks=656 eois=656 isr_evidence=656 spurious=0 kernel_worker_ticks=132 user_quantum_ticks=430 user_preempt_ticks=25 idle_ticks=69 dispatcher_ticks=0 irq_ticks=0 preemptions=56 deferred_preemptions=0 preempt_min=7 preempt_max=25 worker_preempt_min=7 dispatches=909 switches=1818 yields=33 sleeps=14 wakes=14 wake_sequence=11232434 sleep_requested=126 sleep_observed=126 sleep_min_slack=0 sleep_max_slack=0 idle_entries=69 idle_dispatches=12 exits=37 resumes=629 first_runs=37 queue_max_len=5 trans_kk=54 trans_ki=46 trans_kc=7 trans_ik=21 trans_ii=67 trans_ic=105 trans_ck=0 trans_ci=86 trans_cc=523 cr3_user_user_loads=187 cr3_loads=452 idle_cr3_loads=12 cr3_setup_loads=21 cr3_total_loads=485 work_total=24000000 lock_acquisitions=128 lock_releases=128 lock_max_depth=1 heap_allocs=64 heap_frees=64 heap_live=0 worker_heap_allocs=64 worker_heap_frees=64 buddy_free_before=64899 buddy_free_after=64783 buddy_delta=116 arena_frames=64 stack_frames=16 table_frames=5 init_frames=10 guard_pages=5 max_watermark=1432 min_headroom=14952 closure_latched=1 masked_lvt=0 svr_writes=0 init_pid=1 init_exit_code=0 init_faults=0 init_preemptions=25 init_dispatches=194 init_syscalls=169 init_yields=1 init_sleeps=6 init_wakes=6 init_sleep_observed=46 init_sleep_slack_max=0 init_write_ok=19 init_write_efault=1 init_write_einval=0 init_enosys=1 init_getpid=1 init_spin=24000000 init_error_mask=3 spawn_ok=32 spawn_enoent=1 spawn_eagain=2 wait_ok=32 wait_echild=1 wait_blocks=20 reaps=32 child_exits=25 child_kills=7 child_preemptions=0 buddy_child_frames=10 ipc_blocks=97 net_blocks=26 ipc_send_ok=95 ipc_recv_ok=271 ipc_kernel_sends=154 ipc_send_eagain=1 ipc_send_epipe=1 ipc_send_eperm=1 ipc_send_efault=1 ipc_send_einval=2 ipc_recv_efault=1 ipc_recv_einval=1 init_write_epipe=1 console_out_msgs=175 console_out_bytes=887 console_line_len=8 console_lines=17 console_injected_bytes=153 console_serial_bytes=0 console_polls=971 op_cmds=16 op_unknown=1 op_kills=3 kill_esrch=1 kill_eperm=1 power_shutdown=1 power_reboot=0 elf_loads=3 elf_rejects=2 svc_starts=10 svc_restarts=5 svc_failed=2 svc_stopped=3 svc_heartbeats=2 svc_rejects=2 svc_status_queries=8 store_boot_count=1 store_seq=2 store_note_len=11 store_note_at_boot=0 store_reads=2 store_writes=1 store_flushes=3 store_corrupt_slots=0 store_dma_frames=5 store_requests=21 node_health=1 net_present=1 net_tx=21 net_rx=27 net_drops=0 net_eperm=2 net_status=4 net_mac=2 net_dma_frames=16 mode=validation watchdog=bounded node_id=0x0123456789abcdef init_root=0x000000000fcb2000 retained=1 if=0
 """
 
@@ -2330,8 +2330,10 @@ class OperationalCheckerTests(unittest.TestCase):
             f"mode={mode} watchdog=progress masked_lvt=0 "
             "svr_writes=0 gates_permanent=1 retained=1\n"
             f"[RT-PERF] mode={mode} console_tick=100 "
-            "console_dispatches=500 console_trace_bytes=30000 "
-            "trace_bytes=67000 dispatches=2000 ticks=5000\n"
+            "console_dispatches=500 console_trace_bytes=3000 "
+            "trace_bytes=9000 dispatches=2000 ticks=5000 "
+            "log_suppressed_records=300 log_suppressed_bytes=58000 "
+            "log_ring_drains=25\n"
             f"[RT-RESULT] terminal=clean {result} mode={mode} "
             "watchdog=progress node_id=0x0123456789abcdef "
             "init_root=0x000000000fcb2000 retained=1 if=0\n"
@@ -2379,6 +2381,13 @@ class OperationalCheckerTests(unittest.TestCase):
         log = "\n".join(
             line for line in self.operational_log().splitlines()
             if "[RT-PERF]" not in line) + "\n"
+        with self.assertRaises(CheckError):
+            check_operational(log, "production", "shutdown")
+
+    def test_debug_leakage_rejected(self):
+        # PERF-03: Debug/Trace records never reach an
+        # operational log past the Info cap.
+        log = self.operational_log() + "[DEBUG] leaked detail\n"
         with self.assertRaises(CheckError):
             check_operational(log, "production", "shutdown")
 

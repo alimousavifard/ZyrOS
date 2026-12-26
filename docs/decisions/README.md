@@ -95,6 +95,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [097](ADR-097-udp-echo-node-v01.md) | UDP echo and Node v0.1 demo gate (ABI v0.10) | NW-04 accepted (PR #36, CI green, merged `2a8cd1f`, 34 profiles, version 0.2.0) |
 | [098](ADR-098-persistent-runtime-production-isolation.md) | Persistent runtime and production isolation | AD-05+06 accepted (PR #37, merged `a09df2d`, 34 profiles, version 0.2.0) |
 | [099](ADR-099-userspace-rust-elf-quota.md) | Independent Rust userspace program, multi-page ELF loader and per-process quota | AD-07 accepted (exact commit `94b9e65`, CI Run #474, 34-profile baseline, version 0.2.0) |
-| [100](ADR-100-perf-baseline-production-separation.md) | Performance baseline and full Production/Validation separation | PERF-01+02 candidate pending exact-commit CI |
+| [100](ADR-100-perf-baseline-production-separation.md) | Performance baseline and full Production/Validation separation | PERF-01+02 accepted (merged `3c08cc5`, 34 profiles, version 0.2.0) |
+| [101](ADR-101-perf-logging-levels-ring-buffer.md) | Leveled logging and bounded ring buffer | PERF-03 candidate pending exact-commit CI |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.

@@ -542,6 +542,27 @@
         "qemu-irq-entry-test",
         "qemu-pm-clock-test"
       ]
+    },
+    {
+      "id": "serial-log-ring",
+      "symbol_suffix": "::serial::LOG_RING",
+      "category": "architecture_core",
+      "purpose": "Bounded COM1 log ring buffer (PERF-03, ADR-101): leveled records are enqueued here and drained to the serial port outside the scheduler hot path.",
+      "lifecycle": "Static for the whole boot in every profile; flush-on-full, drained by the dispatcher loop, Error records, panic and terminal records.",
+      "criticality": "safety-critical",
+      "review_priority": "P2",
+      "expected_size_bytes": 4096,
+      "optimization_hypothesis": "No reduction proposed; 4 KiB bounds burst latency while flush-on-full guarantees no log byte is dropped.",
+      "safety_constraints": [
+        "Single-BSP serialized access only; never share across dispatch contexts.",
+        "Flush-on-full must be preserved so validation detail is never lost."
+      ],
+      "notes": "Added in PERF-03 (ADR-101) with the leveled logging core; registered in the same package (GATE-01 lesson).",
+      "owner": "arch::x86_64::serial",
+      "alignment_bytes": 1,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "Drain/suppression counters are reported in [RT-PERF]; no per-object live occupancy counter.",
+      "excluded_features": []
     }
   ]
 }
