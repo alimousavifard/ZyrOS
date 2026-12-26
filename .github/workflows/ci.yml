@@ -382,6 +382,9 @@ jobs:
         shell: bash
         run: bash ./scripts/make-iso.sh
 
+      - name: Exercise default serial write, read and shutdown
+        run: python3 scripts/test_serial_runtime.py
+
       - name: Build normal QEMU telemetry kernel
         shell: bash
         run: |

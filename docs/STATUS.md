@@ -1,4 +1,14 @@
-## NW-02 — virtio-net device and frame pipe candidate pending CI
+## AD-01 through AD-04 — architecture candidate pending exact-head CI
+
+See [architecture debt and migration](ARCHITECTURE_DEBT.md). Version 0.1.0,
+ABI v0.8. The kernel now owns PCI and VirtIO drivers independently of boot.
+The dispatcher polls submitted store writes and flushes while init waits.
+The default bounded console takes serial input. The fixed Node v0 trace
+and pre-dispatch gateway proof below apply to the explicit demo only.
+CI also exercises serial I/O, offline shutdown and a no-NIC reset.
+No new release, network service or SMP milestone is claimed.
+
+## Historical NW-02 baseline at 349136f
 
 NW-01 accepted: PR #32, exact-commit CI Run #457
 green (all 34 profiles), squash-merged to `main` as
