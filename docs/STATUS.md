@@ -11,6 +11,9 @@ sizes each ring independently before publishing it. Local two-boot replay
 passed with and without a NIC on QEMU 7.2.22 and 10.0.13.
 CI injects separate note-write and flush failures on disposable disks.
 A failed flush has unknown persistence until remount.
+The isolated masked-expiry CI profile uses QEMU instruction time.
+Other profiles retain the default clock. See the migration document for
+the observed host timing variation and the unchanged evidence checks.
 No new release, network service or SMP milestone is claimed.
 
 ## Historical NW-02 baseline at 349136f

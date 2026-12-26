@@ -1255,7 +1255,10 @@ fn try_cycle<T: PhysicalFrameToken, B: PhysicalFrameBackend<FrameToken = T>>(
                         feature = "qemu-kernel-sched-policy-test",
                         feature = "qemu-user-preempt-test"
                     )))]
+                    #[cfg(not(feature = "qemu-lapic-expiry-test"))]
                     let result = result.ok_or(FAILED)?;
+                    #[cfg(feature = "qemu-lapic-expiry-test")]
+                    let result = result.ok_or(Error::MaskedExpiryFailed)?;
                     progress.timer_written = true;
                     verify_cpu_state(candidate, base.pat, base.paging_state, base.tlb_state)?;
                     result

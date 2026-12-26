@@ -651,6 +651,8 @@ pub(crate) enum ActiveApicTransactionPlanError {
     ParentDetachConflict,
     #[cfg(feature = "qemu-ioapic-mask-test")]
     IoApicMaskFailed,
+    #[cfg(feature = "qemu-lapic-expiry-test")]
+    MaskedExpiryFailed,
     LiveUnmapFailed,
     RetainedZoneMismatch,
     UnsupportedTlbStrategy,
@@ -742,6 +744,8 @@ impl ActiveApicTransactionPlanError {
             Self::ParentDetachConflict => "APIC local parent changed during checked detach",
             #[cfg(feature = "qemu-ioapic-mask-test")]
             Self::IoApicMaskFailed => "IOAPIC masking or selector verification failed",
+            #[cfg(feature = "qemu-lapic-expiry-test")]
+            Self::MaskedExpiryFailed => "masked LAPIC expiry probe rejected evidence",
             Self::LiveUnmapFailed => "APIC live subtree teardown failed",
             Self::ParentStillLinked => "APIC token return blocked by a linked local parent",
             Self::ParentCasProbeFailed => {

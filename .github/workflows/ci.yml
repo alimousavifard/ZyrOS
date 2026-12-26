@@ -802,6 +802,7 @@ jobs:
         env:
           QEMU_TEST_ISO: build/zyros-lapic-expiry.iso
           QEMU_TEST_LOG_PREFIX: qemu-lapic-expiry
+          QEMU_EXPIRY_CLOCK: icount
           QEMU_EXPECT_BUDDY_PAGE_TABLE_TEST: "1"
           QEMU_EXPECT_RUNTIME_ALLOCATOR_TELEMETRY: "1"
         run: bash ./scripts/test-qemu.sh

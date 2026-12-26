@@ -7,6 +7,21 @@ cd "$(dirname "$0")/.."
 ISO="${QEMU_TEST_ISO:-build/zyros.iso}"
 TIMEOUT_SECONDS="${QEMU_TEST_TIMEOUT_SECONDS:-30}"
 LOG_PREFIX="${QEMU_TEST_LOG_PREFIX:-qemu}"
+# Only the isolated masked-expiry proof can opt into instruction time.
+# Other guests retain their normal clock and interrupt-delivery conditions.
+CLOCK_ARGS=()
+case "${QEMU_EXPIRY_CLOCK:-default}" in
+  default) ;;
+  icount)
+    if [[ "$LOG_PREFIX" != qemu-lapic-expiry ]]; then
+      echo "Instruction time requires the isolated LAPIC expiry profile" >&2
+      exit 2
+    fi
+    CLOCK_ARGS=(-icount shift=5,align=off,sleep=off)
+    echo "[QEMU] LAPIC expiry uses instruction time (32 ns/instruction)"
+    ;;
+  *) echo "Unsupported QEMU_EXPIRY_CLOCK" >&2; exit 2 ;;
+esac
 EXPECT_EXCEPTION_TEST="${QEMU_EXPECT_EXCEPTION_TEST:-0}"
 EXPECT_CR3_ROLLBACK_TEST="${QEMU_EXPECT_CR3_ROLLBACK_TEST:-0}"
 EXPECT_IST_TEST="${QEMU_EXPECT_IST_TEST:-0}"
@@ -260,6 +275,7 @@ timeout --signal=TERM --kill-after=2s "${TIMEOUT_SECONDS}s" \
     -debugcon "file:$DEBUGCON_LOG" \
     -global isa-debugcon.iobase=0xe9 \
     -device isa-debug-exit,iobase=0x501,iosize=0x04 \
+    "${CLOCK_ARGS[@]}" \
     "${DISK_ARGS[@]}" \
     "${NET_ARGS[@]}" \
     -d guest_errors,cpu_reset \

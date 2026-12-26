@@ -112,3 +112,21 @@ with disposable disks. It injects an error on the note sector and another
 on the flush following that write, in separate boots. Each must produce
 the specific failure and no successful write or clean terminal record.
 The final power-stop failure is outside these two injection cases.
+
+## Masked expiry validation
+
+The isolated WP06-11 probe previously reported all rejected measurements
+as teardown failures. It now distinguishes rejected expiry evidence and
+reports the PM bracket widths when assessment fails after restoration.
+The confirmation read has its own bracket. The full gap after the first
+zero is still checked, including the time spent returning from the wait.
+An intervening backwards PM step fails the probe.
+
+A local QEMU 10 run showed a 583-tick confirmation bracket with a 176-tick
+limit. Even with the fresh bracket, host scheduling can interrupt a poll.
+CI selects `QEMU_EXPIRY_CLOCK=icount` only for `qemu-lapic-expiry`. The two
+emulated timers advance with executed instructions. This measures their
+relative consistency in virtual time. It provides no wall-clock latency
+guarantee. The 5% bracket bound, 15% interval bound, baseline restoration,
+single observation and independent replay in ADR-070 remain mandatory.
+No automatic retry is used. Local runs default to QEMU's normal clock.
