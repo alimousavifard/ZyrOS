@@ -2434,6 +2434,40 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
 /// exact evidence snapshot; terminal kill/fail return
 /// normally for the caller to record (checker rejects),
 /// every other failure halts retained via `fail`.
+/// Read and scan every storage slot, returning the mounted
+/// state. Slots are read one sector at a time: buffering
+/// all 16 (8 KiB) in `run_production`, whose frame stays
+/// alive across the whole dispatch loop, permanently cost
+/// 8 KiB of bootstrap-stack headroom and broke the IRQ
+/// replay gate (>= 32 KiB headroom in the normal control).
+#[cfg(zyros_runtime)]
+#[inline(never)]
+fn mount_store(
+    dev: &mut VirtioBlk,
+    queue: &mut crate::storage::RequestQueue,
+) -> (crate::storage::StoreState, u64, u64) {
+    let mut scan = crate::storage::MountScan::new();
+    let mut sector = [0u8; crate::storage::SECTOR_BYTES];
+    for index in 0..crate::storage::SLOT_COUNT {
+        if !store_execute(
+            dev,
+            queue,
+            crate::storage::BlockOp::Read,
+            index as u64,
+            None,
+            Some(&mut sector),
+        ) {
+            fail("store-read", index as u64);
+        }
+        scan.observe(index, &sector);
+    }
+    (
+        crate::storage::StoreState::mount(&scan),
+        scan.valid_slots,
+        scan.corrupt_slots,
+    )
+}
+
 #[cfg(zyros_runtime)]
 #[inline(never)]
 pub(super) fn run_production<S: MemoryRegionSource>(
@@ -2803,21 +2837,8 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         Err(detail) => fail("store-init", detail),
     };
     let mut store_queue = crate::storage::RequestQueue::new();
-    let mut store_slots = [[0u8; crate::storage::SECTOR_BYTES]; crate::storage::SLOT_COUNT];
-    for (index, slot) in store_slots.iter_mut().enumerate() {
-        if !store_execute(
-            &mut store_dev,
-            &mut store_queue,
-            crate::storage::BlockOp::Read,
-            index as u64,
-            None,
-            Some(slot),
-        ) {
-            fail("store-read", index as u64);
-        }
-    }
-    let store_scan = crate::storage::scan_slots(&store_slots);
-    let mut store_state = crate::storage::StoreState::mount(&store_scan);
+    let (mut store_state, store_valid_slots, store_corrupt_slots) =
+        mount_store(&mut store_dev, &mut store_queue);
     // NV-08 node identity: generated at first boot (or
     // on an NV-07 v1 disk) from the TSC mixed with
     // discovered device/root facts, persisted in the
@@ -2860,8 +2881,8 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         (" buddy_free_before=", store_buddy_before),
         (" buddy_free_after=", store_buddy_after),
         (" slots=", crate::storage::SLOT_COUNT as u64),
-        (" valid_slots=", store_scan.valid_slots),
-        (" corrupt_slots=", store_scan.corrupt_slots),
+        (" valid_slots=", store_valid_slots),
+        (" corrupt_slots=", store_corrupt_slots),
         (" boot_count=", store_state.record.boot_count),
         (" seq=", store_state.record.seq),
         (" note_len=", store_state.record.note_len as u64),
