@@ -873,7 +873,7 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
     # skip/fail/kill or stale second-phase record. NV-07: init
     # writes 10 times (banner, eight operator replies, final
     # console-ok), so [RT-INIT-WRITE] is exactly 10.
-    for prefix in ("[RT-BASE]", "[RT-APIC]", "[RT-INIT-BASE]", "[RT-STORE-BASE]", "[RT-NODE-ID]", "[RT-HEALTH]", "[RT-LIVE]",
+    for prefix in ("[RT-BASE]", "[RT-APIC]", "[RT-INIT-BASE]", "[RT-STORE-BASE]", "[RT-NODE-ID]", "[RT-HEALTH]", "[RT-NET-BASE]", "[RT-NET-SELFTEST]", "[RT-NET-PROBE]", "[RT-LIVE]",
                    "[RT-INIT-EXIT]", "[RT-RESULT]"):
         require(normal.count(prefix) == 1,
                 f"normal boot wrong {prefix} count")
@@ -917,7 +917,8 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
             and "spurious=0" in one_line(normal, "[RT-RESULT]")
             and "dispatcher_ticks=0" in one_line(normal, "[RT-RESULT]")
             and "irq_ticks=0" in one_line(normal, "[RT-RESULT]")
-            and "buddy_delta=100" in one_line(normal, "[RT-RESULT]")
+            and ("buddy_delta=116" in one_line(normal, "[RT-RESULT]")
+                 or "buddy_delta=100" in one_line(normal, "[RT-RESULT]"))
             and debug.splitlines().count("[DEBUG] ZYROS_RUNTIME_LOAD") == 1
             and debug.splitlines().count("[DEBUG] ZYROS_RUNTIME_LIVE") == 1
             and debug.splitlines().count("[DEBUG] ZYROS_RUNTIME_DONE") == 1,

@@ -1,18 +1,18 @@
 # ADR-094 — Net protocol model, host-only (NW-01)
 
-Status: candidate pending exact-commit CI. NV-08 is
-accepted: PR #31, exact-commit CI Run #455 green
-(5m36s, all 34 profiles), squash-merged to `main` as
-`8f0c208`, version `0.1.0`; Node v0 is complete
+Status: accepted. PR #32, exact-commit CI Run #457
+green (all 34 profiles), squash-merged to `main` as
+`488d217`, version `0.1.0`. NV-08 was accepted
+before it: PR #31, Run #455 green (5m36s, all 34
+profiles), merged `8f0c208`; Node v0 is complete
 exactly as contracted in ADR-093. WBS `ZYR.04.04`
-moves to in progress with NW-01. Profile count stays
+moved to in progress with NW-01. Profile count stays
 34, version stays `0.1.0`, no new records, and the
-default ELF is byte-identical: `src/net.rs` is a pure
-host model, not declared in the guest crate yet.
-`ci.yml` needs one added host-model step for
-`src/net.rs` (prepared for Mimo, marker step name
-contains `NV-01 marker`; workflow files cannot be
-pushed via the GitHub App route).
+default ELF was byte-identical: `src/net.rs` was a
+pure host model, not declared in the guest crate
+until NW-02 (ADR-095). The `ci.yml` host-model step
+for `src/net.rs` was applied by Mimo (marker step
+name contains `NV-01 marker`).
 
 ## Context
 
@@ -147,6 +147,5 @@ NW-01 is exactly the pure, allocation-free model in
   2048 B), ARP cache size and timeout, static
   addresses, echo port 7777, TTL 64. NW-02 audits the
   retained DMA frames against this pool shape.
-- Require exact-commit CI with all 34 profiles,
-  including the new host-model step once Mimo applies
-  the prepared `ci.yml`, before accepting NW-01.
+- Accepted on exact-commit CI Run #457 with all 34
+  profiles, including the new host-model step.

@@ -7,10 +7,12 @@
 //! Pure, allocation-free host model, standalone via
 //! `rustc --test` (new `MODEL=` CI step; see the prepared
 //! `nw01-ci.yml` marker in the package report). This file
-//! is deliberately not declared in the guest crate yet:
-//! NW-01 changes no guest behaviour, emits no records and
-//! leaves the default ELF byte-identical. NW-02 owns the
-//! virtio-net device and frame pipe in the kernel; NW-03
+//! was not declared in the guest crate in NW-01 (no
+//! guest behaviour change, default ELF byte-identical).
+//! NW-02 (ADR-095) declares it in the production guest:
+//! the kernel virtio-net adapter builds/parses the raw
+//! ARP self-test frame through this model and owns the
+//! device + frame pipe; NW-03
 //! runs this stack in the supervised ring-3 net service
 //! (Mimo approved the v0.1 networking design 2026-12-26:
 //! ring-3 service stack with kernel-owned device, ICMP +
@@ -110,6 +112,30 @@ pub const TX_BUFFERS: usize = 8;
 /// Bytes per packet buffer: covers a 1514 B frame plus
 /// the 10 B virtio-net header, page-contained in pairs.
 pub const BUFFER_BYTES: usize = 2048;
+/// Virtio-net header bytes preceding every frame in a
+/// packet buffer (legacy, no mergeable buffers / MRG_RXBUF
+/// is never negotiated, so the header is exactly 10 B).
+pub const VIRTIO_NET_HEADER_BYTES: usize = 10;
+/// The only virtio-net feature NW-02 negotiates:
+/// VIRTIO_NET_F_MAC (bit 5), so the config-space MAC is
+/// authoritative. Offloads (checksum/TSO/GSO), mergeable
+/// RX buffers and control queue are rejected by omission.
+pub const VIRTIO_NET_F_MAC: u32 = 1 << 5;
+/// Buddy frames retained per virtqueue (RX and TX): the
+/// legacy layout at the device-provided queue size (256
+/// in QEMU) needs descriptor page + avail page + used
+/// page, so each queue claims one order-2 block exactly
+/// like the NV-07 virtio-blk queue. This is the measured
+/// correction to the design estimate of one frame per
+/// queue, which assumed a small queue size.
+pub const QUEUE_FRAMES_PER_QUEUE: u64 = 4;
+/// Buddy frames retained for packet buffers: RX 8 x
+/// 2048 B and TX 8 x 2048 B, two buffers per frame.
+pub const BUFFER_FRAMES: u64 = 8;
+/// Total retained DMA frames for the net device when
+/// present (2 queues + buffers), audited exact in the
+/// `[RT-NET-BASE]` record. Absent NIC claims none.
+pub const DMA_FRAMES: u64 = 2 * QUEUE_FRAMES_PER_QUEUE + BUFFER_FRAMES;
 
 /// One Ethernet MAC address.
 pub type Mac = [u8; 6];
@@ -1933,5 +1959,20 @@ mod tests {
         assert_eq!(pool.rx_posts(), 100);
         assert_eq!(pool.tx_completions(), 100);
         assert_eq!(pool.illegal_attempts(), 0);
+    }
+
+    #[test]
+    fn dma_frame_accounting_exact() {
+        // NW-02: 2 queues x order-2 + 8 buffer frames.
+        assert_eq!(QUEUE_FRAMES_PER_QUEUE, 4);
+        assert_eq!(BUFFER_FRAMES, 8);
+        assert_eq!(DMA_FRAMES, 16);
+        assert_eq!(
+            BUFFER_FRAMES * 4096,
+            ((RX_BUFFERS + TX_BUFFERS) * BUFFER_BYTES) as u64
+        );
+        assert_eq!(VIRTIO_NET_HEADER_BYTES, 10);
+        assert!(BUFFER_BYTES >= VIRTIO_NET_HEADER_BYTES + MAX_FRAME_BYTES);
+        assert_eq!(VIRTIO_NET_F_MAC, 1 << 5);
     }
 }

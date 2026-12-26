@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Mutation tests for the NV-01b..NV-08 runtime replay checker.
+"""Mutation tests for the NV-01b..NW-02 runtime replay checker.
 
 GOOD/GOOD_BOOT1 are filtered captures of the two scripted
 boots on one fresh disk (boot 1 stores the note, boot 2
@@ -27,61 +27,64 @@ GOOD = """\
 [RT-STORE-BASE] pci_device=3 io_base=0x000000000000c000 capacity_sectors=32768 queue_size=256 dma_frames=5 buddy_free_before=64804 buddy_free_after=64799 slots=16 valid_slots=2 corrupt_slots=0 boot_count=2 seq=3 note_len=11 note_at_boot=1 flush=virtio retained=1
 node: id=0x0123456789abcdef boot_count=2
 [RT-NODE-ID] id=0x0123456789abcdef boot_count=2 generated=0 persisted=1
+[RT-NET-BASE] present=1 pci_device=3 io_base=0x000000000000c0c0 mac=52:54:00:12:34:56 rx_queue_size=256 tx_queue_size=256 rx_buffers=8 tx_buffers=8 dma_frames=16 buddy_free_before=64799 buddy_free_after=64783 features=mac retained=1
+[RT-NET-SELFTEST] result=ok tx=1 rx=1 arp_reply=1 gateway=10.0.2.2 gateway_mac=52:55:0a:00:02:02 tx_len=60 rx_len=64 drops=0
 [RT-LOAD] id=1 kind=kernel_worker stack=0xfffffe0200001000 guard=1 frames=4 heap_blocks=16
 [RT-LOAD] id=2 kind=kernel_worker stack=0xfffffe0200006000 guard=1 frames=4 heap_blocks=16
 [RT-LOAD] id=3 kind=kernel_worker stack=0xfffffe020000b000 guard=1 frames=4 heap_blocks=16
 [RT-LOAD] id=4 kind=kernel_worker stack=0xfffffe0200010000 guard=1 frames=4 heap_blocks=16
 [RT-LOAD] id=5 kind=user_process pid=1 root=0x000000000ff3a000 user_leaves=6 guard=1 frames=10 kernel_half_equal=1
 [RT-LIVE] lvtt=131136 vector=64 spurious_vector=255 syscall_vector=128 quantum=4 workers=4 users=1 entities=5 tick_cap=1024 masked_lvt=0 svr_writes=0 gates_permanent=1 retained=1
-[RT-SPAWN] pid=2 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
+[RT-NET-PROBE] status_word=0x0000000000010101 net_send_eperm=1 net_recv_eperm=1 grant=none
+[RT-SPAWN] pid=2 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
 [RT-CHILD-EXIT] pid=2 parent=1 code=7 status=7 zombie=1
-[RT-REAP] pid=2 parent=1 status=7 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-SPAWN] pid=3 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
+[RT-REAP] pid=2 parent=1 status=7 slot=1 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-SPAWN] pid=3 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
 [RT-CHILD-EXIT] pid=3 parent=1 code=7 status=7 zombie=1
-[RT-REAP] pid=3 parent=1 status=7 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-SPAWN] pid=4 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
+[RT-REAP] pid=3 parent=1 status=7 slot=1 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-SPAWN] pid=4 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
 [RT-CHILD-EXIT] pid=4 parent=1 code=7 status=7 zombie=1
-[RT-REAP] pid=4 parent=1 status=7 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-SPAWN] pid=5 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
+[RT-REAP] pid=4 parent=1 status=7 slot=1 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-SPAWN] pid=5 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
 [RT-CHILD-EXIT] pid=5 parent=1 code=7 status=7 zombie=1
-[RT-REAP] pid=5 parent=1 status=7 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-SPAWN] pid=6 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
+[RT-REAP] pid=5 parent=1 status=7 slot=1 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-SPAWN] pid=6 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
 [RT-CHILD-EXIT] pid=6 parent=1 code=7 status=7 zombie=1
-[RT-REAP] pid=6 parent=1 status=7 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-SPAWN] pid=7 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
+[RT-REAP] pid=6 parent=1 status=7 slot=1 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-SPAWN] pid=7 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
 [RT-CHILD-EXIT] pid=7 parent=1 code=7 status=7 zombie=1
-[RT-REAP] pid=7 parent=1 status=7 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-SPAWN] pid=8 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
+[RT-REAP] pid=7 parent=1 status=7 slot=1 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-SPAWN] pid=8 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
 [RT-CHILD-EXIT] pid=8 parent=1 code=7 status=7 zombie=1
-[RT-REAP] pid=8 parent=1 status=7 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-SPAWN] pid=9 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
+[RT-REAP] pid=8 parent=1 status=7 slot=1 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-SPAWN] pid=9 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
 [RT-CHILD-EXIT] pid=9 parent=1 code=7 status=7 zombie=1
-[RT-REAP] pid=9 parent=1 status=7 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-SPAWN] pid=10 parent=1 image=2 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
+[RT-REAP] pid=9 parent=1 status=7 slot=1 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-SPAWN] pid=10 parent=1 image=2 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
 [RT-CHILD-KILL] pid=10 parent=1 vector=14 error=5 cr2=0xffffffff80000000 status=270 resumed=0 zombie=1
-[RT-REAP] pid=10 parent=1 status=270 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-SPAWN] pid=11 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
-[RT-SPAWN] pid=12 parent=1 image=1 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
-[RT-SPAWN] pid=13 parent=1 image=1 slot=3 root=0x000000000fcb9000 frames=10 buddy_free_before=64779 buddy_free_after=64769
+[RT-REAP] pid=10 parent=1 status=270 slot=1 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-SPAWN] pid=11 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
+[RT-SPAWN] pid=12 parent=1 image=1 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
+[RT-SPAWN] pid=13 parent=1 image=1 slot=3 root=0x000000000fcb9000 frames=10 buddy_free_before=64763 buddy_free_after=64753
 [RT-CHILD-EXIT] pid=11 parent=1 code=7 status=7 zombie=1
-[RT-SPAWN] pid=14 parent=1 image=1 slot=4 root=0x000000000ff63000 frames=10 buddy_free_before=64769 buddy_free_after=64759
+[RT-SPAWN] pid=14 parent=1 image=1 slot=4 root=0x000000000ff63000 frames=10 buddy_free_before=64753 buddy_free_after=64743
 [RT-CHILD-EXIT] pid=12 parent=1 code=7 status=7 zombie=1
-[RT-SPAWN] pid=15 parent=1 image=1 slot=5 root=0x0000000000019000 frames=10 buddy_free_before=64759 buddy_free_after=64749
+[RT-SPAWN] pid=15 parent=1 image=1 slot=5 root=0x0000000000019000 frames=10 buddy_free_before=64743 buddy_free_after=64733
 [RT-CHILD-EXIT] pid=13 parent=1 code=7 status=7 zombie=1
-[RT-SPAWN] pid=16 parent=1 image=1 slot=6 root=0x000000000002b000 frames=10 buddy_free_before=64749 buddy_free_after=64739
+[RT-SPAWN] pid=16 parent=1 image=1 slot=6 root=0x000000000002b000 frames=10 buddy_free_before=64733 buddy_free_after=64723
 [RT-CHILD-EXIT] pid=14 parent=1 code=7 status=7 zombie=1
-[RT-SPAWN] pid=17 parent=1 image=1 slot=7 root=0x0000000000075000 frames=10 buddy_free_before=64739 buddy_free_after=64729
+[RT-SPAWN] pid=17 parent=1 image=1 slot=7 root=0x0000000000075000 frames=10 buddy_free_before=64723 buddy_free_after=64713
 [RT-CHILD-EXIT] pid=15 parent=1 code=7 status=7 zombie=1
 [RT-CHILD-EXIT] pid=16 parent=1 code=7 status=7 zombie=1
-[RT-REAP] pid=11 parent=1 status=7 slot=1 frames=10 buddy_free_before=64729 buddy_free_after=64739
+[RT-REAP] pid=11 parent=1 status=7 slot=1 frames=10 buddy_free_before=64713 buddy_free_after=64723
 [RT-CHILD-EXIT] pid=17 parent=1 code=7 status=7 zombie=1
-[RT-REAP] pid=12 parent=1 status=7 slot=2 frames=10 buddy_free_before=64739 buddy_free_after=64749
-[RT-REAP] pid=13 parent=1 status=7 slot=3 frames=10 buddy_free_before=64749 buddy_free_after=64759
-[RT-REAP] pid=14 parent=1 status=7 slot=4 frames=10 buddy_free_before=64759 buddy_free_after=64769
-[RT-REAP] pid=15 parent=1 status=7 slot=5 frames=10 buddy_free_before=64769 buddy_free_after=64779
-[RT-REAP] pid=16 parent=1 status=7 slot=6 frames=10 buddy_free_before=64779 buddy_free_after=64789
-[RT-REAP] pid=17 parent=1 status=7 slot=7 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-SPAWN] pid=18 parent=1 image=3 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
+[RT-REAP] pid=12 parent=1 status=7 slot=2 frames=10 buddy_free_before=64723 buddy_free_after=64733
+[RT-REAP] pid=13 parent=1 status=7 slot=3 frames=10 buddy_free_before=64733 buddy_free_after=64743
+[RT-REAP] pid=14 parent=1 status=7 slot=4 frames=10 buddy_free_before=64743 buddy_free_after=64753
+[RT-REAP] pid=15 parent=1 status=7 slot=5 frames=10 buddy_free_before=64753 buddy_free_after=64763
+[RT-REAP] pid=16 parent=1 status=7 slot=6 frames=10 buddy_free_before=64763 buddy_free_after=64773
+[RT-REAP] pid=17 parent=1 status=7 slot=7 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-SPAWN] pid=18 parent=1 image=3 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
 [RT-IPC-SEND] pid=1 chan=0 len=11 checksum=0x4dcbdaaefdc849ad via=write
 [RT-INIT-WRITE] pid=1 len=11 checksum=0x4dcbdaaefdc849ad
 [RT-IPC-SEND] pid=1 chan=2 len=8 checksum=0xf530ce69ac9d3075 via=send
@@ -91,14 +94,14 @@ ZYROS-INIT
 [RT-CONSOLE-OUT] pid=18 len=11 checksum=0x4dcbdaaefdc849ad
 [RT-IPC-SEND] pid=1 chan=2 len=8 checksum=0x6a8bd75508f58abf via=send
 [RT-IPC-SEND] pid=1 chan=2 len=8 checksum=0xa5395bcab721b7e4 via=send
-[RT-SPAWN] pid=19 parent=1 image=5 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-SPAWN] pid=19 parent=1 image=5 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-IPC-RECV] pid=19 chan=2 len=8 checksum=0xf530ce69ac9d3075 sender=1
 [RT-IPC-RECV] pid=19 chan=2 len=8 checksum=0x2fde52df5ac95d9a sender=1
 [RT-IPC-RECV] pid=19 chan=2 len=8 checksum=0x6a8bd75508f58abf sender=1
 [RT-IPC-RECV] pid=19 chan=2 len=8 checksum=0xa5395bcab721b7e4 sender=1
 [RT-IPC-SEND] pid=19 chan=1 len=8 checksum=0x3188ad6cfa86bab9 via=send
 [RT-IPC-RECV] pid=1 chan=1 len=8 checksum=0x3188ad6cfa86bab9 sender=19
-[RT-SPAWN] pid=20 parent=1 image=4 slot=3 root=0x000000000fcb9000 frames=10 buddy_free_before=64779 buddy_free_after=64769
+[RT-SPAWN] pid=20 parent=1 image=4 slot=3 root=0x000000000fcb9000 frames=10 buddy_free_before=64763 buddy_free_after=64753
 [RT-IPC-SEND] pid=20 chan=2 len=8 checksum=0x57262b0592e16415 via=send
 [RT-IPC-RECV] pid=19 chan=2 len=8 checksum=0x57262b0592e16415 sender=20
 [RT-IPC-SEND] pid=19 chan=3 len=8 checksum=0x382b63fc87f219f4 via=send
@@ -245,8 +248,8 @@ ZYROS-INIT
 [RT-IPC-RECV] pid=20 chan=3 len=8 checksum=0x806a4b5740422ca9 sender=19
 [RT-CHILD-EXIT] pid=19 parent=1 code=22 status=22 zombie=1
 [RT-CHILD-EXIT] pid=20 parent=1 code=21 status=21 zombie=1
-[RT-REAP] pid=20 parent=1 status=21 slot=3 frames=10 buddy_free_before=64769 buddy_free_after=64779
-[RT-REAP] pid=19 parent=1 status=22 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
+[RT-REAP] pid=20 parent=1 status=21 slot=3 frames=10 buddy_free_before=64753 buddy_free_after=64763
+[RT-REAP] pid=19 parent=1 status=22 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
 [RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63ee4c86020b22 via=input
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63ee4c86020b22 sender=0
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63ee4c86020b22
@@ -277,7 +280,7 @@ ZYROS-INIT
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63ee4c86020b22
 [RT-ELF-REJECT] image=7 class=wx errno=22 frames=0
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
-[RT-SPAWN] pid=21 parent=1 image=6 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-SPAWN] pid=21 parent=1 image=6 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-ELF-LOAD] pid=21 image=6 entry=0x00000000004000b0 segments=2 filesz=338 memsz=387 checksum=0x0b54c0427f9e91aa frames=10
 [RT-CONSOLE-OUT] pid=18 len=2 checksum=0x083cb407b4f40f36
 [RT-IPC-SEND] pid=21 chan=0 len=7 checksum=0xd65f8e4034850d0b via=write
@@ -285,45 +288,45 @@ ZYROS-INIT
 elf-ok
 [RT-CONSOLE-OUT] pid=18 len=7 checksum=0xd65f8e4034850d0b
 [RT-CHILD-EXIT] pid=21 parent=1 code=42 status=42 zombie=1
-[RT-REAP] pid=21 parent=1 status=42 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
-[RT-SPAWN] pid=22 parent=1 image=2 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-REAP] pid=21 parent=1 status=42 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
+[RT-SPAWN] pid=22 parent=1 image=2 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-SVC-START] svc=1 name=faultsvc image=2 pid=22 start=1 restart=0 policy=on-failure max_restarts=2 backoff_ticks=4 health=exit-watch tick=382
 [RT-CHILD-KILL] pid=22 parent=1 vector=14 error=5 cr2=0xffffffff80000000 status=270 resumed=0 zombie=1
 [RT-SVC-EXIT] svc=1 name=faultsvc pid=22 status=270 class=failure action=restart restarts=0 ready_tick=387
-[RT-REAP] pid=22 parent=1 status=270 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
-[RT-SPAWN] pid=23 parent=1 image=2 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-REAP] pid=22 parent=1 status=270 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
+[RT-SPAWN] pid=23 parent=1 image=2 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-SVC-START] svc=1 name=faultsvc image=2 pid=23 start=2 restart=1 policy=on-failure max_restarts=2 backoff_ticks=4 health=exit-watch tick=388
 [RT-CHILD-KILL] pid=23 parent=1 vector=14 error=5 cr2=0xffffffff80000000 status=270 resumed=0 zombie=1
 [RT-SVC-EXIT] svc=1 name=faultsvc pid=23 status=270 class=failure action=restart restarts=1 ready_tick=393
-[RT-REAP] pid=23 parent=1 status=270 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
-[RT-SPAWN] pid=24 parent=1 image=2 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-REAP] pid=23 parent=1 status=270 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
+[RT-SPAWN] pid=24 parent=1 image=2 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-SVC-START] svc=1 name=faultsvc image=2 pid=24 start=3 restart=2 policy=on-failure max_restarts=2 backoff_ticks=4 health=exit-watch tick=394
 [RT-CHILD-KILL] pid=24 parent=1 vector=14 error=5 cr2=0xffffffff80000000 status=270 resumed=0 zombie=1
 [RT-SVC-EXIT] svc=1 name=faultsvc pid=24 status=270 class=failure action=failed restarts=2 ready_tick=396
 [RT-SVC-FAILED] svc=1 name=faultsvc starts=3 restarts=2 class=budget-exhausted node=up
-[RT-REAP] pid=24 parent=1 status=270 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
+[RT-REAP] pid=24 parent=1 status=270 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
 [RT-SVC-REJECT] svc=1 name=faultsvc class=budget-exhausted errno=11 frames=0
-[RT-SPAWN] pid=25 parent=1 image=8 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-SPAWN] pid=25 parent=1 image=8 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-SVC-START] svc=2 name=oksvc image=8 pid=25 start=1 restart=0 policy=always max_restarts=1 backoff_ticks=2 health=heartbeat tick=398
 [RT-IPC-SEND] pid=25 chan=1 len=8 checksum=0x9bc06cef2d956c32 via=send
 [RT-SVC-HEARTBEAT] svc=2 name=oksvc pid=25 count=1
 [RT-IPC-RECV] pid=1 chan=1 len=8 checksum=0x9bc06cef2d956c32 sender=25
 [RT-CHILD-EXIT] pid=25 parent=1 code=0 status=0 zombie=1
 [RT-SVC-EXIT] svc=2 name=oksvc pid=25 status=0 class=success action=restart restarts=0 ready_tick=402
-[RT-REAP] pid=25 parent=1 status=0 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
-[RT-SPAWN] pid=26 parent=1 image=8 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-REAP] pid=25 parent=1 status=0 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
+[RT-SPAWN] pid=26 parent=1 image=8 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-SVC-START] svc=2 name=oksvc image=8 pid=26 start=2 restart=1 policy=always max_restarts=1 backoff_ticks=2 health=heartbeat tick=403
 [RT-IPC-SEND] pid=26 chan=1 len=8 checksum=0xd66df164dbc19957 via=send
 [RT-SVC-HEARTBEAT] svc=2 name=oksvc pid=26 count=2
 [RT-IPC-RECV] pid=1 chan=1 len=8 checksum=0xd66df164dbc19957 sender=26
 [RT-CHILD-EXIT] pid=26 parent=1 code=0 status=0 zombie=1
 [RT-SVC-EXIT] svc=2 name=oksvc pid=26 status=0 class=success action=stopped restarts=1 ready_tick=405
-[RT-REAP] pid=26 parent=1 status=0 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
-[RT-SPAWN] pid=27 parent=1 image=1 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-REAP] pid=26 parent=1 status=0 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
+[RT-SPAWN] pid=27 parent=1 image=1 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-SVC-START] svc=3 name=oncesvc image=1 pid=27 start=1 restart=0 policy=never max_restarts=0 backoff_ticks=0 health=exit-watch tick=406
 [RT-CHILD-EXIT] pid=27 parent=1 code=7 status=7 zombie=1
 [RT-SVC-EXIT] svc=3 name=oncesvc pid=27 status=7 class=failure action=stopped restarts=0 ready_tick=407
-[RT-REAP] pid=27 parent=1 status=7 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
+[RT-REAP] pid=27 parent=1 status=7 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
 [RT-SVC-REJECT] svc=3 name=oncesvc class=policy-never errno=1 frames=0
 [RT-SVC-STATUS] svc=1 name=faultsvc state=failed starts=3 restarts=2 heartbeats=0 last_status=270
 [RT-SVC-STATUS] svc=2 name=oksvc state=stopped starts=2 restarts=1 heartbeats=2 last_status=0
@@ -459,14 +462,14 @@ status: faultsvc=failed oksvc=stopped oncesvc=stopped killsvc=idle
 [RT-CONSOLE-LINE] seq=6 len=5 checksum=0x4328f78ab20e1f98 source=injected injected_bytes=40 serial_bytes=0
 [RT-OP-CMD] seq=5 cmd=spawn len=5 checksum=0x4328f78ab20e1f98 result=3
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e34c8601f871
-[RT-SPAWN] pid=28 parent=1 image=6 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-SPAWN] pid=28 parent=1 image=6 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-ELF-LOAD] pid=28 image=6 entry=0x00000000004000b0 segments=2 filesz=338 memsz=387 checksum=0x0b54c0427f9e91aa frames=10
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
 [RT-CONSOLE-OUT] pid=18 len=2 checksum=0x083cb407b4f40f36
 [RT-IPC-SEND] pid=28 chan=0 len=7 checksum=0xd65f8e4034850d0b via=write
 [RT-IPC-RECV] pid=18 chan=0 len=7 checksum=0xd65f8e4034850d0b sender=28
 [RT-CHILD-EXIT] pid=28 parent=1 code=42 status=42 zombie=1
-[RT-REAP] pid=28 parent=1 status=42 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
+[RT-REAP] pid=28 parent=1 status=42 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
 elf-ok
 [RT-CONSOLE-OUT] pid=18 len=7 checksum=0xd65f8e4034850d0b
 [RT-IPC-SEND] pid=1 chan=0 len=15 checksum=0xd96d13104c4fe23b via=write
@@ -489,7 +492,7 @@ spawn: exit=42
 [RT-CONSOLE-LINE] seq=7 len=4 checksum=0xef9582d72160f199 source=injected injected_bytes=45 serial_bytes=0
 [RT-OP-CMD] seq=6 cmd=kill len=4 checksum=0xef9582d72160f199 result=4
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e14c8601f50b
-[RT-SPAWN] pid=29 parent=1 image=9 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-SPAWN] pid=29 parent=1 image=9 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-SVC-START] svc=4 name=killsvc image=9 pid=29 start=1 restart=0 policy=on-failure max_restarts=1 backoff_ticks=2 health=exit-watch tick=200
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
 [RT-CONSOLE-OUT] pid=18 len=2 checksum=0x083cb407b4f40f36
@@ -497,15 +500,15 @@ spawn: exit=42
 [RT-IPC-RECV] pid=1 chan=1 len=8 checksum=0x8a85404f1692efb6 sender=29
 [RT-KILL] pid=29 parent=1 signal=9 status=265 mode=immediate zombie=1
 [RT-SVC-EXIT] svc=4 name=killsvc pid=29 status=265 class=failure action=restart restarts=0 ready_tick=202
-[RT-REAP] pid=29 parent=1 status=265 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
-[RT-SPAWN] pid=30 parent=1 image=9 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-REAP] pid=29 parent=1 status=265 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
+[RT-SPAWN] pid=30 parent=1 image=9 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-SVC-START] svc=4 name=killsvc image=9 pid=30 start=2 restart=1 policy=on-failure max_restarts=1 backoff_ticks=2 health=exit-watch tick=203
 [RT-IPC-SEND] pid=30 chan=1 len=8 checksum=0xc532c4c4c4bf1cdb via=send
 [RT-IPC-RECV] pid=1 chan=1 len=8 checksum=0xc532c4c4c4bf1cdb sender=30
 [RT-KILL] pid=30 parent=1 signal=9 status=265 mode=immediate zombie=1
 [RT-SVC-EXIT] svc=4 name=killsvc pid=30 status=265 class=failure action=failed restarts=1 ready_tick=204
 [RT-SVC-FAILED] svc=4 name=killsvc starts=2 restarts=1 class=budget-exhausted node=up
-[RT-REAP] pid=30 parent=1 status=265 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
+[RT-REAP] pid=30 parent=1 status=265 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
 [RT-IPC-SEND] pid=1 chan=0 len=29 checksum=0x1363880618ffd773 via=write
 [RT-INIT-WRITE] pid=1 len=29 checksum=0x1363880618ffd773
 [RT-IPC-RECV] pid=18 chan=0 len=29 checksum=0x1363880618ffd773 sender=1
@@ -708,8 +711,8 @@ ZYROS-CONSOLE-OK
 [RT-CONSOLE-OUT] pid=18 len=17 checksum=0xbbe82e431318e959
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf64724c8602eb6e sender=1
 [RT-CHILD-EXIT] pid=18 parent=1 code=0 status=0 zombie=1
-[RT-REAP] pid=18 parent=1 status=0 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-INIT-EXIT] pid=1 code=0 dispatches=154 syscalls=560 yields=1 terminal=clean
+[RT-REAP] pid=18 parent=1 status=0 slot=1 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-INIT-EXIT] pid=1 code=0 dispatches=157 syscalls=563 yields=1 terminal=clean
 [RT-WAKE] seq=1 id=1 source=wake-sequence
 [RT-WAKE] seq=2 id=2 source=wake-sequence
 [RT-WAKE] seq=3 id=1 source=wake-sequence
@@ -718,7 +721,7 @@ ZYROS-CONSOLE-OK
 [RT-WAKE] seq=6 id=4 source=wake-sequence
 [RT-WAKE] seq=7 id=3 source=wake-sequence
 [RT-WAKE] seq=8 id=4 source=wake-sequence
-[RT-RESULT] terminal=clean ticks=510 eois=510 isr_evidence=510 spurious=0 kernel_worker_ticks=119 user_quantum_ticks=319 user_preempt_ticks=30 idle_ticks=42 dispatcher_ticks=0 irq_ticks=0 preemptions=59 deferred_preemptions=0 preempt_min=7 preempt_max=30 worker_preempt_min=7 dispatches=667 switches=1334 yields=33 sleeps=13 wakes=13 wake_sequence=12132434 sleep_requested=124 sleep_observed=124 sleep_min_slack=0 sleep_max_slack=0 idle_entries=42 idle_dispatches=4 exits=34 resumes=443 first_runs=34 queue_max_len=5 trans_kk=52 trans_ki=43 trans_kc=2 trans_ik=21 trans_ii=52 trans_ic=68 trans_ck=0 trans_ci=51 trans_cc=378 cr3_user_user_loads=161 cr3_loads=346 idle_cr3_loads=4 cr3_setup_loads=20 cr3_total_loads=370 work_total=24000000 lock_acquisitions=128 lock_releases=128 lock_max_depth=1 heap_allocs=64 heap_frees=64 heap_live=0 worker_heap_allocs=64 worker_heap_frees=64 buddy_free_before=64899 buddy_free_after=64799 buddy_delta=100 arena_frames=64 stack_frames=16 table_frames=5 init_frames=10 guard_pages=5 max_watermark=1304 min_headroom=15080 closure_latched=0 masked_lvt=0 svr_writes=0 init_pid=1 init_exit_code=0 init_faults=0 init_preemptions=30 init_dispatches=154 init_syscalls=124 init_yields=1 init_sleeps=5 init_wakes=5 init_sleep_observed=44 init_sleep_slack_max=0 init_write_ok=11 init_write_efault=1 init_write_einval=0 init_enosys=1 init_getpid=1 init_spin=24000000 init_error_mask=3 spawn_ok=29 spawn_enoent=1 spawn_eagain=2 wait_ok=29 wait_echild=1 wait_blocks=19 reaps=29 child_exits=23 child_kills=6 child_preemptions=0 buddy_child_frames=10 ipc_blocks=68 ipc_send_ok=82 ipc_recv_ok=193 ipc_kernel_sends=98 ipc_send_eagain=1 ipc_send_epipe=1 ipc_send_eperm=1 ipc_send_efault=1 ipc_send_einval=2 ipc_recv_efault=1 ipc_recv_einval=1 init_write_epipe=1 console_out_msgs=110 console_out_bytes=519 console_line_len=8 console_lines=11 console_injected_bytes=97 console_serial_bytes=0 console_polls=683 op_cmds=10 op_unknown=1 op_kills=2 kill_esrch=1 kill_eperm=1 power_shutdown=1 power_reboot=0 elf_loads=2 elf_rejects=1 svc_starts=8 svc_restarts=4 svc_failed=2 svc_stopped=2 svc_heartbeats=2 svc_rejects=2 svc_status_queries=6 store_boot_count=2 store_seq=4 store_note_len=11 store_note_at_boot=1 store_reads=2 store_writes=1 store_flushes=3 store_corrupt_slots=0 store_dma_frames=5 store_requests=21 node_health=1 node_id=0x0123456789abcdef init_root=0x000000000ff3a000 retained=1 if=0
+[RT-RESULT] terminal=clean ticks=510 eois=510 isr_evidence=510 spurious=0 kernel_worker_ticks=119 user_quantum_ticks=319 user_preempt_ticks=30 idle_ticks=42 dispatcher_ticks=0 irq_ticks=0 preemptions=59 deferred_preemptions=0 preempt_min=7 preempt_max=30 worker_preempt_min=7 dispatches=670 switches=1340 yields=33 sleeps=13 wakes=13 wake_sequence=12132434 sleep_requested=124 sleep_observed=124 sleep_min_slack=0 sleep_max_slack=0 idle_entries=42 idle_dispatches=4 exits=34 resumes=446 first_runs=34 queue_max_len=5 trans_kk=52 trans_ki=43 trans_kc=2 trans_ik=21 trans_ii=55 trans_ic=68 trans_ck=0 trans_ci=51 trans_cc=378 cr3_user_user_loads=161 cr3_loads=346 idle_cr3_loads=4 cr3_setup_loads=20 cr3_total_loads=370 work_total=24000000 lock_acquisitions=128 lock_releases=128 lock_max_depth=1 heap_allocs=64 heap_frees=64 heap_live=0 worker_heap_allocs=64 worker_heap_frees=64 buddy_free_before=64899 buddy_free_after=64783 buddy_delta=116 arena_frames=64 stack_frames=16 table_frames=5 init_frames=10 guard_pages=5 max_watermark=1304 min_headroom=15080 closure_latched=0 masked_lvt=0 svr_writes=0 init_pid=1 init_exit_code=0 init_faults=0 init_preemptions=30 init_dispatches=157 init_syscalls=127 init_yields=1 init_sleeps=5 init_wakes=5 init_sleep_observed=44 init_sleep_slack_max=0 init_write_ok=11 init_write_efault=1 init_write_einval=0 init_enosys=1 init_getpid=1 init_spin=24000000 init_error_mask=3 spawn_ok=29 spawn_enoent=1 spawn_eagain=2 wait_ok=29 wait_echild=1 wait_blocks=19 reaps=29 child_exits=23 child_kills=6 child_preemptions=0 buddy_child_frames=10 ipc_blocks=68 ipc_send_ok=82 ipc_recv_ok=193 ipc_kernel_sends=98 ipc_send_eagain=1 ipc_send_epipe=1 ipc_send_eperm=1 ipc_send_efault=1 ipc_send_einval=2 ipc_recv_efault=1 ipc_recv_einval=1 init_write_epipe=1 console_out_msgs=110 console_out_bytes=519 console_line_len=8 console_lines=11 console_injected_bytes=97 console_serial_bytes=0 console_polls=683 op_cmds=10 op_unknown=1 op_kills=2 kill_esrch=1 kill_eperm=1 power_shutdown=1 power_reboot=0 elf_loads=2 elf_rejects=1 svc_starts=8 svc_restarts=4 svc_failed=2 svc_stopped=2 svc_heartbeats=2 svc_rejects=2 svc_status_queries=6 store_boot_count=2 store_seq=4 store_note_len=11 store_note_at_boot=1 store_reads=2 store_writes=1 store_flushes=3 store_corrupt_slots=0 store_dma_frames=5 store_requests=21 node_health=1 net_present=1 net_tx=1 net_rx=1 net_drops=0 net_eperm=2 net_status=1 net_dma_frames=16 node_id=0x0123456789abcdef init_root=0x000000000ff3a000 retained=1 if=0
 """
 
 GOOD_BOOT1 = """\
@@ -729,61 +732,64 @@ GOOD_BOOT1 = """\
 [RT-STORE-BASE] pci_device=3 io_base=0x000000000000c000 capacity_sectors=32768 queue_size=256 dma_frames=5 buddy_free_before=64804 buddy_free_after=64799 slots=16 valid_slots=0 corrupt_slots=0 boot_count=1 seq=1 note_len=0 note_at_boot=0 flush=virtio retained=1
 node: id=0x0123456789abcdef boot_count=1
 [RT-NODE-ID] id=0x0123456789abcdef boot_count=1 generated=1 persisted=1
+[RT-NET-BASE] present=1 pci_device=3 io_base=0x000000000000c0c0 mac=52:54:00:12:34:56 rx_queue_size=256 tx_queue_size=256 rx_buffers=8 tx_buffers=8 dma_frames=16 buddy_free_before=64799 buddy_free_after=64783 features=mac retained=1
+[RT-NET-SELFTEST] result=ok tx=1 rx=1 arp_reply=1 gateway=10.0.2.2 gateway_mac=52:55:0a:00:02:02 tx_len=60 rx_len=64 drops=0
 [RT-LOAD] id=1 kind=kernel_worker stack=0xfffffe0200001000 guard=1 frames=4 heap_blocks=16
 [RT-LOAD] id=2 kind=kernel_worker stack=0xfffffe0200006000 guard=1 frames=4 heap_blocks=16
 [RT-LOAD] id=3 kind=kernel_worker stack=0xfffffe020000b000 guard=1 frames=4 heap_blocks=16
 [RT-LOAD] id=4 kind=kernel_worker stack=0xfffffe0200010000 guard=1 frames=4 heap_blocks=16
 [RT-LOAD] id=5 kind=user_process pid=1 root=0x000000000ff3a000 user_leaves=6 guard=1 frames=10 kernel_half_equal=1
 [RT-LIVE] lvtt=131136 vector=64 spurious_vector=255 syscall_vector=128 quantum=4 workers=4 users=1 entities=5 tick_cap=1024 masked_lvt=0 svr_writes=0 gates_permanent=1 retained=1
-[RT-SPAWN] pid=2 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
+[RT-NET-PROBE] status_word=0x0000000000010101 net_send_eperm=1 net_recv_eperm=1 grant=none
+[RT-SPAWN] pid=2 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
 [RT-CHILD-EXIT] pid=2 parent=1 code=7 status=7 zombie=1
-[RT-REAP] pid=2 parent=1 status=7 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-SPAWN] pid=3 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
+[RT-REAP] pid=2 parent=1 status=7 slot=1 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-SPAWN] pid=3 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
 [RT-CHILD-EXIT] pid=3 parent=1 code=7 status=7 zombie=1
-[RT-REAP] pid=3 parent=1 status=7 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-SPAWN] pid=4 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
+[RT-REAP] pid=3 parent=1 status=7 slot=1 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-SPAWN] pid=4 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
 [RT-CHILD-EXIT] pid=4 parent=1 code=7 status=7 zombie=1
-[RT-REAP] pid=4 parent=1 status=7 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-SPAWN] pid=5 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
+[RT-REAP] pid=4 parent=1 status=7 slot=1 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-SPAWN] pid=5 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
 [RT-CHILD-EXIT] pid=5 parent=1 code=7 status=7 zombie=1
-[RT-REAP] pid=5 parent=1 status=7 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-SPAWN] pid=6 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
+[RT-REAP] pid=5 parent=1 status=7 slot=1 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-SPAWN] pid=6 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
 [RT-CHILD-EXIT] pid=6 parent=1 code=7 status=7 zombie=1
-[RT-REAP] pid=6 parent=1 status=7 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-SPAWN] pid=7 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
+[RT-REAP] pid=6 parent=1 status=7 slot=1 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-SPAWN] pid=7 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
 [RT-CHILD-EXIT] pid=7 parent=1 code=7 status=7 zombie=1
-[RT-REAP] pid=7 parent=1 status=7 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-SPAWN] pid=8 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
+[RT-REAP] pid=7 parent=1 status=7 slot=1 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-SPAWN] pid=8 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
 [RT-CHILD-EXIT] pid=8 parent=1 code=7 status=7 zombie=1
-[RT-REAP] pid=8 parent=1 status=7 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-SPAWN] pid=9 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
+[RT-REAP] pid=8 parent=1 status=7 slot=1 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-SPAWN] pid=9 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
 [RT-CHILD-EXIT] pid=9 parent=1 code=7 status=7 zombie=1
-[RT-REAP] pid=9 parent=1 status=7 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-SPAWN] pid=10 parent=1 image=2 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
+[RT-REAP] pid=9 parent=1 status=7 slot=1 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-SPAWN] pid=10 parent=1 image=2 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
 [RT-CHILD-KILL] pid=10 parent=1 vector=14 error=5 cr2=0xffffffff80000000 status=270 resumed=0 zombie=1
-[RT-REAP] pid=10 parent=1 status=270 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-SPAWN] pid=11 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
-[RT-SPAWN] pid=12 parent=1 image=1 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
-[RT-SPAWN] pid=13 parent=1 image=1 slot=3 root=0x000000000fcb9000 frames=10 buddy_free_before=64779 buddy_free_after=64769
+[RT-REAP] pid=10 parent=1 status=270 slot=1 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-SPAWN] pid=11 parent=1 image=1 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
+[RT-SPAWN] pid=12 parent=1 image=1 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
+[RT-SPAWN] pid=13 parent=1 image=1 slot=3 root=0x000000000fcb9000 frames=10 buddy_free_before=64763 buddy_free_after=64753
 [RT-CHILD-EXIT] pid=11 parent=1 code=7 status=7 zombie=1
-[RT-SPAWN] pid=14 parent=1 image=1 slot=4 root=0x000000000ff63000 frames=10 buddy_free_before=64769 buddy_free_after=64759
+[RT-SPAWN] pid=14 parent=1 image=1 slot=4 root=0x000000000ff63000 frames=10 buddy_free_before=64753 buddy_free_after=64743
 [RT-CHILD-EXIT] pid=12 parent=1 code=7 status=7 zombie=1
-[RT-SPAWN] pid=15 parent=1 image=1 slot=5 root=0x0000000000019000 frames=10 buddy_free_before=64759 buddy_free_after=64749
+[RT-SPAWN] pid=15 parent=1 image=1 slot=5 root=0x0000000000019000 frames=10 buddy_free_before=64743 buddy_free_after=64733
 [RT-CHILD-EXIT] pid=13 parent=1 code=7 status=7 zombie=1
-[RT-SPAWN] pid=16 parent=1 image=1 slot=6 root=0x000000000002b000 frames=10 buddy_free_before=64749 buddy_free_after=64739
+[RT-SPAWN] pid=16 parent=1 image=1 slot=6 root=0x000000000002b000 frames=10 buddy_free_before=64733 buddy_free_after=64723
 [RT-CHILD-EXIT] pid=14 parent=1 code=7 status=7 zombie=1
-[RT-SPAWN] pid=17 parent=1 image=1 slot=7 root=0x0000000000075000 frames=10 buddy_free_before=64739 buddy_free_after=64729
+[RT-SPAWN] pid=17 parent=1 image=1 slot=7 root=0x0000000000075000 frames=10 buddy_free_before=64723 buddy_free_after=64713
 [RT-CHILD-EXIT] pid=15 parent=1 code=7 status=7 zombie=1
 [RT-CHILD-EXIT] pid=16 parent=1 code=7 status=7 zombie=1
-[RT-REAP] pid=11 parent=1 status=7 slot=1 frames=10 buddy_free_before=64729 buddy_free_after=64739
+[RT-REAP] pid=11 parent=1 status=7 slot=1 frames=10 buddy_free_before=64713 buddy_free_after=64723
 [RT-CHILD-EXIT] pid=17 parent=1 code=7 status=7 zombie=1
-[RT-REAP] pid=12 parent=1 status=7 slot=2 frames=10 buddy_free_before=64739 buddy_free_after=64749
-[RT-REAP] pid=13 parent=1 status=7 slot=3 frames=10 buddy_free_before=64749 buddy_free_after=64759
-[RT-REAP] pid=14 parent=1 status=7 slot=4 frames=10 buddy_free_before=64759 buddy_free_after=64769
-[RT-REAP] pid=15 parent=1 status=7 slot=5 frames=10 buddy_free_before=64769 buddy_free_after=64779
-[RT-REAP] pid=16 parent=1 status=7 slot=6 frames=10 buddy_free_before=64779 buddy_free_after=64789
-[RT-REAP] pid=17 parent=1 status=7 slot=7 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-SPAWN] pid=18 parent=1 image=3 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64799 buddy_free_after=64789
+[RT-REAP] pid=12 parent=1 status=7 slot=2 frames=10 buddy_free_before=64723 buddy_free_after=64733
+[RT-REAP] pid=13 parent=1 status=7 slot=3 frames=10 buddy_free_before=64733 buddy_free_after=64743
+[RT-REAP] pid=14 parent=1 status=7 slot=4 frames=10 buddy_free_before=64743 buddy_free_after=64753
+[RT-REAP] pid=15 parent=1 status=7 slot=5 frames=10 buddy_free_before=64753 buddy_free_after=64763
+[RT-REAP] pid=16 parent=1 status=7 slot=6 frames=10 buddy_free_before=64763 buddy_free_after=64773
+[RT-REAP] pid=17 parent=1 status=7 slot=7 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-SPAWN] pid=18 parent=1 image=3 slot=1 root=0x000000000009d000 frames=10 buddy_free_before=64783 buddy_free_after=64773
 [RT-IPC-SEND] pid=1 chan=0 len=11 checksum=0x4dcbdaaefdc849ad via=write
 [RT-INIT-WRITE] pid=1 len=11 checksum=0x4dcbdaaefdc849ad
 [RT-IPC-SEND] pid=1 chan=2 len=8 checksum=0xf530ce69ac9d3075 via=send
@@ -793,14 +799,14 @@ ZYROS-INIT
 [RT-CONSOLE-OUT] pid=18 len=11 checksum=0x4dcbdaaefdc849ad
 [RT-IPC-SEND] pid=1 chan=2 len=8 checksum=0x6a8bd75508f58abf via=send
 [RT-IPC-SEND] pid=1 chan=2 len=8 checksum=0xa5395bcab721b7e4 via=send
-[RT-SPAWN] pid=19 parent=1 image=5 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-SPAWN] pid=19 parent=1 image=5 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-IPC-RECV] pid=19 chan=2 len=8 checksum=0xf530ce69ac9d3075 sender=1
 [RT-IPC-RECV] pid=19 chan=2 len=8 checksum=0x2fde52df5ac95d9a sender=1
 [RT-IPC-RECV] pid=19 chan=2 len=8 checksum=0x6a8bd75508f58abf sender=1
 [RT-IPC-RECV] pid=19 chan=2 len=8 checksum=0xa5395bcab721b7e4 sender=1
 [RT-IPC-SEND] pid=19 chan=1 len=8 checksum=0x3188ad6cfa86bab9 via=send
 [RT-IPC-RECV] pid=1 chan=1 len=8 checksum=0x3188ad6cfa86bab9 sender=19
-[RT-SPAWN] pid=20 parent=1 image=4 slot=3 root=0x000000000fcb9000 frames=10 buddy_free_before=64779 buddy_free_after=64769
+[RT-SPAWN] pid=20 parent=1 image=4 slot=3 root=0x000000000fcb9000 frames=10 buddy_free_before=64763 buddy_free_after=64753
 [RT-IPC-SEND] pid=20 chan=2 len=8 checksum=0x57262b0592e16415 via=send
 [RT-IPC-RECV] pid=19 chan=2 len=8 checksum=0x57262b0592e16415 sender=20
 [RT-IPC-SEND] pid=19 chan=3 len=8 checksum=0x382b63fc87f219f4 via=send
@@ -947,8 +953,8 @@ ZYROS-INIT
 [RT-IPC-RECV] pid=20 chan=3 len=8 checksum=0x806a4b5740422ca9 sender=19
 [RT-CHILD-EXIT] pid=19 parent=1 code=22 status=22 zombie=1
 [RT-CHILD-EXIT] pid=20 parent=1 code=21 status=21 zombie=1
-[RT-REAP] pid=20 parent=1 status=21 slot=3 frames=10 buddy_free_before=64769 buddy_free_after=64779
-[RT-REAP] pid=19 parent=1 status=22 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
+[RT-REAP] pid=20 parent=1 status=21 slot=3 frames=10 buddy_free_before=64753 buddy_free_after=64763
+[RT-REAP] pid=19 parent=1 status=22 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
 [RT-IPC-SEND] pid=0 chan=0 len=1 checksum=0xaf63ee4c86020b22 via=input
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf63ee4c86020b22 sender=0
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63ee4c86020b22
@@ -979,7 +985,7 @@ ZYROS-INIT
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63ee4c86020b22
 [RT-ELF-REJECT] image=7 class=wx errno=22 frames=0
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
-[RT-SPAWN] pid=21 parent=1 image=6 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-SPAWN] pid=21 parent=1 image=6 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-ELF-LOAD] pid=21 image=6 entry=0x00000000004000b0 segments=2 filesz=338 memsz=387 checksum=0x0b54c0427f9e91aa frames=10
 [RT-CONSOLE-OUT] pid=18 len=2 checksum=0x083cb407b4f40f36
 [RT-IPC-SEND] pid=21 chan=0 len=7 checksum=0xd65f8e4034850d0b via=write
@@ -987,45 +993,45 @@ ZYROS-INIT
 elf-ok
 [RT-CONSOLE-OUT] pid=18 len=7 checksum=0xd65f8e4034850d0b
 [RT-CHILD-EXIT] pid=21 parent=1 code=42 status=42 zombie=1
-[RT-REAP] pid=21 parent=1 status=42 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
-[RT-SPAWN] pid=22 parent=1 image=2 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-REAP] pid=21 parent=1 status=42 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
+[RT-SPAWN] pid=22 parent=1 image=2 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-SVC-START] svc=1 name=faultsvc image=2 pid=22 start=1 restart=0 policy=on-failure max_restarts=2 backoff_ticks=4 health=exit-watch tick=389
 [RT-CHILD-KILL] pid=22 parent=1 vector=14 error=5 cr2=0xffffffff80000000 status=270 resumed=0 zombie=1
 [RT-SVC-EXIT] svc=1 name=faultsvc pid=22 status=270 class=failure action=restart restarts=0 ready_tick=394
-[RT-REAP] pid=22 parent=1 status=270 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
-[RT-SPAWN] pid=23 parent=1 image=2 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-REAP] pid=22 parent=1 status=270 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
+[RT-SPAWN] pid=23 parent=1 image=2 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-SVC-START] svc=1 name=faultsvc image=2 pid=23 start=2 restart=1 policy=on-failure max_restarts=2 backoff_ticks=4 health=exit-watch tick=395
 [RT-CHILD-KILL] pid=23 parent=1 vector=14 error=5 cr2=0xffffffff80000000 status=270 resumed=0 zombie=1
 [RT-SVC-EXIT] svc=1 name=faultsvc pid=23 status=270 class=failure action=restart restarts=1 ready_tick=400
-[RT-REAP] pid=23 parent=1 status=270 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
-[RT-SPAWN] pid=24 parent=1 image=2 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-REAP] pid=23 parent=1 status=270 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
+[RT-SPAWN] pid=24 parent=1 image=2 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-SVC-START] svc=1 name=faultsvc image=2 pid=24 start=3 restart=2 policy=on-failure max_restarts=2 backoff_ticks=4 health=exit-watch tick=401
 [RT-CHILD-KILL] pid=24 parent=1 vector=14 error=5 cr2=0xffffffff80000000 status=270 resumed=0 zombie=1
 [RT-SVC-EXIT] svc=1 name=faultsvc pid=24 status=270 class=failure action=failed restarts=2 ready_tick=403
 [RT-SVC-FAILED] svc=1 name=faultsvc starts=3 restarts=2 class=budget-exhausted node=up
-[RT-REAP] pid=24 parent=1 status=270 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
+[RT-REAP] pid=24 parent=1 status=270 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
 [RT-SVC-REJECT] svc=1 name=faultsvc class=budget-exhausted errno=11 frames=0
-[RT-SPAWN] pid=25 parent=1 image=8 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-SPAWN] pid=25 parent=1 image=8 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-SVC-START] svc=2 name=oksvc image=8 pid=25 start=1 restart=0 policy=always max_restarts=1 backoff_ticks=2 health=heartbeat tick=405
 [RT-IPC-SEND] pid=25 chan=1 len=8 checksum=0x9bc06cef2d956c32 via=send
 [RT-SVC-HEARTBEAT] svc=2 name=oksvc pid=25 count=1
 [RT-IPC-RECV] pid=1 chan=1 len=8 checksum=0x9bc06cef2d956c32 sender=25
 [RT-CHILD-EXIT] pid=25 parent=1 code=0 status=0 zombie=1
 [RT-SVC-EXIT] svc=2 name=oksvc pid=25 status=0 class=success action=restart restarts=0 ready_tick=409
-[RT-REAP] pid=25 parent=1 status=0 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
-[RT-SPAWN] pid=26 parent=1 image=8 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-REAP] pid=25 parent=1 status=0 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
+[RT-SPAWN] pid=26 parent=1 image=8 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-SVC-START] svc=2 name=oksvc image=8 pid=26 start=2 restart=1 policy=always max_restarts=1 backoff_ticks=2 health=heartbeat tick=410
 [RT-IPC-SEND] pid=26 chan=1 len=8 checksum=0xd66df164dbc19957 via=send
 [RT-SVC-HEARTBEAT] svc=2 name=oksvc pid=26 count=2
 [RT-IPC-RECV] pid=1 chan=1 len=8 checksum=0xd66df164dbc19957 sender=26
 [RT-CHILD-EXIT] pid=26 parent=1 code=0 status=0 zombie=1
 [RT-SVC-EXIT] svc=2 name=oksvc pid=26 status=0 class=success action=stopped restarts=1 ready_tick=412
-[RT-REAP] pid=26 parent=1 status=0 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
-[RT-SPAWN] pid=27 parent=1 image=1 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-REAP] pid=26 parent=1 status=0 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
+[RT-SPAWN] pid=27 parent=1 image=1 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-SVC-START] svc=3 name=oncesvc image=1 pid=27 start=1 restart=0 policy=never max_restarts=0 backoff_ticks=0 health=exit-watch tick=413
 [RT-CHILD-EXIT] pid=27 parent=1 code=7 status=7 zombie=1
 [RT-SVC-EXIT] svc=3 name=oncesvc pid=27 status=7 class=failure action=stopped restarts=0 ready_tick=415
-[RT-REAP] pid=27 parent=1 status=7 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
+[RT-REAP] pid=27 parent=1 status=7 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
 [RT-SVC-REJECT] svc=3 name=oncesvc class=policy-never errno=1 frames=0
 [RT-SVC-STATUS] svc=1 name=faultsvc state=failed starts=3 restarts=2 heartbeats=0 last_status=270
 [RT-SVC-STATUS] svc=2 name=oksvc state=stopped starts=2 restarts=1 heartbeats=2 last_status=0
@@ -1161,14 +1167,14 @@ status: faultsvc=failed oksvc=stopped oncesvc=stopped killsvc=idle
 [RT-CONSOLE-LINE] seq=6 len=5 checksum=0x4328f78ab20e1f98 source=injected injected_bytes=40 serial_bytes=0
 [RT-OP-CMD] seq=5 cmd=spawn len=5 checksum=0x4328f78ab20e1f98 result=3
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e34c8601f871
-[RT-SPAWN] pid=28 parent=1 image=6 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-SPAWN] pid=28 parent=1 image=6 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-ELF-LOAD] pid=28 image=6 entry=0x00000000004000b0 segments=2 filesz=338 memsz=387 checksum=0x0b54c0427f9e91aa frames=10
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
 [RT-CONSOLE-OUT] pid=18 len=2 checksum=0x083cb407b4f40f36
 [RT-IPC-SEND] pid=28 chan=0 len=7 checksum=0xd65f8e4034850d0b via=write
 [RT-IPC-RECV] pid=18 chan=0 len=7 checksum=0xd65f8e4034850d0b sender=28
 [RT-CHILD-EXIT] pid=28 parent=1 code=42 status=42 zombie=1
-[RT-REAP] pid=28 parent=1 status=42 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
+[RT-REAP] pid=28 parent=1 status=42 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
 elf-ok
 [RT-CONSOLE-OUT] pid=18 len=7 checksum=0xd65f8e4034850d0b
 [RT-IPC-SEND] pid=1 chan=0 len=15 checksum=0xd96d13104c4fe23b via=write
@@ -1191,7 +1197,7 @@ spawn: exit=42
 [RT-CONSOLE-LINE] seq=7 len=4 checksum=0xef9582d72160f199 source=injected injected_bytes=45 serial_bytes=0
 [RT-OP-CMD] seq=6 cmd=kill len=4 checksum=0xef9582d72160f199 result=4
 [RT-CONSOLE-OUT] pid=18 len=1 checksum=0xaf63e14c8601f50b
-[RT-SPAWN] pid=29 parent=1 image=9 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-SPAWN] pid=29 parent=1 image=9 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-SVC-START] svc=4 name=killsvc image=9 pid=29 start=1 restart=0 policy=on-failure max_restarts=1 backoff_ticks=2 health=exit-watch tick=200
 [RT-IPC-RECV] pid=18 chan=0 len=2 checksum=0x083cb407b4f40f36 sender=0
 [RT-CONSOLE-OUT] pid=18 len=2 checksum=0x083cb407b4f40f36
@@ -1199,15 +1205,15 @@ spawn: exit=42
 [RT-IPC-RECV] pid=1 chan=1 len=8 checksum=0x8a85404f1692efb6 sender=29
 [RT-KILL] pid=29 parent=1 signal=9 status=265 mode=immediate zombie=1
 [RT-SVC-EXIT] svc=4 name=killsvc pid=29 status=265 class=failure action=restart restarts=0 ready_tick=202
-[RT-REAP] pid=29 parent=1 status=265 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
-[RT-SPAWN] pid=30 parent=1 image=9 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64789 buddy_free_after=64779
+[RT-REAP] pid=29 parent=1 status=265 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
+[RT-SPAWN] pid=30 parent=1 image=9 slot=2 root=0x000000000ff39000 frames=10 buddy_free_before=64773 buddy_free_after=64763
 [RT-SVC-START] svc=4 name=killsvc image=9 pid=30 start=2 restart=1 policy=on-failure max_restarts=1 backoff_ticks=2 health=exit-watch tick=203
 [RT-IPC-SEND] pid=30 chan=1 len=8 checksum=0xc532c4c4c4bf1cdb via=send
 [RT-IPC-RECV] pid=1 chan=1 len=8 checksum=0xc532c4c4c4bf1cdb sender=30
 [RT-KILL] pid=30 parent=1 signal=9 status=265 mode=immediate zombie=1
 [RT-SVC-EXIT] svc=4 name=killsvc pid=30 status=265 class=failure action=failed restarts=1 ready_tick=204
 [RT-SVC-FAILED] svc=4 name=killsvc starts=2 restarts=1 class=budget-exhausted node=up
-[RT-REAP] pid=30 parent=1 status=265 slot=2 frames=10 buddy_free_before=64779 buddy_free_after=64789
+[RT-REAP] pid=30 parent=1 status=265 slot=2 frames=10 buddy_free_before=64763 buddy_free_after=64773
 [RT-IPC-SEND] pid=1 chan=0 len=29 checksum=0x1363880618ffd773 via=write
 [RT-INIT-WRITE] pid=1 len=29 checksum=0x1363880618ffd773
 [RT-IPC-RECV] pid=18 chan=0 len=29 checksum=0x1363880618ffd773 sender=1
@@ -1410,8 +1416,8 @@ ZYROS-CONSOLE-OK
 [RT-CONSOLE-OUT] pid=18 len=17 checksum=0xbbe82e431318e959
 [RT-IPC-RECV] pid=18 chan=0 len=1 checksum=0xaf64724c8602eb6e sender=1
 [RT-CHILD-EXIT] pid=18 parent=1 code=0 status=0 zombie=1
-[RT-REAP] pid=18 parent=1 status=0 slot=1 frames=10 buddy_free_before=64789 buddy_free_after=64799
-[RT-INIT-EXIT] pid=1 code=0 dispatches=154 syscalls=560 yields=1 terminal=clean
+[RT-REAP] pid=18 parent=1 status=0 slot=1 frames=10 buddy_free_before=64773 buddy_free_after=64783
+[RT-INIT-EXIT] pid=1 code=0 dispatches=157 syscalls=563 yields=1 terminal=clean
 [RT-WAKE] seq=1 id=1 source=wake-sequence
 [RT-WAKE] seq=2 id=2 source=wake-sequence
 [RT-WAKE] seq=3 id=1 source=wake-sequence
@@ -1420,7 +1426,7 @@ ZYROS-CONSOLE-OK
 [RT-WAKE] seq=6 id=4 source=wake-sequence
 [RT-WAKE] seq=7 id=3 source=wake-sequence
 [RT-WAKE] seq=8 id=4 source=wake-sequence
-[RT-RESULT] terminal=clean ticks=522 eois=522 isr_evidence=522 spurious=0 kernel_worker_ticks=119 user_quantum_ticks=331 user_preempt_ticks=30 idle_ticks=42 dispatcher_ticks=0 irq_ticks=0 preemptions=59 deferred_preemptions=0 preempt_min=7 preempt_max=30 worker_preempt_min=7 dispatches=667 switches=1334 yields=33 sleeps=13 wakes=13 wake_sequence=12132434 sleep_requested=124 sleep_observed=124 sleep_min_slack=0 sleep_max_slack=0 idle_entries=42 idle_dispatches=4 exits=34 resumes=443 first_runs=34 queue_max_len=5 trans_kk=52 trans_ki=43 trans_kc=2 trans_ik=21 trans_ii=52 trans_ic=68 trans_ck=0 trans_ci=51 trans_cc=378 cr3_user_user_loads=161 cr3_loads=346 idle_cr3_loads=4 cr3_setup_loads=20 cr3_total_loads=370 work_total=24000000 lock_acquisitions=128 lock_releases=128 lock_max_depth=1 heap_allocs=64 heap_frees=64 heap_live=0 worker_heap_allocs=64 worker_heap_frees=64 buddy_free_before=64899 buddy_free_after=64799 buddy_delta=100 arena_frames=64 stack_frames=16 table_frames=5 init_frames=10 guard_pages=5 max_watermark=1416 min_headroom=14968 closure_latched=1 masked_lvt=0 svr_writes=0 init_pid=1 init_exit_code=0 init_faults=0 init_preemptions=30 init_dispatches=154 init_syscalls=124 init_yields=1 init_sleeps=5 init_wakes=5 init_sleep_observed=44 init_sleep_slack_max=0 init_write_ok=11 init_write_efault=1 init_write_einval=0 init_enosys=1 init_getpid=1 init_spin=24000000 init_error_mask=3 spawn_ok=29 spawn_enoent=1 spawn_eagain=2 wait_ok=29 wait_echild=1 wait_blocks=19 reaps=29 child_exits=23 child_kills=6 child_preemptions=0 buddy_child_frames=10 ipc_blocks=68 ipc_send_ok=82 ipc_recv_ok=193 ipc_kernel_sends=98 ipc_send_eagain=1 ipc_send_epipe=1 ipc_send_eperm=1 ipc_send_efault=1 ipc_send_einval=2 ipc_recv_efault=1 ipc_recv_einval=1 init_write_epipe=1 console_out_msgs=110 console_out_bytes=513 console_line_len=8 console_lines=11 console_injected_bytes=97 console_serial_bytes=0 console_polls=683 op_cmds=10 op_unknown=1 op_kills=2 kill_esrch=1 kill_eperm=1 power_shutdown=1 power_reboot=0 elf_loads=2 elf_rejects=1 svc_starts=8 svc_restarts=4 svc_failed=2 svc_stopped=2 svc_heartbeats=2 svc_rejects=2 svc_status_queries=6 store_boot_count=1 store_seq=2 store_note_len=11 store_note_at_boot=0 store_reads=2 store_writes=1 store_flushes=3 store_corrupt_slots=0 store_dma_frames=5 store_requests=21 node_health=1 node_id=0x0123456789abcdef init_root=0x000000000ff3a000 retained=1 if=0
+[RT-RESULT] terminal=clean ticks=522 eois=522 isr_evidence=522 spurious=0 kernel_worker_ticks=119 user_quantum_ticks=331 user_preempt_ticks=30 idle_ticks=42 dispatcher_ticks=0 irq_ticks=0 preemptions=59 deferred_preemptions=0 preempt_min=7 preempt_max=30 worker_preempt_min=7 dispatches=670 switches=1340 yields=33 sleeps=13 wakes=13 wake_sequence=12132434 sleep_requested=124 sleep_observed=124 sleep_min_slack=0 sleep_max_slack=0 idle_entries=42 idle_dispatches=4 exits=34 resumes=446 first_runs=34 queue_max_len=5 trans_kk=52 trans_ki=43 trans_kc=2 trans_ik=21 trans_ii=55 trans_ic=68 trans_ck=0 trans_ci=51 trans_cc=378 cr3_user_user_loads=161 cr3_loads=346 idle_cr3_loads=4 cr3_setup_loads=20 cr3_total_loads=370 work_total=24000000 lock_acquisitions=128 lock_releases=128 lock_max_depth=1 heap_allocs=64 heap_frees=64 heap_live=0 worker_heap_allocs=64 worker_heap_frees=64 buddy_free_before=64899 buddy_free_after=64783 buddy_delta=116 arena_frames=64 stack_frames=16 table_frames=5 init_frames=10 guard_pages=5 max_watermark=1416 min_headroom=14968 closure_latched=1 masked_lvt=0 svr_writes=0 init_pid=1 init_exit_code=0 init_faults=0 init_preemptions=30 init_dispatches=157 init_syscalls=127 init_yields=1 init_sleeps=5 init_wakes=5 init_sleep_observed=44 init_sleep_slack_max=0 init_write_ok=11 init_write_efault=1 init_write_einval=0 init_enosys=1 init_getpid=1 init_spin=24000000 init_error_mask=3 spawn_ok=29 spawn_enoent=1 spawn_eagain=2 wait_ok=29 wait_echild=1 wait_blocks=19 reaps=29 child_exits=23 child_kills=6 child_preemptions=0 buddy_child_frames=10 ipc_blocks=68 ipc_send_ok=82 ipc_recv_ok=193 ipc_kernel_sends=98 ipc_send_eagain=1 ipc_send_epipe=1 ipc_send_eperm=1 ipc_send_efault=1 ipc_send_einval=2 ipc_recv_efault=1 ipc_recv_einval=1 init_write_epipe=1 console_out_msgs=110 console_out_bytes=513 console_line_len=8 console_lines=11 console_injected_bytes=97 console_serial_bytes=0 console_polls=683 op_cmds=10 op_unknown=1 op_kills=2 kill_esrch=1 kill_eperm=1 power_shutdown=1 power_reboot=0 elf_loads=2 elf_rejects=1 svc_starts=8 svc_restarts=4 svc_failed=2 svc_stopped=2 svc_heartbeats=2 svc_rejects=2 svc_status_queries=6 store_boot_count=1 store_seq=2 store_note_len=11 store_note_at_boot=0 store_reads=2 store_writes=1 store_flushes=3 store_corrupt_slots=0 store_dma_frames=5 store_requests=21 node_health=1 net_present=1 net_tx=1 net_rx=1 net_drops=0 net_eperm=2 net_status=1 net_dma_frames=16 node_id=0x0123456789abcdef init_root=0x000000000ff3a000 retained=1 if=0
 """
 
 SKIP_LOG = "[RT-SKIP] class=buddy-capacity retained=1\n[ OK ] alive\n"
@@ -1430,8 +1436,8 @@ class RuntimeGateCheckerTests(unittest.TestCase):
     def test_good_log_passes(self):
         evidence = check_runtime(GOOD)
         self.assertEqual(evidence["ticks"], 510)
-        self.assertEqual(evidence["buddy_delta"], 100)
-        self.assertEqual(evidence["dispatches"], 667)
+        self.assertEqual(evidence["buddy_delta"], 116)
+        self.assertEqual(evidence["dispatches"], 670)
         self.assertEqual(evidence["init_preemptions"], 30)
         self.assertEqual(evidence["root"], "0x0000000000012000")
         self.assertEqual(evidence["store_boot_count"], 2)
@@ -1453,19 +1459,19 @@ class RuntimeGateCheckerTests(unittest.TestCase):
             ("preempt_min=7", "preempt_min=3"),
             ("worker_preempt_min=7", "worker_preempt_min=3"),
             ("ticks=510", "ticks=1024"),
-            ("dispatches=667", "dispatches=668"),
-            ("switches=1334", "switches=1333"),
+            ("dispatches=670", "dispatches=671"),
+            ("switches=1340", "switches=1339"),
             ("yields=33", "yields=32"),
             ("exits=34", "exits=33"),
             ("wakes=13", "wakes=12"),
-            ("resumes=443", "resumes=442"),
+            ("resumes=446", "resumes=445"),
             ("queue_max_len=5", "queue_max_len=4"),
             ("trans_ki=43", "trans_ki=42"),
             ("cr3_loads=346", "cr3_loads=345"),
             ("cr3_total_loads=370", "cr3_total_loads=369"),
             ("cr3_setup_loads=20", "cr3_setup_loads=30"),
-            ("buddy_delta=100", "buddy_delta=99"),
-            ("buddy_free_after=64799", "buddy_free_after=64800"),
+            ("buddy_delta=116", "buddy_delta=115"),
+            ("buddy_free_after=64783", "buddy_free_after=64784"),
             ("heap_live=0", "heap_live=1"),
             ("heap_allocs=64", "heap_allocs=72"),
             ("lock_releases=128", "lock_releases=127"),

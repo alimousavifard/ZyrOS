@@ -183,6 +183,49 @@ pub const STORE_READ_NOTE: u64 = 1;
 /// -EFAULT bad buffer.
 #[allow(dead_code)]
 pub const SYS_NODE: u64 = 14;
+/// Syscall number (ABI v0.8 append, NW-02): net_send(rdi =
+/// ptr, rsi = len) -> len, the kernel-owned virtio-net
+/// frame pipe for the future ring-3 net service. Only the
+/// holder of `GRANT_NET` may call it; everyone else (init
+/// included: init never touches frames) gets -EPERM,
+/// probed in the normal-boot script. -EINVAL for a frame
+/// length outside 14..=1514, -EFAULT bad source range,
+/// -ENOENT when no NIC is present, -EAGAIN when every TX
+/// buffer is device-owned (bounded retry is the caller's,
+/// never a kernel spin). Non-blocking; completion is
+/// polled and reaped by the kernel adapter.
+#[allow(dead_code)]
+pub const SYS_NET_SEND: u64 = 15;
+/// Syscall number (ABI v0.8 append, NW-02): net_recv(rdi =
+/// ptr, rsi = cap) -> frame length. Cap must equal the
+/// 1514-byte maximum frame. Grant-gated exactly like
+/// net_send (-EPERM without `GRANT_NET`); -EINVAL bad
+/// cap, -EFAULT bad buffer, -ENOENT no NIC, -EAGAIN no
+/// completed RX frame yet (the service polls/yields;
+/// polling is the NW-02 mechanism, IRQ routing deferred).
+#[allow(dead_code)]
+pub const SYS_NET_RECV: u64 = 16;
+/// Syscall number (ABI v0.8 append, NW-02): net_status()
+/// -> packed word (see `net_status_word`). Init-only;
+/// -EPERM for a non-init caller. Absent NIC packs
+/// present=0 with zero counters, never an error, so the
+/// Node v0 demo passes with networking absent.
+#[allow(dead_code)]
+pub const SYS_NET_STATUS: u64 = 17;
+/// Spawn grant bit for the net frame pipe (NW-02): the
+/// single future net service holds it; at most one live
+/// holder, enforced at spawn like a recv grant. Channel
+/// grants keep bits 0..=7; this is bit 8 and no other
+/// bits are valid.
+#[allow(dead_code)]
+pub const GRANT_NET: u64 = 1 << 8;
+/// Packed `net_status` word: present | tx_frames<<8 |
+/// rx_frames<<16 | drops<<24 (each counter truncated to
+/// 8 bits in the word; exact counters live in records).
+#[allow(dead_code)]
+pub const fn net_status_word(present: bool, tx: u64, rx: u64, drops: u64) -> u64 {
+    present as u64 | ((tx & 0xff) << 8) | ((rx & 0xff) << 16) | ((drops & 0xff) << 24)
+}
 /// Embedded image id (NV-06): waiter service for the operator
 /// `kill` command: getpid, ack on channel 1, then block in
 /// recv on channel 2 until killed.
@@ -323,6 +366,30 @@ pub enum WriteRangeError {
 /// touches memory.
 pub fn validate_write_range(ptr: u64, len: u64) -> Result<(), WriteRangeError> {
     if len == 0 || len > WRITE_MAX_LEN {
+        return Err(WriteRangeError::Invalid);
+    }
+    let end = match ptr.checked_add(len) {
+        Some(end) => end,
+        None => return Err(WriteRangeError::Fault),
+    };
+    if ptr < WINDOW_BASE || end > WINDOW_END {
+        return Err(WriteRangeError::Fault);
+    }
+    Ok(())
+}
+
+/// Maximum raw frame length for the NW-02 frame pipe
+/// (Ethernet II header + MTU, FCS excluded; mirrors the
+/// net model's MAX_FRAME_BYTES, duplicated standalone).
+#[allow(dead_code)]
+pub const NET_FRAME_MAX_BYTES: u64 = 1514;
+/// Copyin/copyout range validation for one raw frame:
+/// same containment as `validate_write_range` with the
+/// frame-length bound instead of the write bound. The
+/// guest walks the caller's root for every spanned page.
+#[allow(dead_code)]
+pub fn validate_frame_range(ptr: u64, len: u64) -> Result<(), WriteRangeError> {
+    if len == 0 || len > NET_FRAME_MAX_BYTES {
         return Err(WriteRangeError::Invalid);
     }
     let end = match ptr.checked_add(len) {
@@ -1244,15 +1311,16 @@ impl SpawnTable {
         ) {
             return Err(SpawnError::NoEnt);
         }
-        if grants & !0xff != 0 {
+        if grants & !0x1ff != 0 {
             return Err(SpawnError::InvalidGrant);
         }
         // A recv grant may not name a channel whose receiver is
         // a live process (init included): one receiver per
-        // directed channel. A terminated receiver's slot may be
-        // reclaimed by a later spawn.
+        // directed channel. The net grant is likewise single-
+        // holder: one live frame-pipe owner. A terminated
+        // holder's slot may be reclaimed by a later spawn.
         for entry in self.entries.iter().filter_map(|e| *e) {
-            if entry.state == SpawnState::Live && grants & entry.grants & 0xf0 != 0 {
+            if entry.state == SpawnState::Live && grants & entry.grants & (0xf0 | GRANT_NET) != 0 {
                 return Err(SpawnError::ReceiverBusy);
             }
         }
@@ -3425,6 +3493,35 @@ mod tests {
         assert_eq!(
             table.check_spawn(IMAGE_CONSOLE, grant_recv(CHAN_CONSOLE_OUT)),
             Ok(())
+        );
+        // NW-02 net grant: single live holder, init holds
+        // none, bits above 8 stay invalid.
+        assert_eq!(INIT_GRANTS & GRANT_NET, 0);
+        assert_eq!(table.check_spawn(IMAGE_PING, GRANT_NET), Ok(()));
+        let (net_holder, _) = table.commit_spawn(1, IMAGE_PING, GRANT_NET).unwrap();
+        assert_eq!(
+            table.check_spawn(IMAGE_PONG, GRANT_NET),
+            Err(SpawnError::ReceiverBusy)
+        );
+        table.terminate(net_holder, 0, false).unwrap();
+        assert_eq!(table.check_spawn(IMAGE_PONG, GRANT_NET), Ok(()));
+        // ABI v0.8 numbers append; status word packing exact.
+        assert_eq!((SYS_NET_SEND, SYS_NET_RECV, SYS_NET_STATUS), (15, 16, 17));
+        assert_eq!(net_status_word(false, 0, 0, 0), 0);
+        assert_eq!(net_status_word(true, 1, 1, 0), 0x10101);
+        assert_eq!(net_status_word(true, 0x123, 0x45, 0x67), 0x67452301);
+        assert_eq!(validate_frame_range(DATA_VA, 1514), Ok(()));
+        assert_eq!(
+            validate_frame_range(DATA_VA, 1515),
+            Err(WriteRangeError::Invalid)
+        );
+        assert_eq!(
+            validate_frame_range(DATA_VA, 0),
+            Err(WriteRangeError::Invalid)
+        );
+        assert_eq!(
+            validate_frame_range(0xffff_ffff_8000_0000, 60),
+            Err(WriteRangeError::Fault)
         );
     }
 

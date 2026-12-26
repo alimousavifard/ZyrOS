@@ -31,6 +31,8 @@ HEALTH = re.compile(
     r"ram_frames=(\d+) dev=blk,com1,lapic")
 RESULT_NODE = re.compile(
     r"\[RT-RESULT\] terminal=clean .* node_health=1 "
+    r"net_present=[01] net_tx=\d+ net_rx=\d+ net_drops=0 "
+    r"net_eperm=2 net_status=1 net_dma_frames=\d+ "
     r"node_id=(0x[0-9a-f]{16}) init_root=")
 
 

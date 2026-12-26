@@ -144,7 +144,13 @@ checker. Node v0 is complete exactly as a single
 native node in QEMU — not a usable server OS, and
 with no networking. NW-01 (ADR-094), the host-only
 net protocol model opening the v0.1 networking
-track, is the next candidate and awaits CI.
+track, is accepted: PR #32, exact-commit CI Run
+#457 green, squash-merged as `488d217`. NW-02
+(ADR-095), the legacy virtio-net device plus
+grant-gated frame pipe with a raw ARP self-test in
+normal boot and an absent-NIC path that still passes
+the Node v0 demo, is the next candidate and awaits
+CI; no guest protocol stack yet.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.

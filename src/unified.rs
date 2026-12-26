@@ -139,11 +139,12 @@ pub const PROD_RESUMES_TOTAL: u64 = 4;
 /// power request, console stop, exit(0), plus the NV-07
 /// storage commands (`read note`, `write note`, `read
 /// note`: three opcmd blocks, three store calls, three
-/// reply writes). The boot is non-terminating until the
-/// shutdown command (or the tick-cap watchdog). 116 init
-/// syscalls.
+/// reply writes), NV-08 health, and the NW-02 net
+/// probes (net_status + net_send/net_recv -EPERM). The
+/// boot is non-terminating until the shutdown command
+/// (or the tick-cap watchdog). 127 init syscalls.
 #[allow(dead_code)]
-pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 124;
+pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 127;
 /// Children spawned in the production script (through NV-06).
 pub const PROD_CHILDREN: u64 = 29;
 /// Spawn attempts (28 ok + unknown + at-cap + malformed ELF
@@ -161,13 +162,13 @@ pub const PROD_WAIT_CALLS: u64 = 30;
 /// getpid/send resumes + recv block, and the console
 /// service's recv/write transitions for 44 extra messages).
 /// NV-07 adds 101 (init 9, console recv/write for 46 extra
-/// echo/reply messages).
-pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 530;
+/// echo/reply messages); NW-02 adds 3 (init net probes).
+pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 533;
 /// Total user syscalls in the production script through
-/// NV-07 (init 116 + children 417, including the console
+/// NW-02 (init 127 + children 436, including the console
 /// service's recv/write pair per output message).
 #[allow(dead_code)]
-pub const PROD_SYSCALLS_TOTAL: u64 = 560;
+pub const PROD_SYSCALLS_TOTAL: u64 = 563;
 /// Entity exits: 4 workers + init + 28 children (fault kills
 /// and the operator kill count as exit transitions; the
 /// operator kill terminates a non-running entity, so the
@@ -1663,6 +1664,13 @@ pub struct ProdSnapshot {
     pub store_requests: u64,
     pub node_id: u64,
     pub node_health_queries: u64,
+    pub net_present: u64,
+    pub net_tx_frames: u64,
+    pub net_rx_frames: u64,
+    pub net_drops: u64,
+    pub net_eperm: u64,
+    pub net_status_queries: u64,
+    pub net_dma_frames: u64,
 }
 
 #[cfg(test)]
@@ -2151,8 +2159,9 @@ mod tests {
                     children_live -= 1;
                     exited += 1;
                 }
-            } else if init_resumes < 117 {
-                // Init resumes/blocks 110 + child 394 = 504
+            } else if init_resumes < 120 {
+                // Init resumes/blocks 120 (incl. the 3 NW-02
+                // net probes) + child blocks = 533
                 // resumes/wait/ipc blocks; init resumes create
                 // the 28 children as slots free up.
                 if spawned < PROD_CHILDREN && children_live < 7 {
