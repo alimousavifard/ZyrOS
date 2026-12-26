@@ -1973,6 +1973,17 @@ pub struct ProdSnapshot {
     pub perf_console_dispatches: u64,
     pub perf_console_trace_bytes: u64,
     pub perf_trace_bytes: u64,
+    /// PERF-04 (ADR-102): storage I/O deadline accounting.
+    pub io_timeouts: u64,
+    pub io_last_success_tick: u64,
+    /// PERF-05 (ADR-102): phase milestone ticks, segment
+    /// durations and over-budget flags in `Phase` order
+    /// (console-ready, net-first-rx, store-write-complete,
+    /// shutdown-request), plus exact net-wait ticks.
+    pub phase_tick: [u64; 4],
+    pub phase_duration: [u64; 4],
+    pub phase_over_budget: [u64; 4],
+    pub net_wait_ticks: u64,
 }
 
 #[cfg(test)]

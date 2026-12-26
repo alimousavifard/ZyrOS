@@ -37,6 +37,21 @@ def absent_variant(serial):
     serial = serial.replace(
         "status_word=0x0200000000000001 version=2 tx=1 rx=1",
         "status_word=0x0200000000000000 version=2 tx=0 rx=0")
+    # PERF-05 absent class: no first-rx milestone, no
+    # net wait, and the store segment absorbs the net
+    # segment (400 - 100 = 300, over its 160 budget,
+    # recorded only).
+    serial = re.sub(
+        r"\[RT-PHASE\][^\n]*",
+        "[RT-PHASE] mode=validation console_tick=100 "
+        "net_first_rx_tick=0 store_write_tick=400 "
+        "shutdown_tick=550 console_ticks=100 net_ticks=0 "
+        "store_ticks=300 shutdown_ticks=150 "
+        "console_over_budget=0 net_over_budget=0 "
+        "store_over_budget=1 shutdown_over_budget=0 "
+        "net_present=0 net_wait_ticks=0 ticks=680 "
+        "kernel_ticks=680",
+        serial)
     serial = serial.replace(
         "buddy_free_after=64783 buddy_delta=116",
         "buddy_free_after=64799 buddy_delta=100")

@@ -472,6 +472,11 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     context.perf_console_tick = exceptions::userpreempt::tick_cell();
                     context.perf_console_dispatches = context.table.dispatches();
                     context.perf_console_trace_bytes = serial::bytes_written();
+                    // PERF-05: console-ready milestone.
+                    context.phase.mark(
+                        crate::runtime::Phase::ConsoleReady,
+                        context.perf_console_tick,
+                    );
                 }
                 context.opcmd_ptr = frame.rdi;
                 context.user_frames[slot] = frame;
@@ -536,6 +541,11 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             } else if !context.operator.note_power(frame.rdi) {
                 frame.rax = (-EAGAIN) as u64;
             } else {
+                // PERF-05: operator shutdown/reboot request.
+                context.phase.mark(
+                    crate::runtime::Phase::ShutdownRequest,
+                    exceptions::userpreempt::tick_cell(),
+                );
                 serial::write_str("[RT-POWER] request=");
                 serial::write_str(if frame.rdi == POWER_SHUTDOWN {
                     "shutdown mechanism=debug-exit port=0x501"
@@ -781,8 +791,9 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 }
                 context.net_recv_ptr = frame.rdi;
                 context.net_recv_pid = pid;
-                context.net_recv_deadline = exceptions::userpreempt::tick_cell()
-                    + net_recv_deadline_ticks(frame.rdx).unwrap_or(64);
+                context.net_recv_park_tick = exceptions::userpreempt::tick_cell();
+                context.net_recv_deadline =
+                    context.net_recv_park_tick + net_recv_deadline_ticks(frame.rdx).unwrap_or(64);
                 context.user_frames[slot] = frame;
                 if context.table.net_current(id).is_err() {
                     fail("state", id);

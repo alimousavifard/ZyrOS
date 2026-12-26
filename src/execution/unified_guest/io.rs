@@ -1,7 +1,52 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Single outstanding init request, serviced by the dispatcher with IF clear.
+//!
+//! PERF-04 (ADR-102): every submitted request begins an
+//! `IoTracker` class deadline (write 2048 ticks, flush
+//! and stop-flush 4096, all below the 8192-tick progress
+//! window) and `service` checks it on every dispatcher
+//! pass, so a stalled device is a classed
+//! `store-*-timeout` failure even while other entities
+//! keep dispatching. The write -> flush transition
+//! completes the write and re-begins as `StoreFlush`.
 use super::*;
+use crate::runtime::IoClass;
 use crate::storage::{encode_record, BlockOp, Record};
+
+fn now() -> u64 {
+    exceptions::userpreempt::tick_cell()
+}
+
+/// Deadline check, run on every dispatcher pass (from
+/// `service`, and again from the operational progress
+/// watchdog as a backstop). On expiry: count the
+/// timeout, emit `[RT-IO-TIMEOUT]` with the class, age,
+/// deadline and last-success tick, then fail classed.
+/// Checked before polling completion: a request that
+/// only completes after its deadline has still missed
+/// the bound it was given.
+pub(super) fn check_overdue(context: &mut UnifiedContext) {
+    let Some((class, age, deadline)) = context.io_tracker.overdue(now()) else {
+        return;
+    };
+    let seq = match context.io.as_ref() {
+        Some(Operation::Writing(record) | Operation::Flushing(record)) => record.seq,
+        _ => context.store.record.seq,
+    };
+    context.io_tracker.note_timeout();
+    serial::write_str("[RT-IO-TIMEOUT] class=");
+    serial::write_str(class.as_str());
+    serial::write_str(" age_ticks=");
+    serial::write_dec_u64(age);
+    serial::write_str(" deadline_ticks=");
+    serial::write_dec_u64(deadline);
+    serial::write_str(" last_success_tick=");
+    serial::write_dec_u64(context.io_tracker.last_success_any_tick());
+    serial::write_str(" seq=");
+    serial::write_dec_u64(seq);
+    serial::write_str(" retained=1\r\n");
+    fail(class.timeout_class(), seq);
+}
 
 pub(super) enum Operation {
     Writing(Record),
@@ -28,9 +73,11 @@ pub(super) fn start(
         ) {
             fail("store-submit", record.seq);
         }
+        context.io_tracker.begin(IoClass::StoreWrite, now());
         Operation::Writing(record)
     } else {
         flush(context);
+        context.io_tracker.begin(IoClass::StoreStopFlush, now());
         Operation::Stopping
     };
     context.user_frames[0] = frame;
@@ -50,11 +97,14 @@ fn flush(context: &mut UnifiedContext) {
         fail("store-flush", context.store.record.seq);
     }
 }
-/// At most one completion per turn. The runtime watchdog bounds stalled hardware.
+/// At most one completion per turn. The per-class I/O
+/// deadline (checked first, every pass) bounds stalled
+/// hardware; the progress watchdog is only a backstop.
 pub(super) fn service(context: &mut UnifiedContext) {
     if context.io.is_none() {
         return;
     }
+    check_overdue(context);
     match poll(&mut context.store_dev, &mut context.store_queue, None) {
         Ok(false) => return,
         Err(()) => {
@@ -71,11 +121,17 @@ pub(super) fn service(context: &mut UnifiedContext) {
     }
     let outcome = match context.io.take().expect("pending I/O") {
         Operation::Writing(record) => {
+            context.io_tracker.complete(now());
             flush(context);
+            context.io_tracker.begin(IoClass::StoreFlush, now());
             context.io = Some(Operation::Flushing(record));
             return;
         }
         Operation::Flushing(record) => {
+            context.io_tracker.complete(now());
+            context
+                .phase
+                .mark(crate::runtime::Phase::StoreWriteComplete, now());
             context.store.commit_append(record);
             context.store.writes += 1;
             let note = record.note_bytes();
@@ -92,6 +148,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
             len
         }
         Operation::Stopping => {
+            context.io_tracker.complete(now());
             serial::write_str("[RT-STORE-FLUSH] seq=");
             serial::write_dec_u64(context.store.record.seq);
             serial::write_str(" boot_count=");
