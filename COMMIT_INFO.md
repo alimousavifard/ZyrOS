@@ -1,3 +1,47 @@
+## AD-07 — Rust userspace program, multi-page ELF, per-process quota
+
+- `feat(userspace): add Rust hello program, multi-page ELF loader and per-process quota (AD-07)`
+- Based on `a09df2d` on `main`. AD-05+06 accepted:
+  PR #37, merged `a09df2d`, version `0.2.0` (no CI
+  run number recorded; none was available).
+  Acceptance recorded in STATUS, README,
+  PROJECT_COMPLETION, WBS, ADR-098 and the
+  decisions index.
+- AD-07 (ADR-099, no new profile; count stays 34;
+  version stays `0.2.0`; no `ci.yml` change):
+  independent `userspace/` workspace, `zyros-hello`
+  `no_std` multi-page W^X ELF (image 11) built by
+  kernel `build.rs` with explicit `RUSTFLAGS` and
+  by `scripts/build-userspace.sh`; loader places
+  multi-page segments in the widened user window
+  (guard/stack and reserved data slots excluded),
+  per-process quota 32 KiB / 15 pages / 24 frames
+  (`-ENOMEM`, class `quota`, image 12 fixture),
+  proportional allocation (hello 16 frames, blob
+  and hand-laid ELF 10). Init spawns quota fixture
+  then hello (pid 22) in every normal boot; hello
+  verifies magic/pid, `getpid`, rodata checksum and
+  bss pattern, writes `rust-ok`, exits 43. Totals:
+  children 32, exits 37, init syscalls 169, ELF
+  loads 3 / rejects 2, console out 175 (887/893 B),
+  syscalls 805 NIC / 759 absent; later pids shift
+  by one. Init/services remain blobs; gradual
+  migration in ADR-099.
+- Local evidence (QEMU 8.2.2): serial production
+  passed (ticks=4091, dispatches=1702,
+  buddy_delta=84, zero injected bytes); diagnostic
+  shutdown/reboot and storage-failure controls
+  passed; demo boot shows quota reject, hello load
+  segments=3 pages=7 frames=16, `rust-ok`, exit 43,
+  but the bounded demo harness reached
+  `terminal=watchdog` at the UDP phase locally
+  (present and absent NIC), reproduced identically
+  on unmodified `a09df2d`; no clean local demo boot
+  is claimed. Standalone model tests, Python suite,
+  metadata/format/license/segment checks recorded
+  in the PR description. Exact-commit CI with all
+  34 profiles required before acceptance.
+
 ## AD-05+06 — Persistent runtime and production isolation
 
 - `feat(runtime): persistent production runtime, demo as validation (AD-05+06)`

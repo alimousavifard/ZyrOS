@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""NV-04 ELF loader mutation suite (ADR-089).
+"""NV-04/AD-07 ELF loader mutation suite (ADR-089/099).
 
 Extracts the embedded ELF image bytes from src/process.rs and
 replays them through an independent Python implementation of
@@ -19,6 +19,13 @@ ROOT = Path(__file__).resolve().parent.parent
 CODE_VA = 0x400000
 DATA_VA = 0x401000
 GUARD_VA = 0x402000
+STACK_TOP = 0x407000
+WINDOW_BASE = 0x400000
+WINDOW_END = 0x500000
+ELF_MAX_FILE_BYTES = 65536
+ELF_QUOTA_MEM_BYTES = 32768
+ELF_QUOTA_PAGES = 15
+PROCESS_FRAME_QUOTA = 24
 
 
 def embedded_image(name):
@@ -33,13 +40,35 @@ def embedded_image(name):
     return data
 
 
+def segment_pages(segments):
+    pages = []
+    for _o, vaddr, _f, memsz, flags in segments:
+        page = vaddr & ~0xFFF
+        last = (vaddr + memsz - 1) & ~0xFFF
+        while page <= last:
+            if page not in [seen for seen, _flags in pages]:
+                pages.append((page, flags))
+            page += 4096
+    return pages
+
+
+def page_count(segments):
+    return len(segment_pages(segments))
+
+
+def child_frames(segments):
+    data_covered = any(page == DATA_VA
+                       for page, _flags in segment_pages(segments))
+    return 4 + 4 + (0 if data_covered else 1) + page_count(segments)
+
+
 def validate(data):
     """Mirror of parse_elf classes; returns entry or raises
     ValueError(class_name)."""
     def reject(cls):
         raise ValueError(cls)
 
-    if len(data) < 64 or len(data) > 8192:
+    if len(data) < 64 or len(data) > ELF_MAX_FILE_BYTES:
         reject("size")
     if data[0:4] != b"\x7fELF":
         reject("magic")
@@ -87,22 +116,36 @@ def validate(data):
         if align > 1 and vaddr % align != offset % align:
             reject("segment")
         mem_total += memsz
-        if mem_total > 8192:
-            reject("segment")
         segments.append((offset, vaddr, filesz, memsz, flags))
     if not segments:
         reject("phdr-type")
+    # AD-07 quota before overlap/placement (mirrors Rust).
+    if mem_total > ELF_QUOTA_MEM_BYTES \
+            or page_count(segments) > ELF_QUOTA_PAGES \
+            or child_frames(segments) > PROCESS_FRAME_QUOTA:
+        reject("quota")
     for i, a in enumerate(segments):
         for b in segments[i + 1:]:
             if a[1] < b[1] + b[3] and b[1] < a[1] + a[3]:
                 reject("overlap")
     for _offset, vaddr, _filesz, memsz, flags in segments:
-        in_code = CODE_VA <= vaddr and vaddr + memsz <= DATA_VA
-        in_data = DATA_VA + 16 <= vaddr and vaddr + memsz <= GUARD_VA
-        placed = in_code if flags & 1 else \
-            in_data if flags & 2 else in_code or in_data
+        end = vaddr + memsz
+        placed = (vaddr >= WINDOW_BASE and end <= WINDOW_END
+                  and (end <= GUARD_VA or vaddr >= STACK_TOP)
+                  and (end <= DATA_VA or vaddr >= DATA_VA + 16)
+                  and (not flags & 1 or end <= DATA_VA
+                       or vaddr >= GUARD_VA))
         if not placed:
             reject("placement")
+    for i, a in enumerate(segments):
+        for b in segments[i + 1:]:
+            a_pages = range(a[1] & ~0xFFF,
+                            ((a[1] + a[3] - 1) & ~0xFFF) + 1, 4096)
+            b_first = b[1] & ~0xFFF
+            b_last = (b[1] + b[3] - 1) & ~0xFFF
+            if any(b_first <= page <= b_last for page in a_pages) \
+                    and a[4] != b[4]:
+                reject("placement")
     if not any(flags & 1 and vaddr <= entry < vaddr + filesz
                for _o, vaddr, filesz, _m, flags in segments):
         reject("entry")
@@ -114,6 +157,7 @@ class ElfLoaderTests(unittest.TestCase):
     def setUpClass(cls):
         cls.good = embedded_image("ELF_WORKLOAD_IMAGE")
         cls.bad = embedded_image("ELF_MALFORMED_IMAGE")
+        cls.quota = embedded_image("ELF_QUOTA_IMAGE")
 
     def test_embedded_workload_validates(self):
         self.assertEqual(validate(self.good), CODE_VA + 0xB0)
@@ -126,6 +170,42 @@ class ElfLoaderTests(unittest.TestCase):
         diff = [i for i, (a, b) in enumerate(zip(self.good, self.bad))
                 if a != b]
         self.assertEqual(diff, [68])
+
+    def test_quota_twin_is_quota(self):
+        with self.assertRaisesRegex(ValueError, "^quota$"):
+            validate(self.quota)
+        # Same image at 20000 memsz fits the quota: 5 pages,
+        # 14 frames (tables 4 + stack 4 + data 1 + pages 5).
+        mutated = bytearray(self.quota)
+        struct.pack_into("<Q", mutated, 104, 20000)
+        self.assertEqual(validate(bytes(mutated)), 0x410000)
+        segments = [(0x1000, 0x410000, 16, 20000, 5)]
+        self.assertEqual(page_count(segments), 5)
+        self.assertEqual(child_frames(segments), 14)
+        # Exactly at quota passes; one byte over rejects.
+        struct.pack_into("<Q", mutated, 104, ELF_QUOTA_MEM_BYTES)
+        self.assertEqual(validate(bytes(mutated)), 0x410000)
+        struct.pack_into("<Q", mutated, 104, ELF_QUOTA_MEM_BYTES + 1)
+        with self.assertRaisesRegex(ValueError, "^quota$"):
+            validate(bytes(mutated))
+
+    def test_userspace_contract(self):
+        # The Rust hello workspace, linker script and build
+        # integration exist and pin the AD-07 contract; the
+        # ELF itself is built by the kernel build, not here
+        # (Python tests run before the Rust toolchain in CI).
+        hello = (ROOT / "userspace/hello/src/main.rs").read_text()
+        self.assertIn("#![no_std]", hello)
+        self.assertIn("rust-ok", hello)
+        self.assertIn("exit(*counter+1)", hello.replace(" ", ""))
+        linker = (ROOT / "userspace/hello/linker.ld").read_text()
+        self.assertIn("ENTRY(_start)", linker)
+        self.assertIn("0x410000", linker)
+        build = (ROOT / "scripts/build-userspace.sh").read_text()
+        self.assertIn("x86_64-unknown-none", build)
+        kernel_build = (ROOT / "build.rs").read_text()
+        self.assertIn("ZYROS_HELLO_ELF", kernel_build)
+        self.assertIn("userspace", kernel_build)
 
     def test_mutations_reject_with_exact_classes(self):
         cases = [
@@ -163,7 +243,7 @@ class ElfLoaderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "^size$"):
             validate(self.good[:32])
         with self.assertRaisesRegex(ValueError, "^size$"):
-            validate(bytes(8193))
+            validate(bytes(ELF_MAX_FILE_BYTES + 1))
         # Overlap: data segment moved into the text range.
         mutated = bytearray(self.good)
         struct.pack_into("<Q", mutated, 128, 0x100)

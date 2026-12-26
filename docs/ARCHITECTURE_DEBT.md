@@ -60,6 +60,7 @@ power-action checks. Record gaps and actual results separately from the plan.
 | AD-04 | `build.rs`, `src/unified.rs`, `src/execution/unified_guest/{mod,io}.rs` | Select profiles once. Scope mutable BSP access before context switches. A pending write parks init while other runnable entities can dispatch. Publish the record after flush. |
 | AD-01 | `src/runtime.rs`, `src/execution/unified_guest/{console,demo}.rs`, `scripts/check_apic_publication.py` | Structural accounting is independent of demo totals. A clean stop requires exactly one power action. APIC checks accounting, the runtime replay owns the strict command trace. |
 | AD-05+06 | `build.rs`, `src/runtime.rs`, `src/unified.rs`, `src/execution/unified_guest/mod.rs`, `scripts/check_runtime_gate.py` | Scenario classes (ADR-098): operational serial/diagnostic boots run no kernel test workers, no tick/dispatch cap and a progress watchdog; validation demo keeps the bounded exact-counter script. Operational Buddy delta drops the 16 worker-stack frames. |
+| AD-07 | `userspace/`, `build.rs`, `src/process.rs`, `src/execution/unified_guest/mod.rs`, `scripts/build-userspace.sh` | Independent Rust userspace workspace (ADR-099): hello image 11 built by the kernel build, multi-page ELF placement, per-process quota (`-ENOMEM`, image 12), proportional frame allocation. Init/services remain blobs and migrate one crate at a time under the same totals. |
 
 `ZYROS_SCENARIO` is a build input. Changing it reruns the selector. Isolated
 profiles retain their own selection. The four normal-path options are

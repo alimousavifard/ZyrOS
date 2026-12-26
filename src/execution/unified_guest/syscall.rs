@@ -24,6 +24,13 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
     if !authorize_event(&event, &context.expect, root) {
         fail("auth", event.vector);
     }
+    // AD-07: rip must sit in an executable user leaf of the
+    // caller's own root (blob code page or ELF text segment),
+    // never in a data/rodata/stack page.
+    match walk_leaf(context.hhdm_offset, root, event.frame.rip) {
+        Some(entry) if entry & 0x5 == 0x5 && entry & NX == 0 => {}
+        _ => fail("auth", event.frame.rip),
+    }
     if event.vector != crate::process::SYSCALL_VECTOR {
         // NV-02: a child fault kills only the child; it
         // becomes a zombie, init is woken if waiting, and

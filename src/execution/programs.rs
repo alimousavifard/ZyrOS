@@ -338,6 +338,30 @@ zyros_init_blob_fill:
         int 0x80
         cmp rax, 42
         jne zyros_init_blob_bad
+        // AD-07: over-quota ELF image 12 -> -ENOMEM, init
+        // survives, no frames claimed; then the independent
+        // Rust userspace program image 11 (multi-page ELF,
+        // send grant channel 0 = mask 1) writes rust-ok
+        // through the console and exits 43.
+        xor edx, edx
+        mov eax, {SYS_SPAWN}
+        mov edi, 12
+        xor esi, esi
+        int 0x80
+        cmp rax, -12
+        jne zyros_init_blob_bad
+        xor edx, edx
+        mov eax, {SYS_SPAWN}
+        mov edi, 11
+        mov esi, 1
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov rdi, rax
+        mov eax, {SYS_WAIT}
+        int 0x80
+        cmp rax, 43
+        jne zyros_init_blob_bad
         // NV-05 bounded supervised phase (ADR-090). Init is
         // the supervisor: spawn with rdx = service id, wait
         // (exit watch), sleep the table backoff, restart

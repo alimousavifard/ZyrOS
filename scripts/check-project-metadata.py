@@ -38,8 +38,17 @@ require("python3 -m unittest discover -s tests -p 'test_*.py' -v" in workflow,
 format_script = read("scripts/format-rust-workspaces.sh")
 require("scripts/format-rust-workspaces.sh --check" in workflow
         and "cargo fmt --all -- --check" in format_script
-        and "cargo fmt --manifest-path platform/Cargo.toml --all -- --check" in format_script,
-        "CI must enforce strict Rust formatting checks in both independent Cargo workspaces")
+        and "cargo fmt --manifest-path platform/Cargo.toml --all -- --check" in format_script
+        and "cargo fmt --manifest-path userspace/Cargo.toml --all -- --check" in format_script,
+        "CI must enforce strict Rust formatting checks in all independent Cargo workspaces")
+require("userspace" in read("scripts/check_cargo_licenses.py")
+        and (ROOT / "userspace/Cargo.toml").is_file()
+        and (ROOT / "userspace/hello/src/main.rs").is_file()
+        and (ROOT / "userspace/hello/linker.ld").is_file()
+        and (ROOT / "scripts/build-userspace.sh").is_file()
+        and "ZYROS_HELLO_ELF" in read("build.rs")
+        and "scripts/build-userspace.sh" in read("scripts/build.sh"),
+        "AD-07 userspace workspace, build integration or license audit coverage is missing")
 require("metadata resolution failed" in read("scripts/check_cargo_licenses.py")
         and "audit started; detailed results pending" in read("scripts/check_cargo_licenses.py"),
         "dependency license audit must preserve diagnostics even when Cargo metadata fails")

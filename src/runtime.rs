@@ -241,20 +241,20 @@ pub const SLEEPS_TOTAL: u64 = 14;
 /// Exact requested sleep ticks: workers 2*(4+8+12+16) + init 46.
 pub const SLEEP_REQUESTED_TOTAL: u64 = 126;
 /// Resumable syscalls plus blocking waits/ipc/opcmd/net
-/// blocks across init and children through NW-04 with a
+/// blocks across init and children through AD-07 with a
 /// NIC; each blocking wait/recv/opcmd/net_recv replaces
 /// its immediate resume.
-pub const RESUMES_PLUS_WAIT_BLOCKS: u64 = 765;
+pub const RESUMES_PLUS_WAIT_BLOCKS: u64 = 772;
 /// Same total with the NIC absent.
-pub const RESUMES_PLUS_WAIT_BLOCKS_ABSENT: u64 = 719;
-/// Entity exits: workers + init + 31 children.
-pub const EXITS_TOTAL: u64 = 36;
+pub const RESUMES_PLUS_WAIT_BLOCKS_ABSENT: u64 = 726;
+/// Entity exits: workers + init + 32 children.
+pub const EXITS_TOTAL: u64 = 37;
 /// Total init syscalls including supervision, the operator
 /// phase, the NW-02 net probes, NW-03/NW-04 net
 /// commands and exit.
-pub const INIT_SYSCALLS_TOTAL: u64 = 166;
+pub const INIT_SYSCALLS_TOTAL: u64 = 169;
 /// Children spawned/reaped in the production script.
-pub const CHILDREN_TOTAL: u64 = 31;
+pub const CHILDREN_TOTAL: u64 = 32;
 /// Locked heap blocks per worker (schedpol script).
 pub const HEAP_BLOCKS_PER_WORKER: u64 = 16;
 
@@ -540,16 +540,16 @@ impl RuntimeEvidence {
             && self.wait_ok == CHILDREN_TOTAL
             && self.wait_echild == 1
             && self.reaps == CHILDREN_TOTAL
-            && self.child_exits == 24
+            && self.child_exits == 25
             && self.child_kills == 7
             && self.ipc_send_ok == 95
-            && self.ipc_recv_ok == 270
+            && self.ipc_recv_ok == 271
             && self.ipc_kernel_sends == 154
             && self.ipc_send_eagain == 1
             && self.ipc_send_epipe == 1
-            && self.console_out_msgs == 174
-            && ((self.store_note_at_boot == 0 && self.console_out_bytes == 879)
-                || (self.store_note_at_boot == 1 && self.console_out_bytes == 885))
+            && self.console_out_msgs == 175
+            && ((self.store_note_at_boot == 0 && self.console_out_bytes == 887)
+                || (self.store_note_at_boot == 1 && self.console_out_bytes == 893))
             && self.console_line_len == 8
             && self.console_lines == 17
             && self.console_injected_bytes == 153
@@ -562,8 +562,8 @@ impl RuntimeEvidence {
             && self.power_shutdown == 1
             && self.power_reboot == 0
             && self.init_write_epipe == 1
-            && self.elf_loads == 2
-            && self.elf_rejects == 1
+            && self.elf_loads == 3
+            && self.elf_rejects == 2
             && self.svc_starts == 10
             && self.svc_restarts == 5
             && self.svc_failed == 2
@@ -874,18 +874,18 @@ mod tests {
             wait_ok: CHILDREN_TOTAL,
             wait_echild: 1,
             reaps: CHILDREN_TOTAL,
-            child_exits: 24,
+            child_exits: 25,
             child_kills: 7,
             child_preemptions: 0,
             ipc_blocks: 0,
             net_blocks: 26,
             ipc_send_ok: 95,
-            ipc_recv_ok: 270,
+            ipc_recv_ok: 271,
             ipc_kernel_sends: 154,
             ipc_send_eagain: 1,
             ipc_send_epipe: 1,
-            console_out_msgs: 174,
-            console_out_bytes: 885,
+            console_out_msgs: 175,
+            console_out_bytes: 893,
             console_line_len: 8,
             console_lines: 17,
             console_injected_bytes: 153,
@@ -898,8 +898,8 @@ mod tests {
             power_shutdown: 1,
             power_reboot: 0,
             init_write_epipe: 1,
-            elf_loads: 2,
-            elf_rejects: 1,
+            elf_loads: 3,
+            elf_rejects: 2,
             svc_starts: 10,
             svc_restarts: 5,
             svc_failed: 2,

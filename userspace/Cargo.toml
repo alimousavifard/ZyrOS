@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# AD-07 (ADR-099): independent userspace workspace. Programs
+# here are freestanding ring-3 ELF64 images loaded by the
+# kernel ELF loader; they are not kernel code and share only
+# the append-only syscall constants in crates/zyros-abi.
+[workspace]
+members = ["hello"]
+resolver = "2"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+codegen-units = 1
+debug = false
+strip = "symbols"
