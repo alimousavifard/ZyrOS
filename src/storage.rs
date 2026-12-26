@@ -36,7 +36,8 @@ pub const NOTE_MAX_BYTES: usize = 64;
 /// so submission beyond the depth is a classed refusal, never
 /// an unbounded wait.
 pub const QUEUE_DEPTH: usize = 4;
-/// DMA frames claimed from Buddy and retained for the device:
+/// Baseline DMA frames for up to 256 descriptors. Larger rings use
+/// eight queue frames plus one bounce frame. The baseline uses
 /// an order-2 virtqueue (4 frames) plus one bounce frame for
 /// the request header, data sector and status byte.
 pub const DMA_FRAMES: u64 = 5;
@@ -327,6 +328,21 @@ impl RequestQueue {
             completed: 0,
             refused: 0,
         }
+    }
+
+    /// Claim the device's single bounce frame only for a valid transfer.
+    /// No invalid request may leave a pending head or count as submitted.
+    pub fn submit_device(&mut self, request: BlockRequest, capacity: u64, has_data: bool) -> bool {
+        let valid = match request.op {
+            BlockOp::Read => !has_data && request.sector < capacity,
+            BlockOp::Write => has_data && request.sector < capacity,
+            BlockOp::Flush => !has_data && capacity != 0,
+        };
+        if !valid || !self.is_empty() {
+            self.refused += 1;
+            return false;
+        }
+        self.submit(request)
     }
 
     /// Queue one request; `false` (counted) when full.
@@ -658,6 +674,44 @@ mod tests {
         assert_eq!(best.seq, 26);
         assert_eq!(best.note_bytes(), b"wrap");
         assert_eq!(scan.valid_slots, SLOT_COUNT as u64);
+    }
+
+    #[test]
+    fn device_submission_validates_before_owning_the_bounce_frame() {
+        let mut queue = RequestQueue::new();
+        let write = BlockRequest {
+            op: BlockOp::Write,
+            sector: 1,
+        };
+        let read = BlockRequest {
+            op: BlockOp::Read,
+            sector: 1,
+        };
+        let flush = BlockRequest {
+            op: BlockOp::Flush,
+            sector: 0,
+        };
+        for (request, capacity, data) in [
+            (write, 2, false),
+            (write, 1, true),
+            (read, 2, true),
+            (read, 1, false),
+            (flush, 0, false),
+            (flush, 2, true),
+        ] {
+            assert!(!queue.submit_device(request, capacity, data));
+            assert_eq!(queue.head(), None);
+            assert_eq!(queue.submitted(), 0);
+        }
+        assert!(queue.submit_device(write, 2, true));
+        assert!(!queue.submit_device(flush, 2, false));
+        assert_eq!(queue.complete(), Some(write));
+        assert!(queue.submit_device(flush, 2, false));
+        assert_eq!(queue.complete(), Some(flush));
+        assert_eq!(
+            (queue.submitted(), queue.completed(), queue.refused()),
+            (2, 2, 7)
+        );
     }
 
     #[test]

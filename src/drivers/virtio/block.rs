@@ -7,7 +7,7 @@ use core::sync::atomic::Ordering;
 /// legacy virtio-blk driver over the I/O BAR, polling
 /// completion with interrupts suppressed. DMA buffers are
 /// Buddy frames claimed and retained by `run_production`
-/// (order-2 virtqueue + one bounce frame, exact delta in
+/// (order-2 or order-3 virtqueue + one bounce frame, exact delta in
 /// the `[RT-STORE-BASE]` record); the device-writable
 /// ranges are exactly those frames, audited by physical
 /// address before the queue PFN is published. Modern-only
@@ -49,25 +49,21 @@ impl VirtioBlk {
         self.io_base != 0 && self.queue_size != 0
     }
 }
-/// Legacy virtio initialization: reset, ACKNOWLEDGE +
-/// DRIVER, feature negotiation (only VIRTIO_BLK_F_FLUSH
-/// is accepted), queue 0 setup over the retained DMA
-/// frames, capacity read, DRIVER_OK. Every bound is
-/// checked before the queue PFN is published.
-pub(crate) fn virtio_blk_init(
+/// Negotiated queue 0, with no DMA mappings published yet.
+pub(crate) struct BlockSetup {
     pci_device: u64,
     io_base: u16,
-    queue_phys: u64,
-    bounce_phys: u64,
-    hhdm_offset: u64,
-) -> Result<VirtioBlk, u64> {
-    if queue_phys % PAGE_BYTES != 0
-        || bounce_phys % PAGE_BYTES != 0
-        || queue_phys >= 0x1_0000_0000
-        || bounce_phys >= 0x1_0000_0000
-    {
-        return Err(queue_phys);
+    queue_size: u16,
+    order: u8,
+    flush_supported: bool,
+}
+impl BlockSetup {
+    pub(crate) fn order(&self) -> u8 {
+        self.order
     }
+}
+
+pub(crate) fn prepare_block(pci_device: u64, io_base: u16) -> Result<BlockSetup, u64> {
     // Reset, then ACKNOWLEDGE | DRIVER.
     port_out8(io_base + 0x12, 0);
     for _ in 0..100_000 {
@@ -85,8 +81,46 @@ pub(crate) fn virtio_blk_init(
     // Queue 0: size is device-provided in legacy mode.
     port_out16(io_base + 0x0e, 0);
     let queue_size = port_in16(io_base + 0x0c);
-    if !(8..=256).contains(&queue_size) || !queue_size.is_power_of_two() {
+    let order = queue_order(queue_size).ok_or(u64::from(queue_size))?;
+    Ok(BlockSetup {
+        pci_device,
+        io_base,
+        queue_size,
+        order,
+        flush_supported,
+    })
+}
+
+/// Consume the negotiated geometry only after the actual allocation is audited.
+pub(crate) fn virtio_blk_init(
+    setup: BlockSetup,
+    queue_phys: u64,
+    queue_frames: u64,
+    bounce_phys: u64,
+    hhdm_offset: u64,
+) -> Result<VirtioBlk, u64> {
+    let BlockSetup {
+        pci_device,
+        io_base,
+        queue_size,
+        order,
+        flush_supported,
+    } = setup;
+    port_out16(io_base + 0x0e, 0);
+    if port_in16(io_base + 0x0c) != queue_size {
         return Err(u64::from(queue_size));
+    }
+    if queue_frames != 1u64 << order {
+        return Err(queue_frames);
+    }
+    let queue_bytes = queue_frames * PAGE_BYTES;
+    if queue_phys % PAGE_BYTES != 0
+        || bounce_phys % PAGE_BYTES != 0
+        || queue_phys > 0x1_0000_0000 - queue_bytes
+        || bounce_phys >= 0x1_0000_0000
+        || (queue_phys..queue_phys + queue_bytes).contains(&bounce_phys)
+    {
+        return Err(queue_phys);
     }
     let mut dev = VirtioBlk {
         io_base,
@@ -101,7 +135,7 @@ pub(crate) fn virtio_blk_init(
         flush_supported,
     };
     let used_end = used_offset(dev.queue_size) + 6 + u64::from(queue_size) * 8;
-    if used_end > 4 * PAGE_BYTES {
+    if used_end > queue_bytes {
         return Err(used_end);
     }
     // Zero the queue and bounce frames through the HHDM
@@ -112,7 +146,7 @@ pub(crate) fn virtio_blk_init(
         core::ptr::write_bytes(
             (hhdm_offset + queue_phys) as *mut u8,
             0,
-            (4 * PAGE_BYTES) as usize,
+            queue_bytes as usize,
         );
         core::ptr::write_bytes(
             (hhdm_offset + bounce_phys) as *mut u8,
@@ -138,16 +172,13 @@ pub(crate) fn virtio_blk_init(
 }
 
 /// Publish one request. The caller owns the single bounce frame until completion.
-fn submit_device(
+fn publish_request(
     dev: &mut VirtioBlk,
     op: crate::storage::BlockOp,
     sector: u64,
     write_data: Option<&[u8; crate::storage::SECTOR_BYTES]>,
-) -> bool {
+) {
     use crate::storage::BlockOp;
-    if !dev.present() || sector >= dev.capacity_sectors && op != BlockOp::Flush {
-        return false;
-    }
     let hhdm = dev.hhdm_offset;
     let bounce = dev.bounce_phys;
     let request_type: u32 = match op {
@@ -207,7 +238,6 @@ fn submit_device(
         &mut dev.avail_idx,
         0,
     );
-    true
 }
 
 fn finish_device(
@@ -276,12 +306,14 @@ pub(crate) fn submit(
     data: Option<&[u8; crate::storage::SECTOR_BYTES]>,
 ) -> bool {
     let request = crate::storage::BlockRequest { op, sector };
-    if !queue.is_empty() || !queue.submit(request) {
+    if !dev.present() || !queue.submit_device(request, dev.capacity_sectors, data.is_some()) {
         return false;
     }
     // Non-negotiated FLUSH uses the harness write-through cache.
-    (op == crate::storage::BlockOp::Flush && !dev.flush_supported)
-        || submit_device(dev, op, sector, data)
+    if op != crate::storage::BlockOp::Flush || dev.flush_supported {
+        publish_request(dev, op, sector, data);
+    }
+    true
 }
 
 /// Poll once. A pending request stays at the head and owns its DMA buffer.
@@ -291,6 +323,9 @@ pub(crate) fn poll(
     read_out: Option<&mut [u8; crate::storage::SECTOR_BYTES]>,
 ) -> Result<bool, ()> {
     let request = queue.head().ok_or(())?;
+    if (request.op == crate::storage::BlockOp::Read) != read_out.is_some() {
+        return Err(());
+    }
     if request.op != crate::storage::BlockOp::Flush || dev.flush_supported {
         let used = dev.queue_phys + used_offset(dev.queue_size);
         let advance = dma_read16(dev.hhdm_offset, used + 2).wrapping_sub(dev.used_idx);

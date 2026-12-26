@@ -10,8 +10,8 @@ use core::sync::atomic::Ordering;
 /// future ring-3 net service, which will reach frames
 /// only through the grant-gated ABI v0.8 frame pipe.
 /// DMA frames are Buddy claims retained by
-/// `run_production` (order-2 RX queue + order-2 TX
-/// queue + 8 packet-buffer frames = 16, exact delta in
+/// `run_production` (4 or 8 frames per queue plus
+/// 8 packet-buffer frames, exact delta in
 /// `[RT-NET-BASE]`); the device-writable ranges are
 /// exactly the RX buffers and both used rings, the
 /// device-readable ranges the TX buffers and both
@@ -130,26 +130,23 @@ fn net_post_rx(dev: &mut VirtioNet, index: usize) -> bool {
     true
 }
 
-/// Legacy virtio-net initialization: reset, ACKNOWLEDGE
-/// + DRIVER, feature negotiation (only VIRTIO_NET_F_MAC
-/// accepted, and required so the MAC is authoritative),
-/// RX/TX queue setup over the retained DMA frames, MAC
-/// read from config space, DRIVER_OK, then all 8 RX
-/// buffers posted. Every bound is checked before a
-/// queue PFN is published.
-pub(crate) fn virtio_net_init(
+pub(crate) struct NetSetup {
     pci_device: u64,
     io_base: u16,
-    rx_queue_phys: u64,
-    tx_queue_phys: u64,
-    buffers_phys: u64,
-    hhdm_offset: u64,
-) -> Result<VirtioNet, u64> {
-    for physical in [rx_queue_phys, tx_queue_phys, buffers_phys] {
-        if physical % PAGE_BYTES != 0 || physical >= 0x1_0000_0000 {
-            return Err(physical);
-        }
+    sizes: [u16; 2],
+    orders: [u8; 2],
+}
+impl NetSetup {
+    pub(crate) fn rx_order(&self) -> u8 {
+        self.orders[0]
     }
+    pub(crate) fn tx_order(&self) -> u8 {
+        self.orders[1]
+    }
+}
+
+/// Read both ring sizes before claiming or publishing either DMA region.
+pub(crate) fn prepare_net(pci_device: u64, io_base: u16) -> Result<NetSetup, u64> {
     port_out8(io_base + 0x12, 0);
     for _ in 0..100_000 {
         if port_in8(io_base + 0x12) == 0 {
@@ -165,6 +162,52 @@ pub(crate) fn virtio_net_init(
         return Err(u64::from(host_features));
     }
     port_out32(io_base + 0x04, crate::net::VIRTIO_NET_F_MAC);
+    let mut sizes = [0; 2];
+    let mut orders = [0; 2];
+    for index in 0..2 {
+        port_out16(io_base + 0x0e, index as u16);
+        let size = port_in16(io_base + 0x0c);
+        orders[index] = queue_order(size).ok_or(u64::from(size))?;
+        sizes[index] = size;
+    }
+    Ok(NetSetup {
+        pci_device,
+        io_base,
+        sizes,
+        orders,
+    })
+}
+
+pub(crate) fn virtio_net_init(
+    setup: NetSetup,
+    rx_queue_phys: u64,
+    tx_queue_phys: u64,
+    buffers_phys: u64,
+    hhdm_offset: u64,
+) -> Result<VirtioNet, u64> {
+    let NetSetup {
+        pci_device,
+        io_base,
+        sizes,
+        orders,
+    } = setup;
+    let rx_bytes = PAGE_BYTES << orders[0];
+    let tx_bytes = PAGE_BYTES << orders[1];
+    let regions = [
+        (rx_queue_phys, rx_bytes),
+        (tx_queue_phys, tx_bytes),
+        (buffers_phys, crate::net::BUFFER_FRAMES * PAGE_BYTES),
+    ];
+    for (index, &(start, bytes)) in regions.iter().enumerate() {
+        if start % PAGE_BYTES != 0
+            || start > 0x1_0000_0000 - bytes
+            || regions[..index]
+                .iter()
+                .any(|&(other, len)| start < other + len && other < start + bytes)
+        {
+            return Err(start);
+        }
+    }
     let mut dev = VirtioNet::absent();
     dev.io_base = io_base;
     dev.pci_device = pci_device;
@@ -179,12 +222,12 @@ pub(crate) fn virtio_net_init(
         core::ptr::write_bytes(
             (hhdm_offset + rx_queue_phys) as *mut u8,
             0,
-            (4 * PAGE_BYTES) as usize,
+            rx_bytes as usize,
         );
         core::ptr::write_bytes(
             (hhdm_offset + tx_queue_phys) as *mut u8,
             0,
-            (4 * PAGE_BYTES) as usize,
+            tx_bytes as usize,
         );
         core::ptr::write_bytes(
             (hhdm_offset + buffers_phys) as *mut u8,
@@ -195,12 +238,8 @@ pub(crate) fn virtio_net_init(
     for (queue_index, queue_phys) in [(0u16, rx_queue_phys), (1u16, tx_queue_phys)] {
         port_out16(io_base + 0x0e, queue_index);
         let queue_size = port_in16(io_base + 0x0c);
-        if !(8..=256).contains(&queue_size) || !queue_size.is_power_of_two() {
+        if queue_size != sizes[queue_index as usize] {
             return Err(u64::from(queue_size));
-        }
-        let used_end = used_offset(queue_size) + 6 + u64::from(queue_size) * 8;
-        if used_end > 4 * PAGE_BYTES {
-            return Err(used_end);
         }
         // Suppress used-ring interrupts (polling, IOAPIC
         // untouched), then publish the queue PFN.

@@ -6,6 +6,9 @@ The dispatcher polls submitted store writes and flushes while init waits.
 The default bounded console takes serial input. The fixed Node v0 trace
 and pre-dispatch gateway proof below apply to the explicit demo only.
 CI also exercises serial I/O, offline shutdown and a no-NIC reset.
+Legacy queues now accept powers of two from 8 through 1,024. The kernel
+sizes each ring independently before publishing it. Local two-boot replay
+passed with and without a NIC on QEMU 7.2.22 and 10.0.13.
 No new release, network service or SMP milestone is claimed.
 
 ## Historical NW-02 baseline at 349136f

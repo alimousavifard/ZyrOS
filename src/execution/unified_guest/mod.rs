@@ -2601,7 +2601,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
     }
 
     // NV-07 persistent storage (ADR-092): claim the DMA
-    // frames from Buddy (order-2 virtqueue + bounce,
+    // frames from Buddy (sized virtqueue + bounce,
     // retained, exact accounting), discover the legacy
     // virtio-blk device over PCI config space, mount the
     // tiny append-slot filesystem (CRC scan, last-good
@@ -2614,7 +2614,16 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         Ok(accounting) => (accounting.free_frames(), accounting.total_frames()),
         Err(_) => fail("store-audit", 0),
     };
-    let queue_allocation = match manager.allocate(2, None) {
+    let (store_pci_device, store_io_base) = match pci_find_virtio_blk() {
+        Ok(found) => found,
+        Err(detail) => fail("store-absent", detail),
+    };
+    let setup = match prepare_block(store_pci_device, store_io_base) {
+        Ok(setup) => setup,
+        Err(detail) => fail("store-prepare", detail),
+    };
+    let expected_frames = 1u64 << setup.order();
+    let queue_allocation = match manager.allocate(setup.order(), None) {
         Ok(Some(allocation)) => allocation,
         _ => fail("store-dma-claim", 0),
     };
@@ -2622,25 +2631,23 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         Ok(Some(allocation)) => allocation,
         _ => fail("store-dma-claim", 1),
     };
-    if queue_allocation.frame_count() != 4 || bounce_allocation.frame_count() != 1 {
+    let queue_frames = queue_allocation.frame_count();
+    let store_dma_frames = queue_frames + 1;
+    if queue_frames != expected_frames || bounce_allocation.frame_count() != 1 {
         fail("store-dma-claim", queue_allocation.frame_count());
     }
     let store_buddy_after = match manager.audit() {
         Ok(accounting) => accounting.free_frames(),
         Err(_) => fail("store-audit", 1),
     };
-    if store_buddy_before - store_buddy_after != crate::storage::DMA_FRAMES {
+    if store_buddy_before - store_buddy_after != store_dma_frames {
         fail("store-dma-claim", store_buddy_before - store_buddy_after);
     }
-    let (store_pci_device, store_io_base) = match pci_find_virtio_blk() {
-        Ok(found) => found,
-        Err(detail) => fail("store-absent", detail),
-    };
     let storage_dma = DeviceDma::new([queue_allocation, bounce_allocation]);
     let mut store_dev = match virtio_blk_init(
-        store_pci_device,
-        store_io_base,
+        setup,
         storage_dma.address(0),
+        queue_frames,
         storage_dma.address(1),
         hhdm_offset,
     ) {
@@ -2701,7 +2708,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
     for (key, value) in [
         (" capacity_sectors=", store_dev.capacity_sectors),
         (" queue_size=", u64::from(store_dev.queue_size)),
-        (" dma_frames=", crate::storage::DMA_FRAMES),
+        (" dma_frames=", store_dma_frames),
         (" buddy_free_before=", store_buddy_before),
         (" buddy_free_after=", store_buddy_after),
         (" slots=", crate::storage::SLOT_COUNT as u64),
@@ -2746,16 +2753,15 @@ pub(super) fn run_production<S: MemoryRegionSource>(
     // reports absent, and the Node v0 demo still
     // passes. A present device claims its DMA frames
     // from Buddy with exact before/after audit,
-    // initializes, and proves the raw frame pipe with
-    // one ARP request/reply exchange against the slirp
-    // gateway before first dispatch; a present device
-    // that fails init or the self-test is a classed
-    // retained failure, like the store disk.
+    // then initializes the raw frame pipe. Only the demo
+    // requires an ARP exchange with the slirp gateway.
+    // Device initialization failures are fatal in all modes.
     let (net_buddy_before, _) = match manager.audit() {
         Ok(accounting) => (accounting.free_frames(), accounting.total_frames()),
         Err(_) => fail("net-audit", 0),
     };
     let mut network_dma = None;
+    let mut net_dma_frames = 0;
     let net_dev = match pci_find_virtio(0x1000, 0x1041) {
         Err(detail) if detail == 0 || detail == 0x1041 => {
             serial::write_str("[RT-NET-BASE] present=0 class=");
@@ -2775,11 +2781,15 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         }
         Err(detail) => fail("net-bar", detail),
         Ok((net_pci_device, net_io_base)) => {
-            let rx_queue = match manager.allocate(2, None) {
+            let setup = match prepare_net(net_pci_device, net_io_base) {
+                Ok(setup) => setup,
+                Err(detail) => fail("net-prepare", detail),
+            };
+            let rx_queue = match manager.allocate(setup.rx_order(), None) {
                 Ok(Some(allocation)) => allocation,
                 _ => fail("net-dma-claim", 0),
             };
-            let tx_queue = match manager.allocate(2, None) {
+            let tx_queue = match manager.allocate(setup.tx_order(), None) {
                 Ok(Some(allocation)) => allocation,
                 _ => fail("net-dma-claim", 1),
             };
@@ -2787,8 +2797,8 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                 Ok(Some(allocation)) => allocation,
                 _ => fail("net-dma-claim", 2),
             };
-            if rx_queue.frame_count() != crate::net::QUEUE_FRAMES_PER_QUEUE
-                || tx_queue.frame_count() != crate::net::QUEUE_FRAMES_PER_QUEUE
+            if rx_queue.frame_count() != 1u64 << setup.rx_order()
+                || tx_queue.frame_count() != 1u64 << setup.tx_order()
                 || buffers.frame_count() != crate::net::BUFFER_FRAMES
             {
                 fail("net-dma-claim", buffers.frame_count());
@@ -2797,13 +2807,14 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                 Ok(accounting) => accounting.free_frames(),
                 Err(_) => fail("net-audit", 1),
             };
-            if net_buddy_before - net_buddy_after != crate::net::DMA_FRAMES {
+            net_dma_frames =
+                rx_queue.frame_count() + tx_queue.frame_count() + buffers.frame_count();
+            if net_buddy_before - net_buddy_after != net_dma_frames {
                 fail("net-dma-claim", net_buddy_before - net_buddy_after);
             }
             let dma = DeviceDma::new([rx_queue, tx_queue, buffers]);
             let mut dev = match virtio_net_init(
-                net_pci_device,
-                net_io_base,
+                setup,
                 dma.address(0),
                 dma.address(1),
                 dma.address(2),
@@ -2824,7 +2835,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                 (" tx_queue_size=", u64::from(dev.tx_queue_size)),
                 (" rx_buffers=", crate::net::RX_BUFFERS as u64),
                 (" tx_buffers=", crate::net::TX_BUFFERS as u64),
-                (" dma_frames=", crate::net::DMA_FRAMES),
+                (" dma_frames=", net_dma_frames),
                 (" buddy_free_before=", net_buddy_before),
                 (" buddy_free_after=", net_buddy_after),
             ] {
@@ -3656,7 +3667,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             store_writes: context.store.writes,
             store_flushes: context.store.flushes,
             store_corrupt_slots: context.store.corrupt_slots,
-            store_dma_frames: crate::storage::DMA_FRAMES,
+            store_dma_frames,
             store_requests: context.store_queue.submitted(),
             node_id: context.store.record.node_id,
             node_health_queries: context.node_health_queries,
@@ -3666,11 +3677,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             net_drops: context.net_dev.drops,
             net_eperm: context.net_dev.send_eperm + context.net_dev.recv_eperm,
             net_status_queries: context.net_dev.status_queries,
-            net_dma_frames: if context.net_dev.present() {
-                crate::net::DMA_FRAMES
-            } else {
-                0
-            },
+            net_dma_frames,
         }
     })
 }

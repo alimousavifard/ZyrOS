@@ -73,16 +73,16 @@ pub const TABLE_FRAMES: u64 = 5;
 /// Init frames retained: cloned root + PDPT + PD + PT + code +
 /// data + 4 stack pages (guard is a non-present marker).
 pub const INIT_FRAMES: u64 = 10;
-/// NV-07 DMA frames retained: order-2 virtqueue + bounce frame
+/// Baseline NV-07 DMA frames retained: order-2 virtqueue + bounce frame
 /// (the storage model's `DMA_FRAMES`, duplicated so this
 /// model stays standalone).
 pub const DMA_FRAMES: u64 = 5;
-/// NW-02 net DMA frames retained when a NIC is present:
+/// Baseline NW-02 net DMA frames retained when a NIC is present:
 /// 2 order-2 virtqueues + 8 packet-buffer frames (the net
 /// model's `DMA_FRAMES`, duplicated standalone). An absent
 /// NIC claims none and the Node v0 demo still passes.
 pub const NET_DMA_FRAMES: u64 = 16;
-/// Exact Buddy frame delta of the whole runtime construction
+/// Baseline Buddy frame delta of the whole runtime construction
 /// with the NIC present: arena, stacks, tables, init, the
 /// NV-07 DMA frames and the NW-02 net DMA frames (116).
 pub const BUDDY_DELTA_FRAMES: u64 = ARENA_FRAMES
@@ -91,9 +91,27 @@ pub const BUDDY_DELTA_FRAMES: u64 = ARENA_FRAMES
     + INIT_FRAMES
     + DMA_FRAMES
     + NET_DMA_FRAMES;
-/// Exact Buddy delta with the NIC absent (100, the NV-08
+/// Baseline Buddy delta with the NIC absent (100, the NV-08
 /// total): no net frames are claimed.
 pub const BUDDY_DELTA_ABSENT_FRAMES: u64 = BUDDY_DELTA_FRAMES - NET_DMA_FRAMES;
+/// Only the audited block queue geometries may contribute to this total.
+pub const fn expected_buddy_delta(
+    store_frames: u64,
+    net_present: u64,
+    net_frames: u64,
+) -> Option<u64> {
+    if !matches!(store_frames, DMA_FRAMES | 9) {
+        return None;
+    }
+    // Eight packet-buffer frames plus two independently sized queues.
+    match (net_present, net_frames) {
+        (0, 0) | (1, NET_DMA_FRAMES | 20 | 24) => {
+            Some(BUDDY_DELTA_ABSENT_FRAMES - DMA_FRAMES + store_frames + net_frames)
+        }
+        _ => None,
+    }
+}
+
 /// Guard pages in the worker-stack window (one below each stack
 /// plus one trailing guard), all non-present.
 pub const GUARD_PAGES: u64 = WORKERS + 1;
@@ -337,17 +355,15 @@ impl RuntimeEvidence {
             && self.store_seq >= self.store_boot_count
             && self.store_flushes == self.store_writes + 2
             && self.store_requests == 19 + self.store_writes * 2
-            && self.store_dma_frames == DMA_FRAMES
+            && matches!(expected_buddy_delta(self.store_dma_frames, self.net_present, self.net_dma_frames),
+                Some(delta) if delta == self.buddy_delta_frames)
             && self.node_id_present == 1
-            && ((self.net_present == 1
-                && self.net_dma_frames == NET_DMA_FRAMES
-                && self.buddy_delta_frames == BUDDY_DELTA_FRAMES)
+            && (self.net_present == 1
                 || (self.net_present == 0
                     && self.net_dma_frames == 0
                     && self.net_tx_frames == 0
                     && self.net_rx_frames == 0
-                    && self.net_drops == 0
-                    && self.buddy_delta_frames == BUDDY_DELTA_ABSENT_FRAMES))
+                    && self.net_drops == 0))
     }
     pub const fn power_action(self) -> Option<PowerAction> {
         match (self.power_shutdown, self.power_reboot) {
@@ -415,7 +431,6 @@ impl RuntimeEvidence {
             && self.store_reads == 2
             && self.store_writes == 1
             && self.store_flushes == 3
-            && self.store_dma_frames == DMA_FRAMES
             && self.store_requests == 21
             && self.node_id_present == 1
             && self.node_health_queries == 1
@@ -424,15 +439,12 @@ impl RuntimeEvidence {
             && ((self.net_present == 1
                 && self.net_tx_frames == 1
                 && self.net_rx_frames == 1
-                && self.net_drops == 0
-                && self.net_dma_frames == NET_DMA_FRAMES
-                && self.buddy_delta_frames == BUDDY_DELTA_FRAMES)
+                && self.net_drops == 0)
                 || (self.net_present == 0
                     && self.net_tx_frames == 0
                     && self.net_rx_frames == 0
                     && self.net_drops == 0
-                    && self.net_dma_frames == 0
-                    && self.buddy_delta_frames == BUDDY_DELTA_ABSENT_FRAMES))
+                    && self.net_dma_frames == 0))
             && self.init_preemptions >= MIN_PREEMPTIONS_PER_ENTITY
             && self.init_dispatches
                 == self.init_preemptions
@@ -734,6 +746,26 @@ mod tests {
             init_exit_code: 0,
             init_faults: 0,
         }
+    }
+
+    #[test]
+    fn large_block_queue_requires_four_more_frames() {
+        let mut e = clean_evidence(200);
+        e.store_dma_frames = 9;
+        assert!(!e.consistent());
+        e.buddy_delta_frames += 4;
+        assert!(e.is_clean());
+        e.net_dma_frames = 24;
+        assert!(!e.consistent());
+        e.buddy_delta_frames = 128;
+        assert!(e.is_clean());
+        assert_eq!(expected_buddy_delta(5, 1, 20), Some(120));
+        assert_eq!(expected_buddy_delta(9, 0, 16), None);
+        e.store_dma_frames = 8;
+        e.buddy_delta_frames -= 1;
+        assert!(!e.consistent());
+        assert_eq!(expected_buddy_delta(9, 0, 0), Some(104));
+        assert_eq!(expected_buddy_delta(5, 2, 0), None);
     }
 
     #[test]

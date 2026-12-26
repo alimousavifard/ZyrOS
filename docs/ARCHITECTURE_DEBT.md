@@ -21,10 +21,10 @@ verdicts. The following refinements to ADRs 086–095 are proposed.
 | ID | Owner and change | Regression evidence required |
 |---|---|---|
 | AD-02a | x86 port primitives and PCI discovery leave boot | Same BAR and bus-master checks, absent and modern-only classification |
-| AD-02b | Share legacy split ring geometry, descriptor publication and ordering | Layout at 256, index wrap, unchanged fences and bounds |
+| AD-02b | Share legacy split ring geometry, descriptor publication and ordering | Layout through 1,024, index wrap, unchanged fences and bounds |
 | AD-02c | Move block transport behind a device boundary | Write, flush, remount and counted completion |
 | AD-02d | Move frame transport out of process handling | RX repost, TX completion, independent denial counters |
-| AD-02e / AD-04c | Bind retained DMA allocations to device lifetime | Storage 5 frames, optional NIC 16, no release on service exit |
+| AD-02e / AD-04c | Bind retained DMA allocations to device lifetime | Storage 5 or 9 frames, optional NIC 16, 20 or 24, no release on service exit |
 | AD-03d | Consolidate user spans and copies | Preserve per-operation caps, page validation and direction |
 | AD-03e | Share freestanding ABI constants with assembly | Pin v0.8 numbers and errno values in independent host tests |
 | AD-03a / AD-04a | Give runtime control after boot handoff, scope BSP state | Exception and timer entry, isolated and unified profiles, no new SMP assumption |
@@ -67,15 +67,32 @@ gateway before user dispatch. All modes keep device validation and the
 1,024-tick watchdog. With no serial commands the default can time out.
 See [build and test commands](DEVELOPMENT.md#kernel-and-qemu).
 
-Local QEMU 7.2 validation exercised the serial ISO with 41 real input bytes
-and zero injected bytes, shutdown with an offline NIC, and reboot without a
-NIC. The strict demo replay passed on two successive boots of a fresh disk
-for each NIC configuration (116 retained frames present, 100 absent).
-The serial test also rejected the demo ISO. Full acceptance is tied to CI
-for the exact head, including the isolated profiles and QMP tests.
+## Queue sizes and retained frames
+
+The baseline failed at disk initialization when QEMU 10 exposed a
+1,024-entry legacy queue. AD-02 now reads each queue size before allocating
+DMA. Each power of two from 8 to 256 takes four frames. Sizes 512 and 1,024
+take eight. Other sizes fail before queue publication. The disk adds one
+bounce frame and a present NIC adds eight packet-buffer frames. RX and TX
+can have different sizes. The replay calculates the required space from
+descriptor and ring offsets independently of kernel-reported frame counts.
+Invalid sectors and mismatched write buffers are rejected before submission.
+
+The following local configurations passed strict Node v0 replay on two
+successive boots per fresh disk. Totals include 95 other retained frames.
+
+| Emulator | Entries per queue | Disk DMA | NIC DMA | Total without NIC | Total with NIC |
+|---|---:|---:|---:|---:|---:|
+| QEMU 7.2.22 | 256 | 5 | 16 | 100 | 116 |
+| QEMU 10.0.13 | 1,024 | 9 | 24 | 104 | 128 |
+
+The serial test sent 41 bytes and observed zero injected bytes on both
+versions. It also rejected the demo ISO as a negative control. The reboot
+test requests a 1,024-entry disk queue explicitly so a small-queue default
+cannot hide a regression. The offline shutdown control uses a disconnected
+NIC. Full acceptance is tied to CI for the exact head, including the isolated
+profiles and QMP tests.
 
 Remaining bounds include a single BSP, one outstanding init store request,
 bounded synchronous bootstrap I/O and polling. DMA reclamation would require
-device quiescence. The legacy block queue accepts at most 256 descriptors.
-A local QEMU 10 configuration advertised 1,024 even on the baseline and
-failed device initialization. This work preserves the existing rejection.
+device quiescence. These tests cover the QEMU legacy I/O interface.

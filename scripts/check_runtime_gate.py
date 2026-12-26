@@ -51,11 +51,8 @@ CHILDREN = 29
 EXITS_TOTAL = 34
 HEAP_BLOCKS_PER_WORKER = 16
 WORK_UNITS = 6_000_000
-# Exact retained Buddy geometry: arena+stacks+tables+init
-# +store DMA = 100, plus NW-02 net DMA 16 when a NIC is
-# present (116). Absent NIC claims no net frames.
-BUDDY_DELTA_ABSENT = 64 + 16 + 5 + 10 + 5
-BUDDY_DELTA_PRESENT = BUDDY_DELTA_ABSENT + 16
+# Arena, stacks, tables and init. Device claims are derived from queue sizes.
+PRE_DEVICE_FRAMES = 64 + 16 + 5 + 10
 INIT_FRAMES = 10
 INIT_SLEEP_REQUESTED = 44
 INIT_SPIN = 24_000_000
@@ -609,10 +606,18 @@ def check_runtime(serial):
     require(v["worker_heap_allocs"] == v["worker_heap_frees"]
             == WORKERS * HEAP_BLOCKS_PER_WORKER,
             "worker heap accounting wrong")
+    sys.path.insert(0, str(Path(__file__).parent))
+    import check_network
+    try:
+        store_frames = check_network.queue_frames(int(store_base.group(4))) + 1
+        net_present = check_network.check_network(serial, free_before)
+    except check_network.CheckError as error:
+        raise CheckError(f"device accounting: {error}")
+    require(net_present == v["net_present"],
+            "net presence differs between records and result")
     require(v["buddy_free_before"] == free_before
             and free_before - v["buddy_free_after"] == v["buddy_delta"]
-            and v["buddy_delta"] in (BUDDY_DELTA_ABSENT,
-                                     BUDDY_DELTA_PRESENT),
+            == PRE_DEVICE_FRAMES + store_frames + v["net_dma_frames"],
             "Buddy delta is not the exact retained geometry")
     require(v["arena_frames"] == 64 and v["stack_frames"] == 16
             and v["table_frames"] == 5
@@ -965,12 +970,10 @@ def check_runtime(serial):
      _note_at_boot, flush_kind) = store_base.groups()
     require(int(io_base, 16) != 0 and int(io_base, 16) % 4 == 0,
             "store io_base invalid")
-    require(int(capacity) >= 16 and int(queue_size) in (8, 16, 32, 64, 128, 256)
-            and int(dma_frames) == 5 and int(slots) == 16,
+    require(int(capacity) >= 16 and int(dma_frames) == store_frames and int(slots) == 16,
             "store geometry wrong")
-    require(int(store_free_before) == free_before - 95
-            and int(store_free_after) == free_before - BUDDY_DELTA_ABSENT
-            and int(store_free_before) - int(store_free_after) == 5,
+    require(int(store_free_before) == free_before - PRE_DEVICE_FRAMES
+            and int(store_free_before) - int(store_free_after) == store_frames,
             "store DMA Buddy accounting wrong")
     require(int(valid_slots) + int(corrupt_slots) <= 16,
             "store slot scan exceeds slot count")
@@ -978,7 +981,7 @@ def check_runtime(serial):
             and v["store_seq"] == int(base_seq) + 1
             and v["store_note_at_boot"] == note_at_boot
             and v["store_corrupt_slots"] == int(corrupt_slots)
-            and v["store_dma_frames"] == 5
+            and v["store_dma_frames"] == store_frames
             and v["store_reads"] == 2 and v["store_writes"] == 1
             and v["store_flushes"] == 3 and v["store_requests"] == 21
             and v["store_note_len"] == len(NOTE),
@@ -1024,19 +1027,6 @@ def check_runtime(serial):
             < second.start() < store_flush.start()
             < serial.index("[RT-REAP] pid=%d" % CONSOLE_PID),
             "store records out of order")
-
-    # NW-02 net replay: device/frame-pipe records exact
-    # and correlated with the result counters + Buddy
-    # delta, present or absent (check_network.py, wired
-    # through this existing replay step; no ci.yml change).
-    sys.path.insert(0, str(Path(__file__).parent))
-    import check_network
-    try:
-        net_present = check_network.check_network(serial, free_before)
-    except check_network.CheckError as error:
-        raise CheckError(f"network: {error}")
-    require(net_present == v["net_present"],
-            "net presence differs between records and result")
 
     wake_ids = []
     for index, match in enumerate(wakes, start=1):

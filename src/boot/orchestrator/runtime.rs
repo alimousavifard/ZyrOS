@@ -697,15 +697,13 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         Err(_) => fail("audit", 5),
     };
     let buddy_delta = buddy_free_before - after.free_frames();
-    // NW-02: the exact delta depends on NIC presence
-    // (116 present, 100 absent); anything else, or a
-    // delta that disagrees with the snapshot, fails.
-    let expected_delta = if snapshot.net_present == 1 {
-        crate::runtime::BUDDY_DELTA_FRAMES
-    } else {
-        crate::runtime::BUDDY_DELTA_ABSENT_FRAMES
-    };
-    if buddy_delta != expected_delta || after.allocated_frames() - buddy_alloc_before != buddy_delta
+    let expected_delta = crate::runtime::expected_buddy_delta(
+        snapshot.store_dma_frames,
+        snapshot.net_present,
+        snapshot.net_dma_frames,
+    );
+    if expected_delta != Some(buddy_delta)
+        || after.allocated_frames() - buddy_alloc_before != buddy_delta
     {
         fail("accounting", buddy_delta);
     }
