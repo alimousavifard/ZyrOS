@@ -1,3 +1,35 @@
+## PERF-01+02 — performance baseline, full Production/Validation separation (candidate)
+
+AD-07 accepted: PR #38, exact-commit CI Run #474 green
+on `94b9e65`, merged to `main`, version `0.2.0`;
+documentation harmonization PR #39 merged as
+`f85e928`, then `c56433b`.
+
+[ADR-100](decisions/ADR-100-perf-baseline-production-separation.md)
+documents PERF-01+02. The init validation script
+(error probes, compute/sleep/yield, spawn/cap/IPC
+proofs, malformed/quota/hello ELF, faultsvc/oksvc/
+oncesvc intentional crashes) now assembles only in
+the `demo` validation scenario; operational init
+starts console + netsvc and parks at the operator
+prompt. The supervisor refuses validation-only
+services operationally. One `[RT-PERF]` record per
+boot reports count-based time-to-console and serial
+trace bytes; baseline and method in
+[PERFORMANCE_BASELINE.md](PERFORMANCE_BASELINE.md).
+Local QEMU 8.2.2 evidence: production console at
+dispatch 14 / tick 10; diagnostic shutdown totals
+123 dispatches / 251 ticks / 67,758 trace bytes
+before, 45 / 24 / 45,891 after; serial production
+and diagnostic shutdown/reboot controls pass;
+no-NIC demo two-boot passes with validation exact
+counters unchanged (plus `[RT-PERF]`). Present-NIC
+demo still stalls locally at the UDP phase under
+the 1024-tick cap, as on the unmodified base;
+exact-commit CI is the acceptance gate. No
+`ci.yml` change; 34 profiles; version stays
+`0.2.0`.
+
 ## AD-07 — Rust userspace program, multi-page ELF and per-process quota (accepted)
 
 Exact-commit CI Run [#474](https://github.com/alimousavifard/ZyrOS/actions/runs/51980094239) passed on commit [94b9e65](https://github.com/alimousavifard/ZyrOS/commit/94b9e65d963ea19d51e1f06c67db924569dc79fb). The run completed the full workflow, including the QEMU runtime replay, with the AD-07 userspace workload and the existing 34-profile baseline. Kernel package version remains `0.2.0`; no new release tag is implied.
@@ -5,6 +37,7 @@ Exact-commit CI Run [#474](https://github.com/alimousavifard/ZyrOS/actions/runs/
 ADR-099 adds an independent `userspace/` Cargo workspace and the first Rust `no_std` program, `zyros-hello`, built as image 11 and embedded by the kernel build. The ELF loader places three W^X segments across seven pages in the widened user window. The per-process quota fixture (32 KiB / 15 segment pages / 24 child frames) is rejected with `-ENOMEM` before claiming frames; allocation is proportional to image size (hello: 16 frames; existing blob and hand-laid ELF children: 10). Init spawns the quota fixture and hello during normal boot; hello verifies its process identity and memory contents, writes `rust-ok` through the console service and exits with code 43. Init and existing services remain embedded blobs and will migrate incrementally.
 
 The CI log records the quota rejection, seven-page ELF load, 16-frame allocation, `rust-ok`, exit 43 and clean terminal result. A prior local QEMU 8.2.2 demo run had reached its watchdog at the UDP phase; that local observation is retained separately and is not presented as a CI failure. AD-07 is accepted on the exact-commit CI evidence above. Honest boundary: this is the first independent Rust userspace workload, not a general-purpose userspace environment or production-ready OS.
+
 ## AD-05+06 — persistent runtime and production isolation (accepted, PR #37)
 
 NW-04 accepted: PR #36, exact-commit CI green,

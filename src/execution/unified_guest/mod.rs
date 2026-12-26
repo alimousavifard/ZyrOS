@@ -218,6 +218,13 @@ struct UnifiedContext {
     /// kill target (0 = none) and kill probe counters.
     operator: OperatorState,
     opcmd_ptr: u64,
+    /// PERF-01 (ADR-100) baseline snapshot at the first
+    /// operator prompt: tick, dispatches and serial trace
+    /// bytes when init first parks in `opcmd`
+    /// (time-to-console, count-based). Zero until then.
+    perf_console_tick: u64,
+    perf_console_dispatches: u64,
+    perf_console_trace_bytes: u64,
     /// NV-07 storage: mounted tiny-filesystem state, the
     /// legacy virtio-blk device and the bounded request
     /// queue. Absent in the isolated profile.
@@ -1993,6 +2000,9 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
             ack_received: false,
             operator: OperatorState::new(),
             opcmd_ptr: 0,
+            perf_console_tick: 0,
+            perf_console_dispatches: 0,
+            perf_console_trace_bytes: 0,
             store: crate::storage::StoreState::mount(&crate::storage::MountScan {
                 best: None,
                 valid_slots: 0,
@@ -2424,6 +2434,40 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
 /// exact evidence snapshot; terminal kill/fail return
 /// normally for the caller to record (checker rejects),
 /// every other failure halts retained via `fail`.
+/// Read and scan every storage slot, returning the mounted
+/// state. Slots are read one sector at a time: buffering
+/// all 16 (8 KiB) in `run_production`, whose frame stays
+/// alive across the whole dispatch loop, permanently cost
+/// 8 KiB of bootstrap-stack headroom and broke the IRQ
+/// replay gate (>= 32 KiB headroom in the normal control).
+#[cfg(zyros_runtime)]
+#[inline(never)]
+fn mount_store(
+    dev: &mut VirtioBlk,
+    queue: &mut crate::storage::RequestQueue,
+) -> (crate::storage::StoreState, u64, u64) {
+    let mut scan = crate::storage::MountScan::new();
+    let mut sector = [0u8; crate::storage::SECTOR_BYTES];
+    for index in 0..crate::storage::SLOT_COUNT {
+        if !store_execute(
+            dev,
+            queue,
+            crate::storage::BlockOp::Read,
+            index as u64,
+            None,
+            Some(&mut sector),
+        ) {
+            fail("store-read", index as u64);
+        }
+        scan.observe(index, &sector);
+    }
+    (
+        crate::storage::StoreState::mount(&scan),
+        scan.valid_slots,
+        scan.corrupt_slots,
+    )
+}
+
 #[cfg(zyros_runtime)]
 #[inline(never)]
 pub(super) fn run_production<S: MemoryRegionSource>(
@@ -2631,7 +2675,14 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             ),
             (
                 1280,
-                b"status: faultsvc=failed oksvc=stopped oncesvc=stopped netsvc=running killsvc=idle\n".as_slice(),
+                // PERF-02: operational status names svc 1-3
+                // idle (never started), 74 bytes; validation
+                // keeps the exact 82-byte script line.
+                if validation {
+                    b"status: faultsvc=failed oksvc=stopped oncesvc=stopped netsvc=running killsvc=idle\n".as_slice()
+                } else {
+                    b"status: faultsvc=idle oksvc=idle oncesvc=idle netsvc=running killsvc=idle\n".as_slice()
+                },
             ),
             (1408, b"spawn: exit=42\n".as_slice()),
             (1536, b"kill: status=265 restarted=1\n".as_slice()),
@@ -2786,21 +2837,8 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         Err(detail) => fail("store-init", detail),
     };
     let mut store_queue = crate::storage::RequestQueue::new();
-    let mut store_slots = [[0u8; crate::storage::SECTOR_BYTES]; crate::storage::SLOT_COUNT];
-    for (index, slot) in store_slots.iter_mut().enumerate() {
-        if !store_execute(
-            &mut store_dev,
-            &mut store_queue,
-            crate::storage::BlockOp::Read,
-            index as u64,
-            None,
-            Some(slot),
-        ) {
-            fail("store-read", index as u64);
-        }
-    }
-    let store_scan = crate::storage::scan_slots(&store_slots);
-    let mut store_state = crate::storage::StoreState::mount(&store_scan);
+    let (mut store_state, store_valid_slots, store_corrupt_slots) =
+        mount_store(&mut store_dev, &mut store_queue);
     // NV-08 node identity: generated at first boot (or
     // on an NV-07 v1 disk) from the TSC mixed with
     // discovered device/root facts, persisted in the
@@ -2843,8 +2881,8 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         (" buddy_free_before=", store_buddy_before),
         (" buddy_free_after=", store_buddy_after),
         (" slots=", crate::storage::SLOT_COUNT as u64),
-        (" valid_slots=", store_scan.valid_slots),
-        (" corrupt_slots=", store_scan.corrupt_slots),
+        (" valid_slots=", store_valid_slots),
+        (" corrupt_slots=", store_corrupt_slots),
         (" boot_count=", store_state.record.boot_count),
         (" seq=", store_state.record.seq),
         (" note_len=", store_state.record.note_len as u64),
@@ -3043,7 +3081,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             user_roots: [root, 0, 0, 0, 0, 0, 0, 0],
             slot_pid: [1, 0, 0, 0, 0, 0, 0, 0],
             spawn: SpawnTable::new(),
-            supervisor: Supervisor::new(),
+            supervisor: Supervisor::for_scenario(validation),
             pending: None,
             waiting_for: 0,
             ipc: IpcTable::new(),
@@ -3068,6 +3106,9 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             ack_received: false,
             operator: OperatorState::new(),
             opcmd_ptr: 0,
+            perf_console_tick: 0,
+            perf_console_dispatches: 0,
+            perf_console_trace_bytes: 0,
             store: store_state,
             io: None,
             store_dev,
@@ -3723,14 +3764,19 @@ pub(super) fn run_production<S: MemoryRegionSource>(
     }
     let spin = hhdm_read_u64(hhdm_offset, data, 32);
     let error_mask = hhdm_read_u64(hhdm_offset, data, 24);
+    // PERF-02: the yield/error-mask/spin/sleep data slots
+    // are validation script evidence. Operational init
+    // never runs that script, so only identity and the
+    // stack canary are audited there.
     if terminal == 0
         && (hhdm_read_u64(hhdm_offset, data, 0) != process_magic(1)
             || hhdm_read_u64(hhdm_offset, data, 8) != 1
-            || hhdm_read_u64(hhdm_offset, data, 16) != 1
-            || error_mask != 0x3
-            || spin != COMPUTE_ITERS
-            || hhdm_read_u64(hhdm_offset, data, 40) != 32
-            || hhdm_read_u64(hhdm_offset, stack0, 0) != CANARY)
+            || hhdm_read_u64(hhdm_offset, stack0, 0) != CANARY
+            || (validation
+                && (hhdm_read_u64(hhdm_offset, data, 16) != 1
+                    || error_mask != 0x3
+                    || spin != COMPUTE_ITERS
+                    || hhdm_read_u64(hhdm_offset, data, 40) != 32)))
     {
         fail("init-evidence", error_mask);
     }
@@ -3803,10 +3849,14 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             sleep_observed: table.sleep_observed_total(),
             // Validation slack is the workers'; operational
             // slack is init's (the only initial entity).
-            sleep_min_slack: (1..=workers.max(1))
-                .map(|id| table.entity_sleep_slack_min(id))
-                .min()
-                .unwrap_or(0),
+            sleep_min_slack: if table.sleeps_total() == 0 {
+                0
+            } else {
+                (1..=workers.max(1))
+                    .map(|id| table.entity_sleep_slack_min(id))
+                    .min()
+                    .unwrap_or(0)
+            },
             sleep_max_slack: (1..=workers.max(1))
                 .map(|id| table.entity_sleep_slack_max(id))
                 .max()
@@ -3926,6 +3976,10 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             net_status_queries: context.net_dev.status_queries,
             net_mac_queries: context.net_dev.mac_queries,
             net_dma_frames,
+            perf_console_tick: context.perf_console_tick,
+            perf_console_dispatches: context.perf_console_dispatches,
+            perf_console_trace_bytes: context.perf_console_trace_bytes,
+            perf_trace_bytes: serial::bytes_written(),
         }
     })
 }

@@ -244,29 +244,42 @@ pub struct MountScan {
 /// Scan every slot; the valid record with the highest
 /// sequence is last-good. Ties (impossible from this writer,
 /// possible after corruption) keep the lower slot.
-pub fn scan_slots(slots: &[[u8; SECTOR_BYTES]; SLOT_COUNT]) -> MountScan {
-    let mut scan = MountScan {
-        best: None,
-        valid_slots: 0,
-        empty_slots: 0,
-        corrupt_slots: 0,
-    };
-    for (index, sector) in slots.iter().enumerate() {
+impl MountScan {
+    pub const fn new() -> Self {
+        Self {
+            best: None,
+            valid_slots: 0,
+            empty_slots: 0,
+            corrupt_slots: 0,
+        }
+    }
+
+    /// Fold one slot into the scan; identical accounting to
+    /// `scan_slots`, for callers that read slots one at a
+    /// time instead of buffering the whole store.
+    pub fn observe(&mut self, index: usize, sector: &[u8; SECTOR_BYTES]) {
         match decode_sector(sector) {
-            (SlotClass::Empty, _) => scan.empty_slots += 1,
-            (SlotClass::Corrupt, _) => scan.corrupt_slots += 1,
+            (SlotClass::Empty, _) => self.empty_slots += 1,
+            (SlotClass::Corrupt, _) => self.corrupt_slots += 1,
             (SlotClass::Valid, Some(record)) => {
-                scan.valid_slots += 1;
-                let better = match scan.best {
+                self.valid_slots += 1;
+                let better = match self.best {
                     None => true,
                     Some((_, best)) => record.seq > best.seq,
                 };
                 if better {
-                    scan.best = Some((index, record));
+                    self.best = Some((index, record));
                 }
             }
-            (SlotClass::Valid, None) => scan.corrupt_slots += 1,
+            (SlotClass::Valid, None) => self.corrupt_slots += 1,
         }
+    }
+}
+
+pub fn scan_slots(slots: &[[u8; SECTOR_BYTES]; SLOT_COUNT]) -> MountScan {
+    let mut scan = MountScan::new();
+    for (index, sector) in slots.iter().enumerate() {
+        scan.observe(index, sector);
     }
     scan
 }

@@ -858,6 +858,25 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
     // everything retained; RESULT records it and the checker
     // rejects it (init must exit clean in the v0 script).
 
+    // PERF-01 baseline record (ADR-100): count-based
+    // time-to-console (first operator prompt) and serial
+    // trace volume. trace_bytes counts every COM1 byte
+    // before this record; no wall-clock claim.
+    serial::write_str("[RT-PERF] mode=");
+    serial::write_str(MODE);
+    for (key, value) in [
+        (" console_tick=", snapshot.perf_console_tick),
+        (" console_dispatches=", snapshot.perf_console_dispatches),
+        (" console_trace_bytes=", snapshot.perf_console_trace_bytes),
+        (" trace_bytes=", serial::bytes_written()),
+        (" dispatches=", snapshot.dispatches),
+        (" ticks=", ticks),
+    ] {
+        serial::write_str(key);
+        serial::write_dec_u64(value);
+    }
+    serial::write_str("\r\n");
+
     serial::write_str("[RT-RESULT] terminal=");
     serial::write_str(match snapshot.terminal {
         0 => "clean",
