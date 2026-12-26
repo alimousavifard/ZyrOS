@@ -219,11 +219,12 @@ pub(crate) fn report_bootstrap_stack_audit_failure(
 
 /// Emit a named, low-overhead bootstrap-stack watermark checkpoint.
 ///
-/// The reporter is forced inline so the checkpoint itself does not add a
-/// separate Rust call frame to the measured bootstrap stack. The watermark
-/// audit remains the same fail-closed implementation used by the original
-/// pre-reclaim and final-runtime checkpoints.
-#[inline(always)]
+/// PERF-03: out-of-line on purpose. Inlining the reporter
+/// into deep boot paths (buddy experiment) grew caller
+/// frames by ~1.9 KiB once serial logging gained its ring,
+/// breaching the 32 KiB headroom gate; one small call
+/// frame is far cheaper than the inlined spill area.
+#[inline(never)]
 pub(crate) fn report_bootstrap_stack_checkpoint(phase: &'static str, start: u64, end: u64) {
     let report = match arch::x86_64::stack::audit_bootstrap_stack(start, end) {
         Ok(report) => report,

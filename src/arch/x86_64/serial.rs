@@ -161,6 +161,7 @@ pub fn read_byte_nonblocking() -> Option<u8> {
 /// Drain the log ring to COM1. Called outside the
 /// scheduler hot path: dispatcher loop top, ring-full,
 /// Error-record completion, panic and terminal records.
+#[inline(never)]
 pub fn drain() {
     let head = RING_HEAD.load(Ordering::Relaxed);
     let mut tail = RING_TAIL.load(Ordering::Relaxed);
@@ -241,6 +242,7 @@ fn record_level(bytes: &[u8]) -> Option<Level> {
     Some(classify(&rest[1..end]))
 }
 
+#[inline(never)]
 fn write_fragment(bytes: &[u8]) {
     let level = record_level(bytes);
     // A leading CRLF belongs to the previous line: emit
@@ -263,32 +265,45 @@ fn write_fragment(bytes: &[u8]) {
 /// through the same ring so console text and log records
 /// keep their relative order; console output is never
 /// level-suppressed outside a suppressed record.
+#[inline(never)]
 pub fn write_bytes(bytes: &[u8]) {
     // No prefix classification: operator/console text
     // must never be suppressed as a log record. An
     // in-progress suppressed record still gates its
     // fragments through SUPPRESSING in emit_byte.
+    write_raw(bytes);
+}
+
+/// Single out-of-line frame for unclassified fragments,
+/// so deep callers pay one serial frame, not a chain
+/// (bootstrap-stack headroom contract, PERF-03).
+#[inline(never)]
+fn write_raw(bytes: &[u8]) {
     for byte in bytes {
         emit_byte(*byte, None);
     }
 }
 
+#[inline(never)]
 pub fn write_str(message: &str) {
     write_fragment(message.as_bytes());
 }
 
 /// Write a 64-bit value as a fixed-width hexadecimal number.
+#[inline(never)]
 pub fn write_hex_u64(value: u64) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     write_str("0x");
 
-    for shift in (0..64).step_by(4).rev() {
-        let digit = ((value >> shift) & 0x0f) as usize;
-        emit_byte(HEX[digit], None);
+    let mut buffer = [0u8; 16];
+    for (index, shift) in (0..64).step_by(4).rev().enumerate() {
+        buffer[index] = HEX[((value >> shift) & 0x0f) as usize];
     }
+    write_raw(&buffer);
 }
 
 /// Write a 64-bit unsigned integer in decimal without allocation.
+#[inline(never)]
 pub fn write_dec_u64(mut value: u64) {
     let mut buffer = [0u8; 20];
     let mut cursor = buffer.len();
@@ -303,9 +318,7 @@ pub fn write_dec_u64(mut value: u64) {
         }
     }
 
-    for byte in &buffer[cursor..] {
-        emit_byte(*byte, None);
-    }
+    write_raw(&buffer[cursor..]);
 }
 
 fn port_write_byte(byte: u8) {
