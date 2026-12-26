@@ -12,8 +12,19 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- PERF-06+07 console/IPC batching and scheduler efficiency
+  (ADR-103, candidate): console echo coalesces per input
+  burst into one bounded IPC message (byte stream identical,
+  lone byte still echoes immediately), IPC wake notifications
+  coalesce for already-runnable receivers, and the scheduler
+  gains a ring queue with ready bitmap, incremental
+  blocked/exited counts and a next-wake deadline that skips
+  sleeper scans. `[RT-PERF]` gains echo batch/byte, coalesced
+  wake and scan-skip counters. Diagnostic shutdown dispatches
+  45 -> 29 locally; the no-NIC validation demo completes
+  locally at 529 ticks.
 - PERF-04+05 I/O deadlines and test stabilization (ADR-102,
-  candidate): per-class storage deadlines (write 2048 ticks,
+  merged `84e8d6d`): per-class storage deadlines (write 2048 ticks,
   flush/stop-flush 4096, below the 8192 progress window) with
   `[RT-IO-TIMEOUT]` classed failure, per-service progress with
   heartbeat-service stall detection, and `[RT-PHASE]` milestone

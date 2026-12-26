@@ -2188,6 +2188,10 @@ struct IpcChannel {
     receiver: u64,
     receiver_dead: bool,
     blocked_receiver: u64,
+    /// PERF-06 (ADR-103): a wake notification is already
+    /// outstanding (receiver woken, not yet re-blocked),
+    /// so further sends coalesce instead of waking again.
+    wake_pending: bool,
 }
 
 impl IpcChannel {
@@ -2199,6 +2203,7 @@ impl IpcChannel {
             receiver: 0,
             receiver_dead: false,
             blocked_receiver: 0,
+            wake_pending: false,
         }
     }
 }
@@ -2215,6 +2220,10 @@ pub struct IpcTable {
     recv_eperm: u64,
     recv_einval: u64,
     discarded: u64,
+    /// PERF-06: sends whose wake notification coalesced
+    /// into an already-runnable / already-notified
+    /// receiver instead of waking it again.
+    wake_coalesced: u64,
 }
 
 impl Default for IpcTable {
@@ -2241,6 +2250,7 @@ impl IpcTable {
             recv_eperm: 0,
             recv_einval: 0,
             discarded: 0,
+            wake_coalesced: 0,
         }
     }
 
@@ -2273,6 +2283,10 @@ impl IpcTable {
     }
     pub fn discarded(&self) -> u64 {
         self.discarded
+    }
+    #[allow(dead_code)]
+    pub fn wake_coalesced(&self) -> u64 {
+        self.wake_coalesced
     }
 
     pub fn receiver(&self, channel: u64) -> u64 {
@@ -2326,6 +2340,7 @@ impl IpcTable {
             chan.receiver = pid;
             chan.receiver_dead = false;
             chan.blocked_receiver = 0;
+            chan.wake_pending = false;
         }
     }
 
@@ -2337,9 +2352,20 @@ impl IpcTable {
         if chan.len >= IPC_QUEUE_DEPTH {
             return Err(IpcError::Again);
         }
+        // PERF-06 wakeup coalescing: only a blocked
+        // receiver is woken. If it is already runnable
+        // with a notification outstanding or messages
+        // already queued, this send coalesces into that
+        // pending wake instead of notifying again.
+        if chan.blocked_receiver == 0 && chan.receiver != 0 && (chan.wake_pending || chan.len > 0) {
+            self.wake_coalesced += 1;
+        }
         let tail = (chan.head + chan.len) % IPC_QUEUE_DEPTH;
         chan.queue[tail] = message;
         chan.len += 1;
+        if chan.blocked_receiver != 0 {
+            chan.wake_pending = true;
+        }
         Ok(chan.blocked_receiver)
     }
 
@@ -2458,6 +2484,7 @@ impl IpcTable {
     pub fn note_blocked(&mut self, pid: u64, channel: u64) {
         if (channel as usize) < IPC_CHANNELS {
             self.channels[channel as usize].blocked_receiver = pid;
+            self.channels[channel as usize].wake_pending = false;
         }
     }
 
@@ -2484,6 +2511,7 @@ impl IpcTable {
             if chan.receiver == pid {
                 chan.receiver_dead = true;
                 chan.blocked_receiver = 0;
+                chan.wake_pending = false;
             }
         }
     }
@@ -2561,6 +2589,80 @@ impl LineDiscipline {
             }
             _ => LineEvent::Ignored,
         }
+    }
+}
+
+/// PERF-06 console echo batching (ADR-103): echo bytes
+/// from one available input burst coalesce into a
+/// single bounded console-out IPC message instead of
+/// one message (and one console-service wake/dispatch
+/// cycle) per byte. The byte stream is identical and
+/// in order; only message boundaries move. The guest
+/// flushes at safe points only: line completion, a
+/// full batch, or the end of the available burst (so a
+/// lone typed byte still echoes immediately, never
+/// held waiting for more input).
+pub struct EchoBatch {
+    buffer: [u8; IPC_MSG_BYTES],
+    len: usize,
+    batches: u64,
+    bytes: u64,
+}
+
+impl Default for EchoBatch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EchoBatch {
+    pub const fn new() -> Self {
+        Self {
+            buffer: [0; IPC_MSG_BYTES],
+            len: 0,
+            batches: 0,
+            bytes: 0,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn batches(&self) -> u64 {
+        self.batches
+    }
+
+    #[allow(dead_code)]
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Append one echo chunk. When the chunk does not
+    /// fit, the pending batch is returned for flushing
+    /// first and the chunk starts a fresh batch.
+    pub fn push(&mut self, chunk: &[u8]) -> Option<([u8; IPC_MSG_BYTES], usize)> {
+        let flushed = if self.len > 0 && self.len + chunk.len() > IPC_MSG_BYTES {
+            self.take()
+        } else {
+            None
+        };
+        self.buffer[self.len..self.len + chunk.len()].copy_from_slice(chunk);
+        self.len += chunk.len();
+        flushed
+    }
+
+    /// Flush the pending batch, if any, counting it.
+    pub fn take(&mut self) -> Option<([u8; IPC_MSG_BYTES], usize)> {
+        if self.len == 0 {
+            return None;
+        }
+        let batch = (self.buffer, self.len);
+        self.batches += 1;
+        self.bytes += self.len as u64;
+        self.len = 0;
+        Some(batch)
     }
 }
 
@@ -3987,6 +4089,88 @@ mod tests {
         let (pid, msg) = ipc.deliver_blocked(CHAN_CONSOLE_OUT).unwrap();
         assert_eq!(pid, 18);
         assert_eq!(&msg.bytes[..msg.len], b"ZYROS-INIT\n");
+    }
+
+    #[test]
+    fn perf06_ipc_wake_coalescing() {
+        let mut ipc = IpcTable::new();
+        ipc.claim_receivers(18, grant_recv(CHAN_CONSOLE_OUT));
+        // First send to a blocked console wakes it once.
+        ipc.note_blocked(18, CHAN_CONSOLE_OUT);
+        assert_eq!(ipc.console_write(1, INIT_GRANTS, b"a"), Ok(18));
+        assert_eq!(ipc.wake_coalesced(), 0);
+        let (pid, _) = ipc.deliver_blocked(CHAN_CONSOLE_OUT).unwrap();
+        assert_eq!(pid, 18);
+        // Receiver runnable with the wake outstanding:
+        // further sends queue without another wake and
+        // count as coalesced notifications.
+        assert_eq!(ipc.console_write(1, INIT_GRANTS, b"b"), Ok(0));
+        assert_eq!(ipc.console_write(1, INIT_GRANTS, b"c"), Ok(0));
+        assert_eq!(ipc.wake_coalesced(), 2);
+        // FIFO order is unchanged by coalescing.
+        let grants = grant_recv(CHAN_CONSOLE_OUT);
+        assert_eq!(
+            ipc.recv(18, grants, CHAN_CONSOLE_OUT).unwrap().bytes[0],
+            b'b'
+        );
+        assert_eq!(
+            ipc.recv(18, grants, CHAN_CONSOLE_OUT).unwrap().bytes[0],
+            b'c'
+        );
+        // Re-blocking re-arms the wake: next send wakes.
+        ipc.note_blocked(18, CHAN_CONSOLE_OUT);
+        assert_eq!(ipc.console_write(1, INIT_GRANTS, b"d"), Ok(18));
+        assert_eq!(ipc.wake_coalesced(), 2);
+    }
+
+    #[test]
+    fn perf06_echo_batching_preserves_byte_stream() {
+        // The whole validation input script echoes as 17
+        // line batches (172 bytes), not 153 per-byte
+        // messages; the concatenated stream is identical.
+        let mut line = LineDiscipline::new();
+        let mut batch = EchoBatch::new();
+        let mut stream = [0u8; 256];
+        let mut stream_len = 0usize;
+        let flush = |batch: &mut EchoBatch, stream: &mut [u8; 256], stream_len: &mut usize| {
+            if let Some((bytes, len)) = batch.take() {
+                stream[*stream_len..*stream_len + len].copy_from_slice(&bytes[..len]);
+                *stream_len += len;
+            }
+        };
+        for &byte in CONSOLE_INJECTED {
+            match line.feed(byte) {
+                LineEvent::Echo(bytes, len) => {
+                    assert!(batch.push(&bytes[..len]).is_none());
+                }
+                LineEvent::Complete => {
+                    assert!(batch.push(b"\r\n").is_none());
+                    flush(&mut batch, &mut stream, &mut stream_len);
+                    line.reset();
+                }
+                LineEvent::Ignored => {}
+            }
+        }
+        assert!(batch.is_empty());
+        assert_eq!(batch.batches(), 17);
+        assert_eq!(batch.bytes(), 172);
+        assert_eq!(stream_len, 172);
+        // First line keeps the backspace erase sequence.
+        assert_eq!(&stream[..12], b"statux\x08 \x08s\r\n");
+        assert_eq!(&stream[stream_len - 10..stream_len], b"shutdown\r\n");
+        // A lone byte flushes immediately at burst end;
+        // an over-long burst splits at the message bound.
+        let mut batch = EchoBatch::new();
+        assert!(batch.push(b"x").is_none());
+        let (bytes, len) = batch.take().unwrap();
+        assert_eq!(&bytes[..len], b"x");
+        for _ in 0..200 {
+            if let Some((_, len)) = batch.push(b"y") {
+                assert_eq!(len, IPC_MSG_BYTES);
+            }
+        }
+        assert_eq!(batch.take().unwrap().1, 200 - IPC_MSG_BYTES);
+        assert_eq!(batch.bytes(), 1 + 200);
     }
 
     #[test]

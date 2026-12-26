@@ -916,6 +916,12 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         // boot (a timeout fails classed before here).
         (" io_timeouts=", snapshot.io_timeouts),
         (" io_last_success_tick=", snapshot.io_last_success_tick),
+        // PERF-06/07 (ADR-103): echo batches/bytes,
+        // coalesced IPC wakes, skipped sleeper scans.
+        (" console_echo_batches=", snapshot.perf_echo_batches),
+        (" console_echo_bytes=", snapshot.perf_echo_bytes),
+        (" ipc_wake_coalesced=", snapshot.perf_ipc_coalesced),
+        (" sched_wake_scan_skips=", snapshot.perf_wake_scan_skips),
     ] {
         serial::write_str(key);
         serial::write_dec_u64(value);

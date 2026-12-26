@@ -190,19 +190,24 @@ pub const PROD_WAIT_CALLS: u64 = 33;
 /// 8 net_recv blocks, 4 net_send resumes, request
 /// block and reply resume) and 44 without one (netsvc
 /// makes no frame syscalls when absent).
-pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 772;
+/// PERF-06 (ADR-103): console echo is batched per
+/// available burst, so the 153 per-byte echo messages
+/// become 17 line batches; each removed message removes
+/// the console service's write resume and recv block
+/// (2 transitions), 772 - 2*136 = 500.
+pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 500;
 /// Same total with the NIC absent (Node v0 demo still
 /// passes; the net service reports the absent class).
-pub const PROD_RESUMES_PLUS_WAIT_BLOCKS_ABSENT: u64 = 726;
+pub const PROD_RESUMES_PLUS_WAIT_BLOCKS_ABSENT: u64 = 454;
 /// Total user syscalls in the production script through
 /// AD-07 with a NIC (init 169 + children 636, including
 /// the console service's recv/write pair per output
 /// message and netsvc frame syscalls).
 #[allow(dead_code)]
-pub const PROD_SYSCALLS_TOTAL: u64 = 805;
+pub const PROD_SYSCALLS_TOTAL: u64 = 533;
 /// Total user syscalls with the NIC absent.
 #[allow(dead_code)]
-pub const PROD_SYSCALLS_TOTAL_ABSENT: u64 = 759;
+pub const PROD_SYSCALLS_TOTAL_ABSENT: u64 = 487;
 /// Entity exits: 4 workers + init + 32 children (fault kills
 /// and the operator kills count as exit transitions; the
 /// operator kills terminate non-running entities, so the
@@ -383,8 +388,26 @@ pub struct UnifiedTable {
     created_total: u64,
     workers_created: u64,
     queue: [u64; MAX_ENTITIES],
+    /// PERF-07 (ADR-103): ring head index; dequeue is
+    /// O(1) instead of shifting the whole FIFO.
+    queue_head: usize,
     queue_len: usize,
     queue_max_len: usize,
+    /// PERF-07: bit (id - 1) set exactly when the entity
+    /// is Ready and queued; maintained by enqueue /
+    /// dequeue / kill, cross-checked by `validate`.
+    ready_bitmap: u16,
+    /// PERF-07: incremental Blocked / live-Exited counts
+    /// so `blocked_count` and `all_exited` are O(1)
+    /// instead of scanning every entity per pass.
+    blocked: u64,
+    exited_live: u64,
+    /// PERF-07: earliest sleep deadline (u64::MAX when
+    /// no sleeper); ticks before it skip the sleeper
+    /// scan entirely. A stale-early value (sleeper
+    /// killed) only costs one scan, which recomputes it.
+    next_wake_tick: u64,
+    wake_scan_skips: u64,
     current: Option<u64>,
     idle_waiting: bool,
     idle_pending_dispatch: bool,
@@ -480,8 +503,14 @@ impl UnifiedTable {
             created_total: 0,
             workers_created: 0,
             queue: [0; MAX_ENTITIES],
+            queue_head: 0,
             queue_len: 0,
             queue_max_len: 0,
+            ready_bitmap: 0,
+            blocked: 0,
+            exited_live: 0,
+            next_wake_tick: u64::MAX,
+            wake_scan_skips: 0,
             current: None,
             idle_waiting: false,
             idle_pending_dispatch: false,
@@ -551,8 +580,10 @@ impl UnifiedTable {
         if self.queue_len >= MAX_ENTITIES {
             return Err(UnifiedError::Queue);
         }
-        self.queue[self.queue_len] = id;
+        let tail = (self.queue_head + self.queue_len) % MAX_ENTITIES;
+        self.queue[tail] = id;
         self.queue_len += 1;
+        self.ready_bitmap |= 1u16 << (id - 1);
         if self.queue_len > self.queue_max_len {
             self.queue_max_len = self.queue_len;
         }
@@ -563,15 +594,21 @@ impl UnifiedTable {
         if self.queue_len == 0 {
             return None;
         }
-        let id = self.queue[0];
-        let mut index = 0;
-        while index + 1 < self.queue_len {
-            self.queue[index] = self.queue[index + 1];
-            index += 1;
-        }
+        let id = self.queue[self.queue_head];
+        self.queue[self.queue_head] = 0;
+        self.queue_head = (self.queue_head + 1) % MAX_ENTITIES;
         self.queue_len -= 1;
-        self.queue[self.queue_len] = 0;
+        self.ready_bitmap &= !(1u16 << (id - 1));
         Some(id)
+    }
+
+    /// Queue entry at FIFO position `index` (0 = head).
+    fn queue_at(&self, index: usize) -> u64 {
+        self.queue[(self.queue_head + index) % MAX_ENTITIES]
+    }
+
+    fn queue_contains(&self, id: u64) -> bool {
+        id != 0 && (id as usize) <= MAX_ENTITIES && self.ready_bitmap & (1u16 << (id - 1)) != 0
     }
 
     /// Create an entity and queue it Ready at the FIFO tail.
@@ -615,12 +652,13 @@ impl UnifiedTable {
     pub fn remove_exited(&mut self, id: u64) -> Result<(), UnifiedError> {
         if self.state(id) != Some(EntityState::Exited)
             || self.current == Some(id)
-            || self.queue[..self.queue_len].contains(&id)
+            || self.queue_contains(id)
         {
             return Err(UnifiedError::IllegalTransition);
         }
         self.entities[(id - 1) as usize] = None;
         self.created -= 1;
+        self.exited_live -= 1;
         Ok(())
     }
 
@@ -685,6 +723,18 @@ impl UnifiedTable {
     #[allow(dead_code)]
     pub fn need_resched(&self) -> bool {
         self.need_resched
+    }
+
+    /// PERF-07: ticks that skipped the sleeper scan
+    /// because no sleep deadline was due.
+    #[allow(dead_code)]
+    pub fn wake_scan_skips(&self) -> u64 {
+        self.wake_scan_skips
+    }
+
+    #[allow(dead_code)]
+    pub fn ready_bitmap(&self) -> u16 {
+        self.ready_bitmap
     }
 
     pub fn queue_len(&self) -> usize {
@@ -889,22 +939,14 @@ impl UnifiedTable {
     }
 
     pub fn blocked_count(&self) -> u64 {
-        self.entities
-            .iter()
-            .filter_map(|entity| entity.as_ref())
-            .filter(|entity| entity.state == EntityState::Blocked)
-            .count() as u64
+        self.blocked
     }
 
     pub fn all_exited(&self) -> bool {
         self.created_total >= self.initial_entities
             && self.queue_len == 0
             && self.current.is_none()
-            && self
-                .entities
-                .iter()
-                .filter_map(|entity| entity.as_ref())
-                .all(|entity| entity.state == EntityState::Exited)
+            && self.exited_live == self.created as u64
     }
 
     /// Structural invariants, checked by the guest after every
@@ -915,6 +957,8 @@ impl UnifiedTable {
     pub fn validate(&self) -> bool {
         let mut ready = 0usize;
         let mut running = 0usize;
+        let mut blocked = 0usize;
+        let mut exited = 0usize;
         for (index, slot) in self.entities.iter().enumerate() {
             let id = index as u64 + 1;
             match slot {
@@ -922,9 +966,12 @@ impl UnifiedTable {
                     if index < self.workers as usize && (index as u64) < self.workers_created {
                         return false;
                     }
+                    if self.queue_contains(id) {
+                        return false;
+                    }
                 }
                 Some(entity) => {
-                    let queued = self.queue[..self.queue_len].contains(&id);
+                    let queued = self.queue_contains(id);
                     match entity.state {
                         EntityState::Ready => {
                             ready += 1;
@@ -938,7 +985,14 @@ impl UnifiedTable {
                                 return false;
                             }
                         }
-                        EntityState::Blocked | EntityState::Exited => {
+                        EntityState::Blocked => {
+                            blocked += 1;
+                            if queued || self.current == Some(id) {
+                                return false;
+                            }
+                        }
+                        EntityState::Exited => {
+                            exited += 1;
                             if queued || self.current == Some(id) {
                                 return false;
                             }
@@ -947,19 +1001,24 @@ impl UnifiedTable {
                 }
             }
         }
-        if ready != self.queue_len || running > 1 {
+        if ready != self.queue_len
+            || running > 1
+            || blocked as u64 != self.blocked
+            || exited as u64 != self.exited_live
+            || self.ready_bitmap.count_ones() as usize != self.queue_len
+        {
             return false;
         }
         if self.current.is_some() != (running == 1) {
             return false;
         }
-        // Queue entries are distinct created Ready ids.
+        // Queue entries are distinct created Ready ids:
+        // the bitmap popcount above plus every entry
+        // being a Ready id inside the bitmap proves
+        // distinctness without a quadratic scan.
         for index in 0..self.queue_len {
-            let id = self.queue[index];
-            if self.state(id) != Some(EntityState::Ready) {
-                return false;
-            }
-            if self.queue[..index].contains(&id) {
+            let id = self.queue_at(index);
+            if self.state(id) != Some(EntityState::Ready) || !self.queue_contains(id) {
                 return false;
             }
         }
@@ -1063,7 +1122,15 @@ impl UnifiedTable {
     }
 
     fn wake_due(&mut self, now: u64) -> u64 {
+        // PERF-07: no sleeper can be due before the
+        // earliest recorded deadline, so most ticks
+        // skip the entity scan entirely.
+        if now < self.next_wake_tick {
+            self.wake_scan_skips += 1;
+            return 0;
+        }
         let mut woke = 0u64;
+        let mut next_wake = u64::MAX;
         for id in 1..=MAX_ENTITIES as u64 {
             let due = match self.entity(id) {
                 Some(entity) => {
@@ -1077,6 +1144,19 @@ impl UnifiedTable {
                 None => false,
             };
             if !due {
+                // Track the earliest remaining sleeper
+                // deadline for the next skip window.
+                if let Some(entity) = self.entity(id) {
+                    if entity.state == EntityState::Blocked
+                        && !entity.wait_blocked
+                        && !entity.ipc_blocked
+                        && !entity.io_blocked
+                        && !entity.net_blocked
+                        && entity.wake_tick < next_wake
+                    {
+                        next_wake = entity.wake_tick;
+                    }
+                }
                 continue;
             }
             let entity = self.entity_mut(id).expect("due entity");
@@ -1096,9 +1176,11 @@ impl UnifiedTable {
             }
             // Queue capacity is ENTITIES and a Blocked entity is
             // never queued, so this cannot fail.
+            self.blocked -= 1;
             let _ = self.enqueue(id);
             woke += 1;
         }
+        self.next_wake_tick = next_wake;
         woke
     }
 
@@ -1173,6 +1255,11 @@ impl UnifiedTable {
         entity.state = next_state;
         self.current = None;
         self.need_resched = false;
+        match next_state {
+            EntityState::Blocked => self.blocked += 1,
+            EntityState::Exited => self.exited_live += 1,
+            _ => {}
+        }
         if requeue {
             self.enqueue(id)?;
         }
@@ -1198,6 +1285,9 @@ impl UnifiedTable {
             .checked_add(duration)
             .ok_or(UnifiedError::InvalidSleep)?;
         self.return_to_boot(id, EntityState::Blocked, false)?;
+        if wake_tick < self.next_wake_tick {
+            self.next_wake_tick = wake_tick;
+        }
         let entity = self.entity_mut(id).expect("sleeping entity");
         entity.wake_tick = wake_tick;
         entity.sleep_start = now;
@@ -1230,6 +1320,7 @@ impl UnifiedTable {
         entity.state = EntityState::Ready;
         entity.wait_blocked = false;
         self.wait_wakes += 1;
+        self.blocked -= 1;
         self.enqueue(id)
     }
 
@@ -1252,6 +1343,7 @@ impl UnifiedTable {
         entity.io_blocked = false;
         entity.state = EntityState::Ready;
         self.resumes += 1;
+        self.blocked -= 1;
         self.enqueue(id)
     }
 
@@ -1280,6 +1372,7 @@ impl UnifiedTable {
         entity.state = EntityState::Ready;
         entity.ipc_blocked = false;
         self.ipc_wakes += 1;
+        self.blocked -= 1;
         self.enqueue(id)
     }
 
@@ -1316,6 +1409,7 @@ impl UnifiedTable {
         entity.state = EntityState::Ready;
         entity.net_blocked = false;
         self.net_wakes += 1;
+        self.blocked -= 1;
         self.enqueue(id)
     }
 
@@ -1385,16 +1479,24 @@ impl UnifiedTable {
         }
         match self.state(id) {
             Some(EntityState::Ready) => {
-                let position = self.queue[..self.queue_len]
-                    .iter()
-                    .position(|&queued| queued == id)
+                // Rare path: compact the ring in FIFO
+                // order; dispatch dequeue stays O(1).
+                let position = (0..self.queue_len)
+                    .find(|&index| self.queue_at(index) == id)
                     .ok_or(UnifiedError::Queue)?;
                 for index in position..self.queue_len - 1 {
-                    self.queue[index] = self.queue[index + 1];
+                    let next = self.queue_at(index + 1);
+                    let slot = (self.queue_head + index) % MAX_ENTITIES;
+                    self.queue[slot] = next;
                 }
+                let tail = (self.queue_head + self.queue_len - 1) % MAX_ENTITIES;
+                self.queue[tail] = 0;
                 self.queue_len -= 1;
+                self.ready_bitmap &= !(1u16 << (id - 1));
             }
-            Some(EntityState::Blocked) => {}
+            Some(EntityState::Blocked) => {
+                self.blocked -= 1;
+            }
             _ => return Err(UnifiedError::IllegalTransition),
         }
         let entity = self.entity_mut(id).ok_or(UnifiedError::UnknownEntity)?;
@@ -1404,6 +1506,7 @@ impl UnifiedTable {
         entity.io_blocked = false;
         entity.net_blocked = false;
         self.exits += 1;
+        self.exited_live += 1;
         self.killed_nonrunning += 1;
         Ok(())
     }
@@ -1984,6 +2087,13 @@ pub struct ProdSnapshot {
     pub phase_duration: [u64; 4],
     pub phase_over_budget: [u64; 4],
     pub net_wait_ticks: u64,
+    /// PERF-06/07 (ADR-103): console echo batches and
+    /// bytes, coalesced IPC wake notifications, and
+    /// ticks that skipped the sleeper scan.
+    pub perf_echo_batches: u64,
+    pub perf_echo_bytes: u64,
+    pub perf_ipc_coalesced: u64,
+    pub perf_wake_scan_skips: u64,
 }
 
 // PERF-04/05 (ADR-102): the I/O-deadline and phase
@@ -2845,7 +2955,7 @@ mod tests {
                     child_net_blocks += 1;
                     table.net_current(id).unwrap();
                     table.wake_net(id).unwrap();
-                } else if child_resumes < 582 {
+                } else if child_resumes < 310 {
                     child_resumes += 1;
                     table.syscall_resume(id).unwrap();
                 } else if table.killed_nonrunning() < 3 {
@@ -2865,7 +2975,9 @@ mod tests {
                 }
             } else if init_resumes < 161 {
                 // Init resumes/blocks 161 + child transitions
-                // 611 = 772 resumes/wait/ipc/net blocks
+                // 339 = 500 resumes/wait/ipc/net blocks
+                // (PERF-06 echo batching removed 272 console
+                // transitions from the child total)
                 // (present NIC); init resumes create the 32
                 // children as slots free up.
                 if spawned < PROD_CHILDREN && children_live < 7 {
@@ -3190,5 +3302,91 @@ mod tests {
         assert_eq!(phases.net_wait_ticks(), 200);
         assert_eq!(phases.kernel_ticks(680), 480);
         assert_eq!(phases.kernel_ticks(100), 0);
+    }
+
+    #[test]
+    fn perf07_ring_queue_bitmap_and_blocked_counts() {
+        // FIFO order, ready bitmap and incremental counts
+        // survive ring wrap-around and a mid-queue kill.
+        let mut table = prod_table();
+        assert_eq!(table.ready_bitmap(), 0b1_1111);
+        assert_eq!(table.blocked_count(), 0);
+        // Rotate the queue several times so the ring head
+        // wraps past the storage end.
+        for _ in 0..3 {
+            for _ in 0..5 {
+                let dispatch = table.dispatch_next().unwrap().unwrap();
+                assert_eq!(
+                    table.ready_bitmap().count_ones() as usize,
+                    table.queue_len()
+                );
+                table.yield_current(dispatch.id).unwrap();
+                assert!(table.validate());
+            }
+        }
+        // Block init on IPC, then kill a Ready child from
+        // the middle of the wrapped queue.
+        let child = table.create(EntityKind::UserProcess).unwrap();
+        assert!(table.validate());
+        table.kill_entity(child).unwrap();
+        assert!(table.validate());
+        assert_eq!(table.ready_bitmap() & (1u16 << (child - 1)), 0);
+        assert!(!table.all_exited());
+        // Dispatch order is still strict FIFO rotation.
+        let first = table.dispatch_next().unwrap().unwrap().id;
+        table.sleep_current(first, 100, 50).unwrap();
+        assert_eq!(table.blocked_count(), 1);
+        assert!(table.validate());
+    }
+
+    #[test]
+    fn perf07_wake_scan_skips_until_deadline() {
+        let mut table = table_with_entities();
+        // No sleepers: every tick skips the scan. Rotate
+        // to a user entity (killable) first.
+        let dispatch = loop {
+            let next = table.dispatch_next().unwrap().unwrap();
+            if next.id == 3 {
+                break next;
+            }
+            table.yield_current(next.id).unwrap();
+        };
+        for now in 1..=3 {
+            assert_eq!(table.on_tick(now), TickAction::Resume { id: dispatch.id });
+        }
+        assert_eq!(table.wake_scan_skips(), 3);
+        // Sleep until tick 100; ticks before it skip, the
+        // deadline tick scans and wakes exactly once.
+        table.sleep_current(dispatch.id, 3, 97).unwrap();
+        assert_eq!(table.blocked_count(), 1);
+        for now in 4..100 {
+            table.on_tick(now);
+        }
+        assert!(table.wake_scan_skips() > 90);
+        let skips = table.wake_scan_skips();
+        table.on_tick(100);
+        assert_eq!(table.wake_scan_skips(), skips);
+        assert_eq!(table.state(dispatch.id), Some(EntityState::Ready));
+        assert_eq!(table.blocked_count(), 0);
+        assert!(table.validate());
+        // A killed sleeper leaves a stale-early deadline:
+        // one scan recomputes it, later ticks skip again.
+        // Rotate back to the woken user entity, sleep it
+        // again and kill it while sleep-blocked.
+        let dispatch = loop {
+            let next = table.dispatch_next().unwrap().unwrap();
+            if next.id == dispatch.id {
+                break next;
+            }
+            table.yield_current(next.id).unwrap();
+        };
+        table.sleep_current(dispatch.id, 100, 10).unwrap();
+        table.kill_entity(dispatch.id).unwrap();
+        assert_eq!(table.blocked_count(), 0);
+        table.on_tick(110);
+        let skips = table.wake_scan_skips();
+        table.on_tick(111);
+        assert_eq!(table.wake_scan_skips(), skips + 1);
+        assert!(table.validate());
     }
 }

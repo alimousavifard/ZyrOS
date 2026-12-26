@@ -1,10 +1,11 @@
 # ADR-102: I/O deadlines, per-service progress, phase accounting (PERF-04+05)
 
-Status: PERF-04+05 candidate pending exact-commit CI
-(34 profiles, version stays `0.2.0`). PERF-03 is
-accepted: merged to `main` as `f2f25ad`. This package
-is based on `f2f25ad` and bundles that acceptance
-record (decisions index, STATUS, CHANGELOG).
+Status: PERF-04+05 accepted: merged to `main` as
+`84e8d6d` (34 profiles, version stays `0.2.0`).
+PERF-03 is accepted: merged to `main` as `f2f25ad`.
+This package was based on `f2f25ad` and bundled that
+acceptance record (decisions index, STATUS,
+CHANGELOG).
 
 ## Context
 

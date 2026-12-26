@@ -28,8 +28,8 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
         && context.sleep_einval == 0
         && context.init_faults == 0
         && context.ipc.send_ok() == 95
-        && context.ipc.recv_ok() == 271
-        && context.ipc.kernel_sends() == 154
+        && context.ipc.recv_ok() == 135
+        && context.ipc.kernel_sends() == 18
         && context.ipc.send_eagain() == 1
         && context.ipc.send_epipe() == 1
         && context.ipc.send_eperm() == 1
@@ -38,11 +38,13 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
         && context.ipc_recv_efault == 1
         && context.ipc_recv_einval == 1
         && context.ipc.all_queues_empty()
-        && context.console_out_msgs == 175
+        && context.console_out_msgs == 39
         && ((context.store.note_at_boot && context.console_out_bytes == 893)
             || (!context.store.note_at_boot && context.console_out_bytes == 887))
         && context.console_line_len == 8
         && context.console_lines == 17
+        && context.echo_batch.batches() == 17
+        && context.echo_batch.bytes() == 172
         && context.injected_bytes == CONSOLE_INJECTED.len() as u64
         && context.serial_bytes == 0
         && context.console_polls > 0
@@ -138,12 +140,12 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
             (context.child_exits == 25 && context.child_kills == 7, 6),
             (context.write_ok == 19, 7),
             (
-                context.ipc.send_ok() == 95 && context.ipc.recv_ok() == 271,
+                context.ipc.send_ok() == 95 && context.ipc.recv_ok() == 135,
                 8,
             ),
-            (context.ipc.kernel_sends() == 154, 9),
+            (context.ipc.kernel_sends() == 18, 9),
             (
-                context.console_out_msgs == 175
+                context.console_out_msgs == 39
                     && (context.console_out_bytes == 887 || context.console_out_bytes == 893),
                 10,
             ),

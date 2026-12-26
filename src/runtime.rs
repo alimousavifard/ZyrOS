@@ -620,9 +620,9 @@ pub const SLEEP_REQUESTED_TOTAL: u64 = 126;
 /// blocks across init and children through AD-07 with a
 /// NIC; each blocking wait/recv/opcmd/net_recv replaces
 /// its immediate resume.
-pub const RESUMES_PLUS_WAIT_BLOCKS: u64 = 772;
+pub const RESUMES_PLUS_WAIT_BLOCKS: u64 = 500;
 /// Same total with the NIC absent.
-pub const RESUMES_PLUS_WAIT_BLOCKS_ABSENT: u64 = 726;
+pub const RESUMES_PLUS_WAIT_BLOCKS_ABSENT: u64 = 454;
 /// Entity exits: workers + init + 32 children.
 pub const EXITS_TOTAL: u64 = 37;
 /// Total init syscalls including supervision, the operator
@@ -922,11 +922,11 @@ impl RuntimeEvidence {
             && self.child_exits == 25
             && self.child_kills == 7
             && self.ipc_send_ok == 95
-            && self.ipc_recv_ok == 271
-            && self.ipc_kernel_sends == 154
+            && self.ipc_recv_ok == 135
+            && self.ipc_kernel_sends == 18
             && self.ipc_send_eagain == 1
             && self.ipc_send_epipe == 1
-            && self.console_out_msgs == 175
+            && self.console_out_msgs == 39
             && ((self.store_note_at_boot == 0 && self.console_out_bytes == 887)
                 || (self.store_note_at_boot == 1 && self.console_out_bytes == 893))
             && self.console_line_len == 8
@@ -1259,11 +1259,11 @@ mod tests {
             ipc_blocks: 0,
             net_blocks: 26,
             ipc_send_ok: 95,
-            ipc_recv_ok: 271,
-            ipc_kernel_sends: 154,
+            ipc_recv_ok: 135,
+            ipc_kernel_sends: 18,
             ipc_send_eagain: 1,
             ipc_send_epipe: 1,
-            console_out_msgs: 175,
+            console_out_msgs: 39,
             console_out_bytes: 893,
             console_line_len: 8,
             console_lines: 17,
