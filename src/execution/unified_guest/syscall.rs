@@ -7,7 +7,10 @@ fn resume(context: &mut UnifiedContext, id: u64, slot: usize, frame: UserFrame) 
     }
 }
 pub(in crate::execution) fn on_user_event(event: UserEvent) {
-    let context = ctx();
+    with_context(|context| dispatch(context, event));
+    finish_dispatch()
+}
+fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
     let id = match context.table.current() {
         Some(id) if context.table.kind(id) == Some(um::EntityKind::UserProcess) => id,
         _ => fail("auth", event.vector),
@@ -27,11 +30,7 @@ pub(in crate::execution) fn on_user_event(event: UserEvent) {
         // the dispatcher reaps its frames before redispatch.
         if context.production && pid != 1 {
             terminate_child(context, pid, Termination::Fault(&event));
-            check_queue();
-            exceptions::userpreempt::clear_need_resched();
-            // SAFETY: dispatcher continuation saved by the
-            // entry trampoline; child is terminal.
-            unsafe { zyros_uproc_return_to_dispatcher() }
+            return;
         }
         if context.production && is_authorized_production_kill(&event, pid) {
             context.terminal = 1;
@@ -54,12 +53,7 @@ pub(in crate::execution) fn on_user_event(event: UserEvent) {
             if context.table.kill_current(id).is_err() {
                 fail("state", id);
             }
-            check_queue();
-            exceptions::userpreempt::clear_need_resched();
-            // SAFETY: dispatcher continuation saved by the
-            // entry trampoline; init is terminal, never
-            // resumed. Kernel stays alive (no restart).
-            unsafe { zyros_uproc_return_to_dispatcher() }
+            return;
         }
         fail("fault", event.cr2);
     }
@@ -560,7 +554,7 @@ pub(in crate::execution) fn on_user_event(event: UserEvent) {
                 // sequence, after the supervised services
                 // and before the console stop.
                 io::start(context, id, frame, None);
-                return finish_dispatch();
+                return;
             }
             resume(context, id, slot, frame);
         }
@@ -579,7 +573,7 @@ pub(in crate::execution) fn on_user_event(event: UserEvent) {
                 if len == 0 || len > crate::storage::NOTE_MAX_BYTES as u64 {
                     frame.rax = (-EINVAL) as u64;
                     resume(context, id, slot, frame);
-                    return finish_dispatch();
+                    return;
                 }
                 match copyin128(context, root, frame.rsi, len) {
                     Some(buffer) if crate::storage::note_is_valid(&buffer[..len as usize]) => {
@@ -588,7 +582,7 @@ pub(in crate::execution) fn on_user_event(event: UserEvent) {
                             fail("store-note", len);
                         };
                         io::start(context, id, frame, Some(record));
-                        return finish_dispatch();
+                        return;
                     }
                     Some(_) => frame.rax = (-EINVAL) as u64,
                     None => frame.rax = (-EFAULT) as u64,
@@ -776,7 +770,6 @@ pub(in crate::execution) fn on_user_event(event: UserEvent) {
             resume(context, id, slot, frame);
         }
     }
-    finish_dispatch()
 }
 fn finish_dispatch() {
     check_queue();

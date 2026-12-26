@@ -305,12 +305,25 @@ pub(super) fn is_installed() -> bool {
     unsafe { (*CONTEXT.0.get()).is_some() }
 }
 
-fn ctx() -> &'static mut UnifiedContext {
-    // SAFETY: see SyncCell note; installed before the first
-    // dispatch and removed after teardown.
-    unsafe { (*CONTEXT.0.get()).as_mut().expect("unified context") }
+/// A borrow cannot escape the callback. Disable local interrupts before
+/// borrowing and finish the borrow before switching stacks or restoring IF.
+/// The latch detects accidental re-entry on this BSP; it is not an SMP lock.
+fn with_context<R>(run: impl FnOnce(&mut UnifiedContext) -> R) -> R {
+    static BORROWED: AtomicBool = AtomicBool::new(false);
+    let restore = if_enabled();
+    cli();
+    if BORROWED.swap(true, Ordering::Acquire) {
+        fail("context-reentry", 0);
+    }
+    // SAFETY: installed before dispatch. Interrupts are masked and this
+    // is the only live borrow. Callers must never switch stacks in run.
+    let result = run(unsafe { (*CONTEXT.0.get()).as_mut().expect("unified context") });
+    BORROWED.store(false, Ordering::Release);
+    if restore {
+        sti();
+    }
+    result
 }
-
 fn boot_tcb() -> *mut Tcb {
     BSP.boot.0.get()
 }
@@ -321,20 +334,26 @@ fn worker_tcb(id: u64) -> *mut Tcb {
     unsafe { BSP.workers.0.get().cast::<Tcb>().add((id - 1) as usize) }
 }
 
-fn heap() -> &'static mut KernelHeap<'static> {
-    // SAFETY: see SyncCell note.
-    unsafe { (*HEAP.0.get()).as_mut().expect("heap installed") }
+fn with_heap<R>(run: impl FnOnce(&mut KernelHeap<'static>) -> R) -> R {
+    // Heap callers hold the IRQ lock or are in final audit with IF clear.
+    static BORROWED: AtomicBool = AtomicBool::new(false);
+    if if_enabled() || BORROWED.swap(true, Ordering::Acquire) {
+        fail("heap-access", 0);
+    }
+    // SAFETY: heap installed, no preemption, no recursive borrow.
+    let result = run(unsafe { (*HEAP.0.get()).as_mut().expect("heap installed") });
+    BORROWED.store(false, Ordering::Release);
+    result
 }
-
 fn cli() {
     // SAFETY: clearing IF is always safe.
-    unsafe { core::arch::asm!("cli", options(nomem, nostack)) }
+    unsafe { core::arch::asm!("cli", options(nostack)) }
 }
 
 fn sti() {
     // SAFETY: callers restore IF only in worker code, where a
     // tick delivery is handled by design.
-    unsafe { core::arch::asm!("sti", options(nomem, nostack)) }
+    unsafe { core::arch::asm!("sti", options(nostack)) }
 }
 
 fn if_enabled() -> bool {
@@ -347,8 +366,8 @@ fn if_enabled() -> bool {
 }
 
 fn check_queue() {
-    if !ctx().table.validate() {
-        fail("queue", ctx().table.queue_len() as u64);
+    if !with_context(|c| c.table.validate()) {
+        fail("queue", with_context(|c| c.table.queue_len()) as u64);
     }
 }
 
@@ -360,7 +379,7 @@ fn switch_worker_to_boot(id: u64, class: &str) {
     let tcb = worker_tcb(id);
     // SAFETY: outgoing worker TCB, IF clear, exclusively owned.
     unsafe {
-        (*tcb).state = match ctx().table.state(id) {
+        (*tcb).state = match with_context(|c| c.table.state(id)) {
             Some(um::EntityState::Ready) => ThreadState::Ready.as_u32(),
             Some(um::EntityState::Exited) => ThreadState::Exited.as_u32(),
             _ => ThreadState::Retained.as_u32(),
@@ -371,7 +390,9 @@ fn switch_worker_to_boot(id: u64, class: &str) {
             (*boot_tcb()).saved_rsp,
         );
     }
-    if BSP.current.load(Ordering::Relaxed) != tcb as u64 || ctx().table.current() != Some(id) {
+    if BSP.current.load(Ordering::Relaxed) != tcb as u64
+        || with_context(|c| c.table.current()) != Some(id)
+    {
         fail(class, id);
     }
 }
@@ -383,14 +404,14 @@ struct LockGuard {
 fn lock_acquire() -> LockGuard {
     let saved_if = if_enabled();
     cli();
-    match ctx().lock.acquire(saved_if) {
+    match with_context(|c| c.lock.acquire(saved_if)) {
         Ok(saved) => LockGuard { saved_if: saved },
         Err(_) => fail("irq-alloc", 1),
     }
 }
 
 fn lock_release(guard: LockGuard) {
-    let restored = match ctx().lock.release(guard.saved_if) {
+    let restored = match with_context(|c| c.lock.release(guard.saved_if)) {
         Ok(restored) => restored,
         Err(_) => fail("lock", 2),
     };
@@ -407,14 +428,14 @@ fn lock_release(guard: LockGuard) {
 /// IF is clear inside the lock. Counted when it fires; the
 /// snapshot reports the observed count honestly.
 fn maybe_deferred_preempt() {
-    let Some(id) = ctx().table.current() else {
+    let Some(id) = with_context(|c| c.table.current()) else {
         return;
     };
-    if ctx().table.kind(id) != Some(um::EntityKind::KernelWorker) {
+    if with_context(|c| c.table.kind(id)) != Some(um::EntityKind::KernelWorker) {
         return;
     }
     cli();
-    let Some(from) = ctx().table.deferred_preempt() else {
+    let Some(from) = with_context(|c| c.table.deferred_preempt()) else {
         sti();
         return;
     };
@@ -432,17 +453,17 @@ fn write_preempt_count(id: u64) {
     unsafe {
         core::ptr::write_volatile(
             core::ptr::addr_of_mut!((*tcb).preempt_count),
-            ctx().table.entity_preemptions(id),
+            with_context(|c| c.table.entity_preemptions(id)),
         );
     }
 }
 
 fn locked_alloc(size: usize, align: usize) -> usize {
     let guard = lock_acquire();
-    if ctx().lock.check_heap_entry().is_err() {
+    if with_context(|c| c.lock.check_heap_entry()).is_err() {
         fail("irq-alloc", 2);
     }
-    let offset = match heap().allocate(size, align) {
+    let offset = match with_heap(|h| h.allocate(size, align)) {
         Ok(offset) => offset,
         Err(error) => fail("heap-alloc", error as u64),
     };
@@ -452,10 +473,10 @@ fn locked_alloc(size: usize, align: usize) -> usize {
 
 fn locked_free(offset: usize) {
     let guard = lock_acquire();
-    if ctx().lock.check_heap_entry().is_err() {
+    if with_context(|c| c.lock.check_heap_entry()).is_err() {
         fail("irq-alloc", 3);
     }
-    if heap().free(offset).is_err() {
+    if with_heap(|h| h.free(offset)).is_err() {
         fail("accounting", offset as u64);
     }
     lock_release(guard);
@@ -475,7 +496,7 @@ fn worker_heap_alloc(id: u64, block: usize) -> usize {
     for (index, byte) in payload.iter_mut().enumerate() {
         *byte = block_pattern(id, block, index);
     }
-    ctx().worker_heap_allocs += 1;
+    with_context(|c| c.worker_heap_allocs += 1);
     offset
 }
 
@@ -492,16 +513,16 @@ fn worker_heap_free(id: u64, block: usize, offset: usize) -> bool {
         return false;
     }
     locked_free(offset);
-    ctx().worker_heap_frees += 1;
+    with_context(|c| c.worker_heap_frees += 1);
     true
 }
 
 fn yield_now(id: u64) {
     cli();
-    if ctx().lock.check_switch().is_err() {
+    if with_context(|c| c.lock.check_switch()).is_err() {
         fail("lock", id);
     }
-    if ctx().table.yield_current(id).is_err() {
+    if with_context(|c| c.table.yield_current(id)).is_err() {
         fail("yield", id);
     }
     check_queue();
@@ -512,11 +533,11 @@ fn yield_now(id: u64) {
 
 fn sleep_now(id: u64, duration: u64) {
     cli();
-    if ctx().lock.check_switch().is_err() {
+    if with_context(|c| c.lock.check_switch()).is_err() {
         fail("lock", id);
     }
     let now = u64::from(exceptions::userpreempt::tick_cell());
-    if ctx().table.sleep_current(id, now, duration).is_err() {
+    if with_context(|c| c.table.sleep_current(id, now, duration)).is_err() {
         fail("sleep", id);
     }
     check_queue();
@@ -531,10 +552,12 @@ extern "C" fn zyros_unified_thread_exit(tcb: *mut Tcb, result: u64) -> ! {
     cli();
     // SAFETY: trampoline passes this worker's TCB pointer.
     let id = u64::from(unsafe { (*tcb).id });
-    if !(1..=ctx().table.workers()).contains(&id) || unsafe { !(*tcb).canary_intact() } {
+    if !(1..=with_context(|c| c.table.workers())).contains(&id)
+        || unsafe { !(*tcb).canary_intact() }
+    {
         fail("canary", id);
     }
-    if ctx().table.exit_current(id, result).is_err() {
+    if with_context(|c| c.table.exit_current(id, result)).is_err() {
         fail("state", id);
     }
     check_queue();
@@ -1036,7 +1059,7 @@ pub(super) fn on_timer(event: UserEvent, now: u64, stop: bool) -> bool {
     exceptions::userpreempt::clear_need_resched();
     if stop {
         ABORT.store(1, Ordering::SeqCst);
-        if ctx().production {
+        if with_context(|c| c.production) {
             // NV-05 watchdog: the bounded supervised phase
             // did not finish inside the tick cap. Recorded
             // as terminal=watchdog, a checker failure for
@@ -1048,38 +1071,40 @@ pub(super) fn on_timer(event: UserEvent, now: u64, stop: bool) -> bool {
         fail("tick-cap", now);
     }
     if BSP.in_handler.swap(true, Ordering::SeqCst) {
-        ctx().table.note_irq_tick();
+        with_context(|c| c.table.note_irq_tick());
         fail("irq-tick", now);
     }
-    let context = ctx();
-    // Authorize the interrupted context before classification.
-    match context.table.current() {
-        Some(id) if context.table.kind(id) == Some(um::EntityKind::UserProcess) => {
-            let slot = (id - context.table.workers() - 1) as usize;
-            let root = context.user_roots[slot];
-            if event.cs & 0x3 != 0x3 || !authorize_event(&event, &context.expect, root) {
-                fail("tick-auth", event.vector);
+    let action = with_context(|context| {
+        // Authorize the interrupted context before classification.
+        match context.table.current() {
+            Some(id) if context.table.kind(id) == Some(um::EntityKind::UserProcess) => {
+                let slot = (id - context.table.workers() - 1) as usize;
+                let root = context.user_roots[slot];
+                if event.cs & 0x3 != 0x3 || !authorize_event(&event, &context.expect, root) {
+                    fail("tick-auth", event.vector);
+                }
+            }
+            Some(id) => {
+                if event.cs & 0x3 != 0
+                    || event.observed_cr3 != context.kernel_root
+                    || event.frame_ptr < stack_base(id)
+                    || event.frame_ptr + 160 > stack_top(id)
+                    || event.frame.rip < 0xffff_8000_0000_0000
+                {
+                    fail("tick-auth", event.vector);
+                }
+                context.lock.set_in_irq(true);
+            }
+            None => {
+                if event.cs & 0x3 != 0 || event.observed_cr3 != context.kernel_root {
+                    fail("tick-auth", event.vector);
+                }
             }
         }
-        Some(id) => {
-            if event.cs & 0x3 != 0
-                || event.observed_cr3 != context.kernel_root
-                || event.frame_ptr < stack_base(id)
-                || event.frame_ptr + 160 > stack_top(id)
-                || event.frame.rip < 0xffff_8000_0000_0000
-            {
-                fail("tick-auth", event.vector);
-            }
-            context.lock.set_in_irq(true);
-        }
-        None => {
-            if event.cs & 0x3 != 0 || event.observed_cr3 != context.kernel_root {
-                fail("tick-auth", event.vector);
-            }
-        }
-    }
-    let action = context.table.on_tick(now);
-    context.lock.set_in_irq(false);
+        let action = context.table.on_tick(now);
+        context.lock.set_in_irq(false);
+        action
+    });
     match action {
         um::TickAction::Resume { .. } | um::TickAction::Idle { .. } => {
             BSP.in_handler.store(false, Ordering::SeqCst);
@@ -1090,8 +1115,10 @@ pub(super) fn on_timer(event: UserEvent, now: u64, stop: bool) -> bool {
             check_queue();
             BSP.in_handler.store(false, Ordering::SeqCst);
             if event.cs & 0x3 == 0x3 {
-                let slot = (id - context.table.workers() - 1) as usize;
-                context.user_frames[slot] = event.frame;
+                with_context(|context| {
+                    let slot = (id - context.table.workers() - 1) as usize;
+                    context.user_frames[slot] = event.frame;
+                });
                 // SAFETY: frame saved bit-exact, EOI sent,
                 // dispatcher continuation saved by trampoline.
                 unsafe { zyros_uproc_return_to_dispatcher() }
@@ -1128,32 +1155,32 @@ fn dispatch_loop(
         // NV-02 dispatcher service: execute a pending
         // spawn/reap (Buddy claim/free + root construction)
         // before any further dispatch, IF clear.
-        if ctx().pending.is_some() && !service() {
+        if with_context(|c| c.pending.is_some()) && !service() {
             fail("spawn-service", 0);
         }
-        io::service(ctx());
-        poll_console_input(ctx());
+        with_context(io::service);
+        with_context(poll_console_input);
         if ABORT.load(Ordering::Relaxed) != 0 {
             fail("tick-cap", u64::from(exceptions::userpreempt::tick_cell()));
         }
-        if ctx().table.all_exited() {
+        if with_context(|c| c.table.all_exited()) {
             break;
         }
-        let dispatch = match ctx().table.dispatch_next() {
+        let dispatch = match with_context(|c| c.table.dispatch_next()) {
             Ok(dispatch) => dispatch,
             Err(_) => fail("state", 1),
         };
         match dispatch {
             None => {
                 // All live entities blocked: idle on kernel root.
-                let cr3_load = match ctx().table.begin_idle() {
+                let cr3_load = match with_context(|c| c.table.begin_idle()) {
                     Ok(load) => load,
                     Err(_) => fail("idle", 0),
                 };
                 if cr3_load {
                     // SAFETY: kernel root audited; IF=0.
                     unsafe { activation::load_cr3_sustained(kernel_cr3) };
-                    ctx().actual_cr3_loads += 1;
+                    with_context(|c| c.actual_cr3_loads += 1);
                 }
                 if activation::observed_cr3() != kernel_root || activation::interrupts_enabled() {
                     fail("idle", activation::observed_cr3());
@@ -1164,25 +1191,26 @@ fn dispatch_loop(
                 unsafe {
                     core::arch::asm!("sti", "hlt", "cli", options(nomem, nostack));
                 }
-                if activation::interrupts_enabled() || ctx().table.end_idle().is_err() {
+                if activation::interrupts_enabled() || with_context(|c| c.table.end_idle()).is_err()
+                {
                     fail("idle", 1);
                 }
             }
             Some(dispatch) => {
                 check_queue();
-                if ctx().table.dispatches() > 1024 {
-                    fail("dispatch-bound", ctx().table.dispatches());
+                if with_context(|c| c.table.dispatches()) > 1024 {
+                    fail("dispatch-bound", with_context(|c| c.table.dispatches()));
                 }
                 let root = match dispatch.kind {
                     um::EntityKind::KernelWorker => kernel_root,
-                    um::EntityKind::UserProcess => {
-                        ctx().user_roots[(dispatch.id - ctx().table.workers() - 1) as usize]
-                    }
+                    um::EntityKind::UserProcess => with_context(|c| {
+                        c.user_roots[(dispatch.id - c.table.workers() - 1) as usize]
+                    }),
                 };
                 if dispatch.cr3_load {
                     // SAFETY: root audited; IF=0; no PCID.
                     unsafe { activation::load_cr3_sustained(root) };
-                    ctx().actual_cr3_loads += 1;
+                    with_context(|c| c.actual_cr3_loads += 1);
                 }
                 if activation::observed_cr3() != root || activation::interrupts_enabled() {
                     fail("switch", activation::observed_cr3());
@@ -1204,7 +1232,7 @@ fn dispatch_loop(
                             );
                         }
                         BSP.current.store(boot_tcb() as u64, Ordering::Relaxed);
-                        if ctx().table.current().is_some()
+                        if with_context(|c| c.table.current()).is_some()
                             || activation::observed_cr3() != kernel_root
                             || activation::interrupts_enabled()
                         {
@@ -1212,9 +1240,9 @@ fn dispatch_loop(
                         }
                     }
                     um::EntityKind::UserProcess => {
-                        let slot = (dispatch.id - ctx().table.workers() - 1) as usize;
+                        let slot = (dispatch.id - with_context(|c| c.table.workers()) - 1) as usize;
                         let args = EnterArgs {
-                            frame: ctx().user_frames[slot],
+                            frame: with_context(|c| c.user_frames[slot]),
                             user_cs: u64::from(user_cs),
                             user_ss: u64::from(user_ss),
                         };
@@ -1222,7 +1250,7 @@ fn dispatch_loop(
                         // rsp0 installed, blob audited, handler
                         // armed. Returns via handler switch back.
                         unsafe { zyros_uproc_enter(&args) };
-                        if ctx().table.current().is_some()
+                        if with_context(|c| c.table.current()).is_some()
                             || activation::observed_cr3() != root
                             || activation::interrupts_enabled()
                         {
@@ -1925,8 +1953,8 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
     // SAFETY: extended candidate audited above; IF=0; timer
     // still masked.
     unsafe { activation::load_cr3_sustained(candidate_cr3) };
-    ctx().actual_cr3_loads += 1;
-    ctx().setup_loads += 1;
+    with_context(|c| c.actual_cr3_loads += 1);
+    with_context(|c| c.setup_loads += 1);
     if activation::observed_cr3() != candidate_root || activation::interrupts_enabled() {
         fail("switch", activation::observed_cr3());
     }
@@ -1952,8 +1980,7 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
 
     // --- Exact outcome audit -------------------------------------
     let ticks = u64::from(exceptions::userpreempt::tick_cell());
-    {
-        let context = ctx();
+    with_context(|context| {
         if !context.table.is_clean(ticks)
             || context.getpid != um::GETPID_TOTAL
             || context.syscalls != um::USER_SYSCALLS_TOTAL
@@ -1991,7 +2018,7 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
         {
             fail("accounting", 200);
         }
-    }
+    });
     let mut worker_watermark_max = 0u64;
     let mut worker_headroom_min = STACK_BYTES as u64;
     let mut work_total = 0u64;
@@ -2004,8 +2031,8 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
                 || (*tcb).pattern_errors != 0
                 || (*tcb).work_count != um::WORKER_WORK_UNITS
                 || (*tcb).result != (id << 32) | um::WORKER_WORK_UNITS
-                || (*tcb).preempt_count != ctx().table.entity_preemptions(id)
-                || (*tcb).run_count != ctx().table.entity_dispatches(id)
+                || (*tcb).preempt_count != with_context(|c| c.table.entity_preemptions(id))
+                || (*tcb).run_count != with_context(|c| c.table.entity_dispatches(id))
             {
                 fail("accounting", id + 300);
             }
@@ -2065,7 +2092,7 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
     {
         fail("entry-stack", entry_watermark);
     }
-    let heap_accounting = heap().accounting();
+    let heap_accounting = with_heap(|h| h.accounting());
     if heap_accounting.live_blocks != 0
         || heap_accounting.live_bytes != 0
         || heap_accounting.allocations != um::WORKERS * um::WORKER_HEAP_BLOCKS
@@ -2078,16 +2105,17 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
     // SAFETY: rollback root audited reachable; IF=0; all user
     // roots dead before shared kernel-half frames reclaim.
     unsafe { activation::load_cr3_sustained(old_cr3) };
-    ctx().actual_cr3_loads += 1;
-    ctx().setup_loads += 1;
+    with_context(|c| c.actual_cr3_loads += 1);
+    with_context(|c| c.setup_loads += 1);
     // SAFETY: prior_cr4 captured before SMEP/SMAP enable.
     unsafe { activation::restore_cr4(prior_cr4) };
     if activation::observed_cr3() != old_cr3
         || activation::interrupts_enabled()
         || activation::current_cr4() != prior_cr4
-        || ctx().actual_cr3_loads
-            != ctx().table.cr3_loads() + ctx().table.idle_cr3_loads() + ctx().setup_loads
-        || ctx().setup_loads != 2
+        || with_context(|c| {
+            c.actual_cr3_loads != c.table.cr3_loads() + c.table.idle_cr3_loads() + c.setup_loads
+                || c.setup_loads != 2
+        })
     {
         fail("switch-back", activation::observed_cr3());
     }
@@ -2185,8 +2213,7 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
         fail("accounting", buddy_after.free_frames());
     }
 
-    let snapshot = {
-        let context = ctx();
+    let snapshot = with_context(|context| {
         let table = &context.table;
         let preempts = [
             table.entity_preemptions(1),
@@ -2274,7 +2301,7 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
             results_sum,
             abort: 0,
         }
-    };
+    });
     // SAFETY: handler unreachable (gate removed, all entities
     // exited); clear the cell.
     unsafe { *CONTEXT.0.get() = None };
@@ -2965,343 +2992,350 @@ pub(super) fn run_production<S: MemoryRegionSource>(
     // dispatch; spawn claims exactly 10 Buddy frames and
     // builds a cloned root, reap returns exactly those 10.
     let mut child_allocations: [Option<[Option<_>; 10]>; 7] = [const { None }; 7];
-    let mut service = || -> bool {
-        let Some(pending) = ctx().pending.take() else {
-            return true;
-        };
-        match pending {
-            Pending::Spawn {
-                image,
-                grants,
-                service,
-            } => {
-                // NV-04: ELF images validate before any
-                // frame claim; a malformed image is a
-                // classed -EINVAL for init, never a boot
-                // failure, and claims no Buddy frames.
-                let elf = match elf_image_bytes(image) {
-                    Some(bytes) => match parse_elf(bytes) {
-                        Ok(parsed) => Some((bytes, parsed)),
-                        Err(error) => {
-                            let context = ctx();
-                            context.elf_rejects += 1;
-                            context.user_frames[0].rax = (-EINVAL) as u64;
-                            serial::write_str("[RT-ELF-REJECT] image=");
-                            serial::write_dec_u64(image);
-                            serial::write_str(" class=");
-                            serial::write_str(error.as_str());
-                            serial::write_str(" errno=");
-                            serial::write_dec_u64(EINVAL as u64);
-                            serial::write_str(" frames=0\r\n");
-                            return true;
-                        }
-                    },
-                    None => None,
-                };
-                let buddy_before = match manager.audit() {
-                    Ok(accounting) => accounting.free_frames(),
-                    Err(_) => return false,
-                };
-                let mut allocations: [Option<_>; 10] = [const { None }; 10];
-                let mut frames = [0u64; 10];
-                for index in 0..10 {
-                    let allocation = match manager.allocate(0, None) {
-                        Ok(Some(allocation)) => allocation,
-                        _ => return false,
+    let mut service = || {
+        with_context(|context| {
+            let Some(pending) = context.pending.take() else {
+                return true;
+            };
+            match pending {
+                Pending::Spawn {
+                    image,
+                    grants,
+                    service,
+                } => {
+                    // NV-04: ELF images validate before any
+                    // frame claim; a malformed image is a
+                    // classed -EINVAL for init, never a boot
+                    // failure, and claims no Buddy frames.
+                    let elf = match elf_image_bytes(image) {
+                        Some(bytes) => match parse_elf(bytes) {
+                            Ok(parsed) => Some((bytes, parsed)),
+                            Err(error) => {
+                                context.elf_rejects += 1;
+                                context.user_frames[0].rax = (-EINVAL) as u64;
+                                serial::write_str("[RT-ELF-REJECT] image=");
+                                serial::write_dec_u64(image);
+                                serial::write_str(" class=");
+                                serial::write_str(error.as_str());
+                                serial::write_str(" errno=");
+                                serial::write_dec_u64(EINVAL as u64);
+                                serial::write_str(" frames=0\r\n");
+                                return true;
+                            }
+                        },
+                        None => None,
                     };
-                    if allocation.frame_count() != 1
-                        || allocation.physical_start() % PAGE_BYTES != 0
-                    {
-                        return false;
-                    }
-                    frames[index] = allocation.physical_start();
-                    allocations[index] = Some(allocation);
-                    // SAFETY: exclusively claimed frame, HHDM.
-                    unsafe {
-                        core::ptr::write_bytes(
-                            (hhdm_offset + frames[index]) as *mut u8,
-                            0,
-                            PAGE_BYTES as usize,
-                        );
-                    }
-                }
-                let (pid, slot) = match ctx().spawn.commit_spawn(1, image, grants) {
-                    Ok(pair) => pair,
-                    Err(_) => return false,
-                };
-                if slot == 0 || slot > 7 {
-                    return false;
-                }
-                let [croot, cpdpt, cpd, cpt, ccode, cdata, cs0, cs1, cs2, cs3] = frames;
-                let cstacks = [cs0, cs1, cs2, cs3];
-                for index in 0..512u64 {
-                    let value = if index >= 256 {
-                        hhdm_read_u64(hhdm_offset, production_root, index * 8)
-                    } else {
-                        0
+                    let buddy_before = match manager.audit() {
+                        Ok(accounting) => accounting.free_frames(),
+                        Err(_) => return false,
                     };
-                    hhdm_write_u64(hhdm_offset, croot, index * 8, value);
-                }
-                hhdm_write_u64(hhdm_offset, croot, 0, cpdpt | 0x7);
-                hhdm_write_u64(hhdm_offset, cpdpt, 0, cpd | 0x7);
-                hhdm_write_u64(hhdm_offset, cpd, 2 * 8, cpt | 0x7);
-                hhdm_write_u64(hhdm_offset, cpt, 0, ccode | 0x5);
-                hhdm_write_u64(hhdm_offset, cpt, 8, cdata | 0x7 | NX);
-                hhdm_write_u64(hhdm_offset, cpt, 2 * 8, 1 << 9);
-                for (page, physical) in cstacks.into_iter().enumerate() {
-                    hhdm_write_u64(hhdm_offset, cpt, (3 + page) as u64 * 8, physical | 0x7 | NX);
-                }
-                if let Some((bytes, parsed)) = elf {
-                    // Segment copy into the claimed code /
-                    // data frames (zeroed above, so the
-                    // memsz tail is bss). Placement was
-                    // validated by parse_elf.
-                    for segment in parsed.segments.iter().filter_map(|s| *s) {
-                        let (frame, page_base) = if segment.vaddr < DATA_VA {
-                            (ccode, CODE_VA)
-                        } else {
-                            (cdata, DATA_VA)
+                    let mut allocations: [Option<_>; 10] = [const { None }; 10];
+                    let mut frames = [0u64; 10];
+                    for index in 0..10 {
+                        let allocation = match manager.allocate(0, None) {
+                            Ok(Some(allocation)) => allocation,
+                            _ => return false,
                         };
-                        // SAFETY: claimed frame via HHDM;
-                        // source is the embedded image table.
+                        if allocation.frame_count() != 1
+                            || allocation.physical_start() % PAGE_BYTES != 0
+                        {
+                            return false;
+                        }
+                        frames[index] = allocation.physical_start();
+                        allocations[index] = Some(allocation);
+                        // SAFETY: exclusively claimed frame, HHDM.
                         unsafe {
-                            core::ptr::copy_nonoverlapping(
-                                bytes.as_ptr().add(segment.offset as usize),
-                                (hhdm_offset + frame + (segment.vaddr - page_base)) as *mut u8,
-                                segment.filesz as usize,
+                            core::ptr::write_bytes(
+                                (hhdm_offset + frames[index]) as *mut u8,
+                                0,
+                                PAGE_BYTES as usize,
                             );
                         }
                     }
-                }
-                let (blob_start, blob_end) = match image {
-                    crate::process::IMAGE_EXIT7 => (
-                        zyros_child_exit7_blob_start as *const () as u64,
-                        zyros_child_exit7_blob_end as *const () as u64,
-                    ),
-                    IMAGE_CONSOLE => (
-                        zyros_console_blob_start as *const () as u64,
-                        zyros_console_blob_end as *const () as u64,
-                    ),
-                    IMAGE_PING => (
-                        zyros_ping_blob_start as *const () as u64,
-                        zyros_ping_blob_end as *const () as u64,
-                    ),
-                    IMAGE_PONG => (
-                        zyros_pong_blob_start as *const () as u64,
-                        zyros_pong_blob_end as *const () as u64,
-                    ),
-                    crate::process::IMAGE_SVC_OK => (
-                        zyros_svc_ok_blob_start as *const () as u64,
-                        zyros_svc_ok_blob_end as *const () as u64,
-                    ),
-                    IMAGE_WAITER => (
-                        zyros_waiter_blob_start as *const () as u64,
-                        zyros_waiter_blob_end as *const () as u64,
-                    ),
-                    _ => (
-                        zyros_child_fault_blob_start as *const () as u64,
-                        zyros_child_fault_blob_end as *const () as u64,
-                    ),
-                };
-                if elf.is_none() && (blob_end <= blob_start || blob_end - blob_start >= PAGE_BYTES)
-                {
-                    return false;
-                }
-                let blob_len = (blob_end - blob_start) as usize;
-                // SAFETY: kernel-text blob into claimed code
-                // frame via HHDM; stack fill via HHDM. ELF
-                // images already copied their segments.
-                unsafe {
-                    if elf.is_none() {
-                        core::ptr::copy_nonoverlapping(
-                            blob_start as *const u8,
-                            (hhdm_offset + ccode) as *mut u8,
-                            blob_len,
-                        );
-                    }
-                    for physical in cstacks {
-                        core::ptr::write_bytes(
-                            (hhdm_offset + physical) as *mut u8,
-                            STACK_FILL,
-                            PAGE_BYTES as usize,
-                        );
-                    }
-                }
-                hhdm_write_u64(hhdm_offset, cdata, 0, process_magic(pid));
-                hhdm_write_u64(hhdm_offset, cdata, 8, pid);
-                hhdm_write_u64(hhdm_offset, cs0, 0, CANARY);
-                for (va, physical, flags) in [
-                    (CODE_VA, ccode, 0x5u64),
-                    (DATA_VA, cdata, 0x7 | NX),
-                    (STACK_BASE, cs0, 0x7 | NX),
-                ] {
-                    match walk_leaf(hhdm_offset, croot, va) {
-                        Some(entry) if entry == physical | flags => {}
-                        _ => return false,
-                    }
-                }
-                if walk_leaf(hhdm_offset, croot, GUARD_VA).is_some() {
-                    return false;
-                }
-                let entity = match ctx().table.create(um::EntityKind::UserProcess) {
-                    Ok(entity) => entity,
-                    Err(_) => return false,
-                };
-                if entity != um::PROD_WORKERS + 1 + slot as u64 {
-                    return false;
-                }
-                child_allocations[slot - 1] = Some(allocations);
-                let context = ctx();
-                context.slot_pid[slot] = pid;
-                context.ipc.claim_receivers(pid, grants);
-                context.user_roots[slot] = croot;
-                context.user_frames[slot] = UserFrame::first_entry_preempt(pid);
-                if let Some((_, parsed)) = elf {
-                    // ELF entry ABI v1: rip = e_entry, the
-                    // rest of first_entry_preempt (rsp, rdi
-                    // pid, rsi magic) is unchanged.
-                    context.user_frames[slot].rip = parsed.entry;
-                    context.elf_loads += 1;
-                }
-                context.user_frames[0].rax = pid;
-                context.spawn_ok += 1;
-                let buddy_after = match manager.audit() {
-                    Ok(accounting) => accounting.free_frames(),
-                    Err(_) => return false,
-                };
-                if buddy_before - buddy_after != 10 {
-                    return false;
-                }
-                serial::write_str("[RT-SPAWN] pid=");
-                serial::write_dec_u64(pid);
-                serial::write_str(" parent=1 image=");
-                serial::write_dec_u64(image);
-                serial::write_str(" slot=");
-                serial::write_dec_u64(slot as u64);
-                serial::write_str(" root=");
-                serial::write_hex_u64(croot);
-                serial::write_str(" frames=10 buddy_free_before=");
-                serial::write_dec_u64(buddy_before);
-                serial::write_str(" buddy_free_after=");
-                serial::write_dec_u64(buddy_after);
-                serial::write_str("\r\n");
-                if service != 0 {
-                    // NV-05: commit the supervised start now
-                    // that the child pid exists; policy,
-                    // budget and backoff were checked at the
-                    // spawn syscall before any frame claim.
-                    let now = u64::from(exceptions::userpreempt::tick_cell());
-                    let restarts = match ctx().supervisor.commit_start(service, pid, now) {
-                        Ok(restarts) => restarts,
+                    let (pid, slot) = match context.spawn.commit_spawn(1, image, grants) {
+                        Ok(pair) => pair,
                         Err(_) => return false,
                     };
-                    let def = match Supervisor::def(service) {
-                        Some(def) => def,
-                        None => return false,
-                    };
-                    serial::write_str("[RT-SVC-START] svc=");
-                    serial::write_dec_u64(def.id);
-                    serial::write_str(" name=");
-                    serial::write_str(def.name);
-                    serial::write_str(" image=");
-                    serial::write_dec_u64(image);
-                    serial::write_str(" pid=");
-                    serial::write_dec_u64(pid);
-                    serial::write_str(" start=");
-                    serial::write_dec_u64(restarts + 1);
-                    serial::write_str(" restart=");
-                    serial::write_dec_u64(restarts);
-                    serial::write_str(" policy=");
-                    serial::write_str(def.policy.as_str());
-                    serial::write_str(" max_restarts=");
-                    serial::write_dec_u64(def.max_restarts);
-                    serial::write_str(" backoff_ticks=");
-                    serial::write_dec_u64(def.backoff_ticks);
-                    serial::write_str(if def.heartbeat {
-                        " health=heartbeat"
-                    } else {
-                        " health=exit-watch"
-                    });
-                    serial::write_str(" tick=");
-                    serial::write_dec_u64(now);
-                    serial::write_str("\r\n");
-                }
-                if let Some((bytes, parsed)) = elf {
-                    serial::write_str("[RT-ELF-LOAD] pid=");
-                    serial::write_dec_u64(pid);
-                    serial::write_str(" image=");
-                    serial::write_dec_u64(image);
-                    serial::write_str(" entry=");
-                    serial::write_hex_u64(parsed.entry);
-                    serial::write_str(" segments=");
-                    serial::write_dec_u64(parsed.segment_count as u64);
-                    serial::write_str(" filesz=");
-                    serial::write_dec_u64(parsed.filesz_total());
-                    serial::write_str(" memsz=");
-                    serial::write_dec_u64(parsed.memsz_total());
-                    serial::write_str(" checksum=");
-                    serial::write_hex_u64(checksum_fnv1a64(bytes));
-                    serial::write_str(" frames=10\r\n");
-                }
-                true
-            }
-            Pending::Reap { pid, slot, status } => {
-                if slot == 0 || slot > 7 {
-                    return false;
-                }
-                let buddy_before = match manager.audit() {
-                    Ok(accounting) => accounting.free_frames(),
-                    Err(_) => return false,
-                };
-                let child_root = ctx().user_roots[slot];
-                if activation::observed_cr3() == child_root {
-                    // SAFETY: production root retained, IF
-                    // clear, tick may be live but no entity is
-                    // Running in the dispatcher.
-                    unsafe { activation::load_cr3_sustained(production_root) };
-                    ctx().actual_cr3_loads += 1;
-                    ctx().reap_cr3_loads += 1;
-                    ctx().table.note_reap_root_load();
-                }
-                let Some(allocations) = child_allocations[slot - 1].take() else {
-                    return false;
-                };
-                for allocation in allocations {
-                    let Some(allocation) = allocation else {
-                        return false;
-                    };
-                    if manager.free(allocation).is_err() {
+                    if slot == 0 || slot > 7 {
                         return false;
                     }
+                    let [croot, cpdpt, cpd, cpt, ccode, cdata, cs0, cs1, cs2, cs3] = frames;
+                    let cstacks = [cs0, cs1, cs2, cs3];
+                    for index in 0..512u64 {
+                        let value = if index >= 256 {
+                            hhdm_read_u64(hhdm_offset, production_root, index * 8)
+                        } else {
+                            0
+                        };
+                        hhdm_write_u64(hhdm_offset, croot, index * 8, value);
+                    }
+                    hhdm_write_u64(hhdm_offset, croot, 0, cpdpt | 0x7);
+                    hhdm_write_u64(hhdm_offset, cpdpt, 0, cpd | 0x7);
+                    hhdm_write_u64(hhdm_offset, cpd, 2 * 8, cpt | 0x7);
+                    hhdm_write_u64(hhdm_offset, cpt, 0, ccode | 0x5);
+                    hhdm_write_u64(hhdm_offset, cpt, 8, cdata | 0x7 | NX);
+                    hhdm_write_u64(hhdm_offset, cpt, 2 * 8, 1 << 9);
+                    for (page, physical) in cstacks.into_iter().enumerate() {
+                        hhdm_write_u64(
+                            hhdm_offset,
+                            cpt,
+                            (3 + page) as u64 * 8,
+                            physical | 0x7 | NX,
+                        );
+                    }
+                    if let Some((bytes, parsed)) = elf {
+                        // Segment copy into the claimed code /
+                        // data frames (zeroed above, so the
+                        // memsz tail is bss). Placement was
+                        // validated by parse_elf.
+                        for segment in parsed.segments.iter().filter_map(|s| *s) {
+                            let (frame, page_base) = if segment.vaddr < DATA_VA {
+                                (ccode, CODE_VA)
+                            } else {
+                                (cdata, DATA_VA)
+                            };
+                            // SAFETY: claimed frame via HHDM;
+                            // source is the embedded image table.
+                            unsafe {
+                                core::ptr::copy_nonoverlapping(
+                                    bytes.as_ptr().add(segment.offset as usize),
+                                    (hhdm_offset + frame + (segment.vaddr - page_base)) as *mut u8,
+                                    segment.filesz as usize,
+                                );
+                            }
+                        }
+                    }
+                    let (blob_start, blob_end) = match image {
+                        crate::process::IMAGE_EXIT7 => (
+                            zyros_child_exit7_blob_start as *const () as u64,
+                            zyros_child_exit7_blob_end as *const () as u64,
+                        ),
+                        IMAGE_CONSOLE => (
+                            zyros_console_blob_start as *const () as u64,
+                            zyros_console_blob_end as *const () as u64,
+                        ),
+                        IMAGE_PING => (
+                            zyros_ping_blob_start as *const () as u64,
+                            zyros_ping_blob_end as *const () as u64,
+                        ),
+                        IMAGE_PONG => (
+                            zyros_pong_blob_start as *const () as u64,
+                            zyros_pong_blob_end as *const () as u64,
+                        ),
+                        crate::process::IMAGE_SVC_OK => (
+                            zyros_svc_ok_blob_start as *const () as u64,
+                            zyros_svc_ok_blob_end as *const () as u64,
+                        ),
+                        IMAGE_WAITER => (
+                            zyros_waiter_blob_start as *const () as u64,
+                            zyros_waiter_blob_end as *const () as u64,
+                        ),
+                        _ => (
+                            zyros_child_fault_blob_start as *const () as u64,
+                            zyros_child_fault_blob_end as *const () as u64,
+                        ),
+                    };
+                    if elf.is_none()
+                        && (blob_end <= blob_start || blob_end - blob_start >= PAGE_BYTES)
+                    {
+                        return false;
+                    }
+                    let blob_len = (blob_end - blob_start) as usize;
+                    // SAFETY: kernel-text blob into claimed code
+                    // frame via HHDM; stack fill via HHDM. ELF
+                    // images already copied their segments.
+                    unsafe {
+                        if elf.is_none() {
+                            core::ptr::copy_nonoverlapping(
+                                blob_start as *const u8,
+                                (hhdm_offset + ccode) as *mut u8,
+                                blob_len,
+                            );
+                        }
+                        for physical in cstacks {
+                            core::ptr::write_bytes(
+                                (hhdm_offset + physical) as *mut u8,
+                                STACK_FILL,
+                                PAGE_BYTES as usize,
+                            );
+                        }
+                    }
+                    hhdm_write_u64(hhdm_offset, cdata, 0, process_magic(pid));
+                    hhdm_write_u64(hhdm_offset, cdata, 8, pid);
+                    hhdm_write_u64(hhdm_offset, cs0, 0, CANARY);
+                    for (va, physical, flags) in [
+                        (CODE_VA, ccode, 0x5u64),
+                        (DATA_VA, cdata, 0x7 | NX),
+                        (STACK_BASE, cs0, 0x7 | NX),
+                    ] {
+                        match walk_leaf(hhdm_offset, croot, va) {
+                            Some(entry) if entry == physical | flags => {}
+                            _ => return false,
+                        }
+                    }
+                    if walk_leaf(hhdm_offset, croot, GUARD_VA).is_some() {
+                        return false;
+                    }
+                    let entity = match context.table.create(um::EntityKind::UserProcess) {
+                        Ok(entity) => entity,
+                        Err(_) => return false,
+                    };
+                    if entity != um::PROD_WORKERS + 1 + slot as u64 {
+                        return false;
+                    }
+                    child_allocations[slot - 1] = Some(allocations);
+
+                    context.slot_pid[slot] = pid;
+                    context.ipc.claim_receivers(pid, grants);
+                    context.user_roots[slot] = croot;
+                    context.user_frames[slot] = UserFrame::first_entry_preempt(pid);
+                    if let Some((_, parsed)) = elf {
+                        // ELF entry ABI v1: rip = e_entry, the
+                        // rest of first_entry_preempt (rsp, rdi
+                        // pid, rsi magic) is unchanged.
+                        context.user_frames[slot].rip = parsed.entry;
+                        context.elf_loads += 1;
+                    }
+                    context.user_frames[0].rax = pid;
+                    context.spawn_ok += 1;
+                    let buddy_after = match manager.audit() {
+                        Ok(accounting) => accounting.free_frames(),
+                        Err(_) => return false,
+                    };
+                    if buddy_before - buddy_after != 10 {
+                        return false;
+                    }
+                    serial::write_str("[RT-SPAWN] pid=");
+                    serial::write_dec_u64(pid);
+                    serial::write_str(" parent=1 image=");
+                    serial::write_dec_u64(image);
+                    serial::write_str(" slot=");
+                    serial::write_dec_u64(slot as u64);
+                    serial::write_str(" root=");
+                    serial::write_hex_u64(croot);
+                    serial::write_str(" frames=10 buddy_free_before=");
+                    serial::write_dec_u64(buddy_before);
+                    serial::write_str(" buddy_free_after=");
+                    serial::write_dec_u64(buddy_after);
+                    serial::write_str("\r\n");
+                    if service != 0 {
+                        // NV-05: commit the supervised start now
+                        // that the child pid exists; policy,
+                        // budget and backoff were checked at the
+                        // spawn syscall before any frame claim.
+                        let now = u64::from(exceptions::userpreempt::tick_cell());
+                        let restarts = match context.supervisor.commit_start(service, pid, now) {
+                            Ok(restarts) => restarts,
+                            Err(_) => return false,
+                        };
+                        let def = match Supervisor::def(service) {
+                            Some(def) => def,
+                            None => return false,
+                        };
+                        serial::write_str("[RT-SVC-START] svc=");
+                        serial::write_dec_u64(def.id);
+                        serial::write_str(" name=");
+                        serial::write_str(def.name);
+                        serial::write_str(" image=");
+                        serial::write_dec_u64(image);
+                        serial::write_str(" pid=");
+                        serial::write_dec_u64(pid);
+                        serial::write_str(" start=");
+                        serial::write_dec_u64(restarts + 1);
+                        serial::write_str(" restart=");
+                        serial::write_dec_u64(restarts);
+                        serial::write_str(" policy=");
+                        serial::write_str(def.policy.as_str());
+                        serial::write_str(" max_restarts=");
+                        serial::write_dec_u64(def.max_restarts);
+                        serial::write_str(" backoff_ticks=");
+                        serial::write_dec_u64(def.backoff_ticks);
+                        serial::write_str(if def.heartbeat {
+                            " health=heartbeat"
+                        } else {
+                            " health=exit-watch"
+                        });
+                        serial::write_str(" tick=");
+                        serial::write_dec_u64(now);
+                        serial::write_str("\r\n");
+                    }
+                    if let Some((bytes, parsed)) = elf {
+                        serial::write_str("[RT-ELF-LOAD] pid=");
+                        serial::write_dec_u64(pid);
+                        serial::write_str(" image=");
+                        serial::write_dec_u64(image);
+                        serial::write_str(" entry=");
+                        serial::write_hex_u64(parsed.entry);
+                        serial::write_str(" segments=");
+                        serial::write_dec_u64(parsed.segment_count as u64);
+                        serial::write_str(" filesz=");
+                        serial::write_dec_u64(parsed.filesz_total());
+                        serial::write_str(" memsz=");
+                        serial::write_dec_u64(parsed.memsz_total());
+                        serial::write_str(" checksum=");
+                        serial::write_hex_u64(checksum_fnv1a64(bytes));
+                        serial::write_str(" frames=10\r\n");
+                    }
+                    true
                 }
-                let entity = um::PROD_WORKERS + 1 + slot as u64;
-                if ctx().table.remove_exited(entity).is_err() {
-                    return false;
+                Pending::Reap { pid, slot, status } => {
+                    if slot == 0 || slot > 7 {
+                        return false;
+                    }
+                    let buddy_before = match manager.audit() {
+                        Ok(accounting) => accounting.free_frames(),
+                        Err(_) => return false,
+                    };
+                    let child_root = context.user_roots[slot];
+                    if activation::observed_cr3() == child_root {
+                        // SAFETY: production root retained, IF
+                        // clear, tick may be live but no entity is
+                        // Running in the dispatcher.
+                        unsafe { activation::load_cr3_sustained(production_root) };
+                        context.actual_cr3_loads += 1;
+                        context.reap_cr3_loads += 1;
+                        context.table.note_reap_root_load();
+                    }
+                    let Some(allocations) = child_allocations[slot - 1].take() else {
+                        return false;
+                    };
+                    for allocation in allocations {
+                        let Some(allocation) = allocation else {
+                            return false;
+                        };
+                        if manager.free(allocation).is_err() {
+                            return false;
+                        }
+                    }
+                    let entity = um::PROD_WORKERS + 1 + slot as u64;
+                    if context.table.remove_exited(entity).is_err() {
+                        return false;
+                    }
+
+                    context.slot_pid[slot] = 0;
+                    context.user_roots[slot] = 0;
+                    let buddy_after = match manager.audit() {
+                        Ok(accounting) => accounting.free_frames(),
+                        Err(_) => return false,
+                    };
+                    if buddy_after - buddy_before != 10 {
+                        return false;
+                    }
+                    serial::write_str("[RT-REAP] pid=");
+                    serial::write_dec_u64(pid);
+                    serial::write_str(" parent=1 status=");
+                    serial::write_dec_u64(status);
+                    serial::write_str(" slot=");
+                    serial::write_dec_u64(slot as u64);
+                    serial::write_str(" frames=10 buddy_free_before=");
+                    serial::write_dec_u64(buddy_before);
+                    serial::write_str(" buddy_free_after=");
+                    serial::write_dec_u64(buddy_after);
+                    serial::write_str("\r\n");
+                    true
                 }
-                let context = ctx();
-                context.slot_pid[slot] = 0;
-                context.user_roots[slot] = 0;
-                let buddy_after = match manager.audit() {
-                    Ok(accounting) => accounting.free_frames(),
-                    Err(_) => return false,
-                };
-                if buddy_after - buddy_before != 10 {
-                    return false;
-                }
-                serial::write_str("[RT-REAP] pid=");
-                serial::write_dec_u64(pid);
-                serial::write_str(" parent=1 status=");
-                serial::write_dec_u64(status);
-                serial::write_str(" slot=");
-                serial::write_dec_u64(slot as u64);
-                serial::write_str(" frames=10 buddy_free_before=");
-                serial::write_dec_u64(buddy_before);
-                serial::write_str(" buddy_free_after=");
-                serial::write_dec_u64(buddy_after);
-                serial::write_str("\r\n");
-                true
             }
-        }
+        })
     };
     dispatch_loop(
         production_root,
@@ -3322,8 +3356,8 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         // the shared kernel half is identical; IF clear,
         // tick stopped, full flush, no PCID.
         unsafe { activation::load_cr3_sustained(production_root) };
-        ctx().actual_cr3_loads += 1;
-        ctx().setup_loads += 1;
+        with_context(|c| c.actual_cr3_loads += 1);
+        with_context(|c| c.setup_loads += 1);
     }
     if activation::observed_cr3() != production_root || activation::interrupts_enabled() {
         fail("restore", activation::observed_cr3());
@@ -3331,9 +3365,8 @@ pub(super) fn run_production<S: MemoryRegionSource>(
 
     // --- Exact outcome audit ---------------------------------
     let ticks = u64::from(exceptions::userpreempt::tick_cell());
-    let terminal = ctx().terminal;
-    {
-        let context = ctx();
+    let terminal = with_context(|c| c.terminal);
+    with_context(|context| {
         let table = &context.table;
         let workers_exact = (1..=um::PROD_WORKERS).all(|id| {
             table.entity_yields(id) == um::PROD_WORKER_YIELDS
@@ -3402,7 +3435,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             2 => {}
             _ => fail("terminal", terminal),
         }
-    }
+    });
     let mut max_watermark = 0u64;
     let mut min_headroom = STACK_BYTES as u64;
     let mut work_total = 0u64;
@@ -3414,8 +3447,8 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                 || (*tcb).pattern_errors != 0
                 || (*tcb).work_count != um::PROD_WORKER_WORK_UNITS
                 || (*tcb).result != (id << 32) | um::PROD_WORKER_WORK_UNITS
-                || (*tcb).preempt_count != ctx().table.entity_preemptions(id)
-                || (*tcb).run_count != ctx().table.entity_dispatches(id)
+                || (*tcb).preempt_count != with_context(|c| c.table.entity_preemptions(id))
+                || (*tcb).run_count != with_context(|c| c.table.entity_dispatches(id))
             {
                 fail("accounting", id + 300);
             }
@@ -3472,7 +3505,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
     {
         fail("entry-stack", entry_watermark);
     }
-    let heap_accounting = heap().accounting();
+    let heap_accounting = with_heap(|h| h.accounting());
     if heap_accounting.live_blocks != 0
         || heap_accounting.live_bytes != 0
         || heap_accounting.allocations != um::PROD_WORKERS * um::PROD_WORKER_HEAP_BLOCKS
@@ -3493,150 +3526,151 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         dma.retain_until_reset();
     }
 
-    let context = ctx();
-    let table = &context.table;
-    let mut preempts = [0u64; um::MAX_ENTITIES];
-    for (index, slot) in preempts.iter_mut().enumerate() {
-        *slot = table.entity_preemptions(index as u64 + 1);
-    }
-    um::ProdSnapshot {
-        terminal,
-        dispatches: table.dispatches(),
-        switches: 2 * table.dispatches(),
-        preemptions: table.preemptions(),
-        deferred_preemptions: table.deferred_preemptions(),
-        preempts,
-        preempt_min: preempts[..5].iter().copied().min().unwrap_or(0),
-        preempt_max: preempts[..5].iter().copied().max().unwrap_or(0),
-        worker_preempt_min: preempts[..4].iter().copied().min().unwrap_or(0),
-        yields: table.yields(),
-        sleeps: table.sleeps_total(),
-        wakes: table.wakes_total(),
-        wake_sequence: table.wake_sequence(),
-        sleep_requested: table.sleep_requested_total(),
-        sleep_observed: table.sleep_observed_total(),
-        sleep_min_slack: (1..=um::PROD_WORKERS)
-            .map(|id| table.entity_sleep_slack_min(id))
-            .min()
-            .unwrap_or(0),
-        sleep_max_slack: (1..=um::PROD_WORKERS)
-            .map(|id| table.entity_sleep_slack_max(id))
-            .max()
-            .unwrap_or(0),
-        exits: table.exits(),
-        resumes: table.resumes(),
-        first_runs: table.first_runs(),
-        queue_max_len: table.queue_max_len() as u64,
-        kernel_worker_ticks: table.kernel_worker_ticks(),
-        user_quantum_ticks: table.user_quantum_ticks(),
-        user_preempt_ticks: table.user_preempt_ticks(),
-        idle_ticks: table.idle_ticks(),
-        dispatcher_ticks: table.dispatcher_ticks(),
-        irq_ticks: table.irq_ticks(),
-        idle_entries: table.idle_entries(),
-        idle_dispatches: table.idle_dispatches(),
-        transitions: table.transitions(),
-        cr3_loads: table.cr3_loads(),
-        idle_cr3_loads: table.idle_cr3_loads(),
-        cr3_setup_loads: context.setup_loads + context.reap_cr3_loads,
-        cr3_total_loads: context.actual_cr3_loads,
-        work_total,
-        lock_acquisitions: context.lock.acquisitions(),
-        lock_releases: context.lock.releases(),
-        lock_max_depth: u64::from(context.lock.max_depth()),
-        heap_allocs: heap_accounting.allocations,
-        heap_frees: heap_accounting.frees,
-        heap_live_blocks: heap_accounting.live_blocks,
-        worker_heap_allocs: context.worker_heap_allocs,
-        worker_heap_frees: context.worker_heap_frees,
-        max_watermark,
-        min_headroom,
-        init_root: root,
-        init_exit_code: table.entity_exit_code(5),
-        init_faults: context.init_faults,
-        init_dispatches: table.entity_dispatches(5),
-        init_syscalls: context.init_syscalls,
-        init_yields: table.entity_yields(5),
-        init_sleeps: table.entity_sleeps(5),
-        init_wakes: table.entity_wakes(5),
-        init_sleep_observed: table.entity_sleep_observed(5),
-        init_sleep_slack_max: table.entity_sleep_slack_max(5),
-        init_write_ok: context.write_ok,
-        init_write_efault: context.write_efault,
-        init_write_einval: context.write_einval,
-        init_enosys: context.enosys,
-        init_getpid: context.init_getpid,
-        init_spin: spin,
-        init_error_mask: error_mask,
-        spawn_ok: context.spawn_ok,
-        spawn_enoent: context.spawn_enoent,
-        spawn_eagain: context.spawn_eagain,
-        wait_ok: context.wait_ok,
-        wait_echild: context.wait_echild,
-        wait_blocks: table.wait_switches(),
-        reaps: context.reaps,
-        child_exits: context.child_exits,
-        child_kills: context.child_kills,
-        child_preemptions: table.user_preemptions_total() - table.entity_preemptions(5),
-        cr3_user_user_loads: table.user_user_loads(),
-        buddy_child_frames: 10,
-        ipc_blocks: table.ipc_switches(),
-        ipc_send_ok: context.ipc.send_ok(),
-        ipc_recv_ok: context.ipc.recv_ok(),
-        ipc_kernel_sends: context.ipc.kernel_sends(),
-        ipc_send_eagain: context.ipc.send_eagain(),
-        ipc_send_epipe: context.ipc.send_epipe(),
-        ipc_send_eperm: context.ipc.send_eperm(),
-        ipc_send_efault: context.ipc_send_efault,
-        ipc_send_einval: context.ipc.send_einval(),
-        ipc_recv_efault: context.ipc_recv_efault,
-        ipc_recv_einval: context.ipc_recv_einval,
-        init_write_epipe: context.write_epipe,
-        console_out_msgs: context.console_out_msgs,
-        console_out_bytes: context.console_out_bytes,
-        console_line_len: context.console_line_len,
-        console_lines: context.console_lines,
-        console_injected_bytes: context.injected_bytes,
-        console_serial_bytes: context.serial_bytes,
-        console_polls: context.console_polls,
-        op_cmds: context.operator.commands(),
-        op_unknown: context.operator.unknown(),
-        op_kills: context.operator.kills(),
-        kill_esrch: context.kill_esrch,
-        kill_eperm: context.kill_eperm,
-        power_shutdown: u64::from(context.operator.power() == Some(POWER_SHUTDOWN)),
-        power_reboot: u64::from(context.operator.power() == Some(POWER_REBOOT)),
-        elf_loads: context.elf_loads,
-        elf_rejects: context.elf_rejects,
-        svc_starts: context.supervisor.starts(),
-        svc_restarts: context.supervisor.restarts(),
-        svc_failed: context.supervisor.failed(),
-        svc_stopped: context.supervisor.stopped(),
-        svc_heartbeats: context.supervisor.heartbeats(),
-        svc_rejects: context.supervisor.rejects(),
-        svc_status_queries: context.supervisor.status_queries(),
-        store_boot_count: context.store.record.boot_count,
-        store_seq: context.store.record.seq,
-        store_note_len: context.store.record.note_len as u64,
-        store_note_at_boot: u64::from(context.store.note_at_boot),
-        store_reads: context.store.reads,
-        store_writes: context.store.writes,
-        store_flushes: context.store.flushes,
-        store_corrupt_slots: context.store.corrupt_slots,
-        store_dma_frames: crate::storage::DMA_FRAMES,
-        store_requests: context.store_queue.submitted(),
-        node_id: context.store.record.node_id,
-        node_health_queries: context.node_health_queries,
-        net_present: u64::from(context.net_dev.present()),
-        net_tx_frames: context.net_dev.tx_frames,
-        net_rx_frames: context.net_dev.rx_frames,
-        net_drops: context.net_dev.drops,
-        net_eperm: context.net_dev.send_eperm + context.net_dev.recv_eperm,
-        net_status_queries: context.net_dev.status_queries,
-        net_dma_frames: if context.net_dev.present() {
-            crate::net::DMA_FRAMES
-        } else {
-            0
-        },
-    }
+    with_context(|context| {
+        let table = &context.table;
+        let mut preempts = [0u64; um::MAX_ENTITIES];
+        for (index, slot) in preempts.iter_mut().enumerate() {
+            *slot = table.entity_preemptions(index as u64 + 1);
+        }
+        um::ProdSnapshot {
+            terminal,
+            dispatches: table.dispatches(),
+            switches: 2 * table.dispatches(),
+            preemptions: table.preemptions(),
+            deferred_preemptions: table.deferred_preemptions(),
+            preempts,
+            preempt_min: preempts[..5].iter().copied().min().unwrap_or(0),
+            preempt_max: preempts[..5].iter().copied().max().unwrap_or(0),
+            worker_preempt_min: preempts[..4].iter().copied().min().unwrap_or(0),
+            yields: table.yields(),
+            sleeps: table.sleeps_total(),
+            wakes: table.wakes_total(),
+            wake_sequence: table.wake_sequence(),
+            sleep_requested: table.sleep_requested_total(),
+            sleep_observed: table.sleep_observed_total(),
+            sleep_min_slack: (1..=um::PROD_WORKERS)
+                .map(|id| table.entity_sleep_slack_min(id))
+                .min()
+                .unwrap_or(0),
+            sleep_max_slack: (1..=um::PROD_WORKERS)
+                .map(|id| table.entity_sleep_slack_max(id))
+                .max()
+                .unwrap_or(0),
+            exits: table.exits(),
+            resumes: table.resumes(),
+            first_runs: table.first_runs(),
+            queue_max_len: table.queue_max_len() as u64,
+            kernel_worker_ticks: table.kernel_worker_ticks(),
+            user_quantum_ticks: table.user_quantum_ticks(),
+            user_preempt_ticks: table.user_preempt_ticks(),
+            idle_ticks: table.idle_ticks(),
+            dispatcher_ticks: table.dispatcher_ticks(),
+            irq_ticks: table.irq_ticks(),
+            idle_entries: table.idle_entries(),
+            idle_dispatches: table.idle_dispatches(),
+            transitions: table.transitions(),
+            cr3_loads: table.cr3_loads(),
+            idle_cr3_loads: table.idle_cr3_loads(),
+            cr3_setup_loads: context.setup_loads + context.reap_cr3_loads,
+            cr3_total_loads: context.actual_cr3_loads,
+            work_total,
+            lock_acquisitions: context.lock.acquisitions(),
+            lock_releases: context.lock.releases(),
+            lock_max_depth: u64::from(context.lock.max_depth()),
+            heap_allocs: heap_accounting.allocations,
+            heap_frees: heap_accounting.frees,
+            heap_live_blocks: heap_accounting.live_blocks,
+            worker_heap_allocs: context.worker_heap_allocs,
+            worker_heap_frees: context.worker_heap_frees,
+            max_watermark,
+            min_headroom,
+            init_root: root,
+            init_exit_code: table.entity_exit_code(5),
+            init_faults: context.init_faults,
+            init_dispatches: table.entity_dispatches(5),
+            init_syscalls: context.init_syscalls,
+            init_yields: table.entity_yields(5),
+            init_sleeps: table.entity_sleeps(5),
+            init_wakes: table.entity_wakes(5),
+            init_sleep_observed: table.entity_sleep_observed(5),
+            init_sleep_slack_max: table.entity_sleep_slack_max(5),
+            init_write_ok: context.write_ok,
+            init_write_efault: context.write_efault,
+            init_write_einval: context.write_einval,
+            init_enosys: context.enosys,
+            init_getpid: context.init_getpid,
+            init_spin: spin,
+            init_error_mask: error_mask,
+            spawn_ok: context.spawn_ok,
+            spawn_enoent: context.spawn_enoent,
+            spawn_eagain: context.spawn_eagain,
+            wait_ok: context.wait_ok,
+            wait_echild: context.wait_echild,
+            wait_blocks: table.wait_switches(),
+            reaps: context.reaps,
+            child_exits: context.child_exits,
+            child_kills: context.child_kills,
+            child_preemptions: table.user_preemptions_total() - table.entity_preemptions(5),
+            cr3_user_user_loads: table.user_user_loads(),
+            buddy_child_frames: 10,
+            ipc_blocks: table.ipc_switches(),
+            ipc_send_ok: context.ipc.send_ok(),
+            ipc_recv_ok: context.ipc.recv_ok(),
+            ipc_kernel_sends: context.ipc.kernel_sends(),
+            ipc_send_eagain: context.ipc.send_eagain(),
+            ipc_send_epipe: context.ipc.send_epipe(),
+            ipc_send_eperm: context.ipc.send_eperm(),
+            ipc_send_efault: context.ipc_send_efault,
+            ipc_send_einval: context.ipc.send_einval(),
+            ipc_recv_efault: context.ipc_recv_efault,
+            ipc_recv_einval: context.ipc_recv_einval,
+            init_write_epipe: context.write_epipe,
+            console_out_msgs: context.console_out_msgs,
+            console_out_bytes: context.console_out_bytes,
+            console_line_len: context.console_line_len,
+            console_lines: context.console_lines,
+            console_injected_bytes: context.injected_bytes,
+            console_serial_bytes: context.serial_bytes,
+            console_polls: context.console_polls,
+            op_cmds: context.operator.commands(),
+            op_unknown: context.operator.unknown(),
+            op_kills: context.operator.kills(),
+            kill_esrch: context.kill_esrch,
+            kill_eperm: context.kill_eperm,
+            power_shutdown: u64::from(context.operator.power() == Some(POWER_SHUTDOWN)),
+            power_reboot: u64::from(context.operator.power() == Some(POWER_REBOOT)),
+            elf_loads: context.elf_loads,
+            elf_rejects: context.elf_rejects,
+            svc_starts: context.supervisor.starts(),
+            svc_restarts: context.supervisor.restarts(),
+            svc_failed: context.supervisor.failed(),
+            svc_stopped: context.supervisor.stopped(),
+            svc_heartbeats: context.supervisor.heartbeats(),
+            svc_rejects: context.supervisor.rejects(),
+            svc_status_queries: context.supervisor.status_queries(),
+            store_boot_count: context.store.record.boot_count,
+            store_seq: context.store.record.seq,
+            store_note_len: context.store.record.note_len as u64,
+            store_note_at_boot: u64::from(context.store.note_at_boot),
+            store_reads: context.store.reads,
+            store_writes: context.store.writes,
+            store_flushes: context.store.flushes,
+            store_corrupt_slots: context.store.corrupt_slots,
+            store_dma_frames: crate::storage::DMA_FRAMES,
+            store_requests: context.store_queue.submitted(),
+            node_id: context.store.record.node_id,
+            node_health_queries: context.node_health_queries,
+            net_present: u64::from(context.net_dev.present()),
+            net_tx_frames: context.net_dev.tx_frames,
+            net_rx_frames: context.net_dev.rx_frames,
+            net_drops: context.net_dev.drops,
+            net_eperm: context.net_dev.send_eperm + context.net_dev.recv_eperm,
+            net_status_queries: context.net_dev.status_queries,
+            net_dma_frames: if context.net_dev.present() {
+                crate::net::DMA_FRAMES
+            } else {
+                0
+            },
+        }
+    })
 }
