@@ -94,5 +94,6 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [096](ADR-096-net-service-ping.md) | Supervised ring-3 net service and ping (ABI v0.9) | NW-03 accepted (PR #35, CI green, merged `25101b2`, 34 profiles, version 0.1.0) |
 | [097](ADR-097-udp-echo-node-v01.md) | UDP echo and Node v0.1 demo gate (ABI v0.10) | NW-04 accepted (PR #36, CI green, merged `2a8cd1f`, 34 profiles, version 0.2.0) |
 | [098](ADR-098-persistent-runtime-production-isolation.md) | Persistent runtime and production isolation | AD-05+06 accepted (PR #37, merged `a09df2d`, 34 profiles, version 0.2.0) |
+| [099](ADR-099-userspace-rust-elf-quota.md) | Independent Rust userspace program, multi-page ELF loader and per-process quota | AD-07 accepted (exact commit `94b9e65`, CI Run #474, 34-profile baseline, version 0.2.0) |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.
