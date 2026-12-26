@@ -1,36 +1,38 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! NV-01b live production runtime (ADR-086, superseding the
-//! GATE-02a/b two-phase sequence of ADR-084/085).
+//! Live normal-boot runtime (ADR-086, AD-05/06 ADR-098).
 //!
-//! Normal boot only (cfg-gated by the orchestrator; every isolated
-//! QEMU test feature implies one of the excluded features). Runs
-//! after the final Buddy commit on the GATE-01 production root:
-//! claim and retain the KH-01 heap arena, publish the APIC MMIO
-//! window permanently into the active root (atomic PTE CAS,
-//! exact-UC PAT alias audit, no unmap, no baseline restore),
-//! calibrate and audit the LAPIC with IF clear, then run the
-//! unified dispatcher: the four schedpol kernel workers (guarded
-//! stacks, compute/yield/sleep/heap-lock script) and embedded
-//! init (pid 1, own cloned root, GATE-02b script) concurrent in
-//! one FIFO queue (Q=4) from the first dispatch, one permanent
-//! gate set, one arming, boot as `sti; hlt` idle. Controlled
-//! stop: initial count 0, LVTT masked, IF clear, final audit,
-//! and return to `terminal_checks::finalize_bootstrap` (one
-//! terminal path). Window, gates, arena, stacks and table
-//! frames stay retained (`retained=1`); only the tick stops.
-//! Every failure is classed `[RT-FAIL]`, retained, and halts in
-//! place: post-commit there is no rollback. Init fault records
-//! `terminal=kill` (no restart), non-zero exit
-//! `terminal=fail`, and tick-cap expiry `terminal=watchdog`
-//! (NV-05); the checker rejects all three. NV-05 supervision
-//! and the NV-06 operator phase run inside this boot, which
-//! is non-terminating until the scripted `shutdown` console
-//! command; the recorded power request is handed to
-//! `terminal_checks` for the finalize mechanism.
+//! Normal boot only (cfg-gated by the orchestrator; every
+//! isolated QEMU test feature implies one of the excluded
+//! features). Runs after the final Buddy commit on the
+//! GATE-01 production root: claim and retain the KH-01 heap
+//! arena, publish the APIC MMIO window permanently into the
+//! active root (atomic PTE CAS, exact-UC PAT alias audit, no
+//! unmap, no baseline restore), calibrate and audit the
+//! LAPIC with IF clear, then run the unified dispatcher in
+//! one FIFO queue (Q=4), one permanent gate set, one arming,
+//! boot as `sti; hlt` idle. Scenario classes (ADR-098):
+//! validation (`demo`) runs the four schedpol kernel test
+//! workers plus embedded init (entity 5) under the bounded
+//! 1024-tick watchdog with exact counters; operational
+//! (`serial` production, `shutdown`/`reboot` diagnostic)
+//! runs no test workers (init is entity 1, no worker stacks
+//! claimed, retained stack window carries only its guard),
+//! no tick/dispatch cap, indefinite idle for a late operator
+//! command, and a progress-based watchdog. Controlled stop:
+//! initial count 0, LVTT masked, IF clear, final audit, and
+//! return to `terminal_checks::finalize_bootstrap` (one
+//! terminal path). Window, gates, arena and table frames
+//! stay retained (`retained=1`); only the tick stops. Every
+//! failure is classed `[RT-FAIL]`, retained, and halts in
+//! place: post-commit there is no rollback. Init fault
+//! records `terminal=kill` (no restart), non-zero exit
+//! `terminal=fail`, watchdog expiry `terminal=watchdog`; the
+//! checker rejects all three. The recorded power request is
+//! handed to `terminal_checks` for the finalize mechanism.
 //!
-//! Timing evidence is count-based only: tick/EOI/ISR identities,
-//! classification sum, preemption floors, sleep lower bounds and
-//! the 1024-tick watchdog cap. No elapsed-time bound is asserted.
+//! Timing evidence is count-based only: tick/EOI/ISR
+//! identities, classification sum, preemption floors and
+//! sleep lower bounds. No elapsed-time bound is asserted.
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -59,6 +61,18 @@ const ARENA_BYTES: usize = (ARENA_FRAMES * PAGE_BYTES) as usize;
 /// one trailing guard, all non-present.
 const STACK_WINDOW_BASE: u64 = 0xffff_fe02_0000_0000;
 const STACK_SLOT_BYTES: u64 = 20 * 1024;
+/// Scenario class resolved once in build.rs (ADR-098).
+const VALIDATION: bool = cfg!(zyros_validation);
+const WORKERS: u64 = crate::runtime::workers_for(VALIDATION);
+/// Record mode name: production / diagnostic / validation.
+const MODE: &str = if VALIDATION {
+    "validation"
+} else if cfg!(any(zyros_shutdown, zyros_reboot)) {
+    "diagnostic"
+} else {
+    "production"
+};
+const WATCHDOG: &str = if VALIDATION { "bounded" } else { "progress" };
 const PRESENT: u64 = 1 << 0;
 const WRITABLE: u64 = 1 << 1;
 const NX_BIT: u64 = 1 << 63;
@@ -179,7 +193,7 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         gate_retained_addresses,
         apic_resources,
     } = inputs;
-    let mut model = RuntimeModel::new();
+    let mut model = RuntimeModel::for_scenario(VALIDATION);
     if activation::interrupts_enabled() {
         fail("audit", 0);
     }
@@ -252,11 +266,11 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (" table_frames=", 5),
         (" buddy_free_before=", buddy_free_before),
         (" buddy_alloc_before=", buddy_alloc_before),
-        (" workers=", crate::runtime::WORKERS),
+        (" workers=", WORKERS),
         (" users=", crate::runtime::USERS),
-        (" entities=", crate::runtime::ENTITIES),
+        (" entities=", WORKERS + crate::runtime::USERS),
         (" quantum=", crate::runtime::QUANTUM_TICKS),
-        (" tick_cap=", crate::runtime::TICK_CAP),
+        (" tick_cap=", crate::runtime::tick_cap_for(VALIDATION)),
         (" init_pid=", crate::runtime::INIT_PID),
         (" init_frames=", crate::runtime::INIT_FRAMES),
     ] {
@@ -267,6 +281,10 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
     serial::write_hex_u64(APIC_MMIO_WINDOW_BASE);
     serial::write_str(" stack_window=");
     serial::write_hex_u64(STACK_WINDOW_BASE);
+    serial::write_str(" mode=");
+    serial::write_str(MODE);
+    serial::write_str(" watchdog=");
+    serial::write_str(WATCHDOG);
     serial::write_str(" if=0\r\n");
 
     // Preflight on the production root: both windows and every
@@ -287,7 +305,7 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         APIC_MMIO_WINDOW_BASE,
         APIC_MMIO_WINDOW_BASE + PAGE_BYTES,
         STACK_WINDOW_BASE,
-        STACK_WINDOW_BASE + crate::runtime::WORKERS * STACK_SLOT_BYTES,
+        STACK_WINDOW_BASE + WORKERS * STACK_SLOT_BYTES,
     ] {
         match inspector.translate(VirtualAddress::new(address)) {
             Ok(None) => {}
@@ -440,7 +458,7 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         masked_lvt: u64,
         svr_writes: u64,
         closure_latched: u64,
-        gate_snapshot: (u32, u32, u32, u32, u32),
+        gate_snapshot: (u64, u64, u64, u64, u32),
         load_before: u32,
         load_after: u32,
     }
@@ -456,9 +474,11 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
     });
 
     let mut publish_stacks = |stack_physical: &[u64; 4]| -> bool {
-        // Offline guarded-stack subtree, then one atomic PDPT CAS.
+        // Offline guarded-stack subtree, then one atomic PDPT
+        // CAS. Operationally WORKERS is 0: the subtree is
+        // published with no stack leaves, guard only.
         write_entry(hhdm_offset, pd_stack, 0, pt_stack | TABLE_ENTRY_FLAGS);
-        for (slot, &physical) in stack_physical.iter().enumerate() {
+        for (slot, &physical) in stack_physical.iter().enumerate().take(WORKERS as usize) {
             for page in 0..4u64 {
                 let index = slot * 5 + 1 + page as usize;
                 write_entry(
@@ -472,12 +492,12 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         if !publish_entry(direct_map, pdpt, 8, pd_stack | TABLE_ENTRY_FLAGS) {
             return false;
         }
-        let window_pages = crate::runtime::WORKERS * 5 + 1;
+        let window_pages = WORKERS * 5 + 1;
         for page in 0..window_pages {
             invlpg(STACK_WINDOW_BASE + page * PAGE_BYTES);
         }
         // Audit: guard leaves absent, stack leaves exact.
-        for slot in 0..crate::runtime::WORKERS {
+        for slot in 0..WORKERS {
             let guard = STACK_WINDOW_BASE + slot * STACK_SLOT_BYTES;
             match inspector.translate(VirtualAddress::new(guard)) {
                 Ok(None) => {}
@@ -497,7 +517,7 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
             }
         }
         match inspector.translate(VirtualAddress::new(
-            STACK_WINDOW_BASE + crate::runtime::WORKERS * STACK_SLOT_BYTES,
+            STACK_WINDOW_BASE + WORKERS * STACK_SLOT_BYTES,
         )) {
             Ok(None) => true,
             _ => false,
@@ -583,9 +603,17 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         }
         serial::write_str("[RT-LIVE] lvtt=");
         serial::write_dec_u64(u64::from(UNMASKED));
-        serial::write_str(
-            " vector=64 spurious_vector=255 syscall_vector=128 quantum=4 workers=4 users=1 entities=5 tick_cap=1024 masked_lvt=",
-        );
+        serial::write_str(" vector=64 spurious_vector=255 syscall_vector=128 quantum=4 workers=");
+        serial::write_dec_u64(WORKERS);
+        serial::write_str(" users=1 entities=");
+        serial::write_dec_u64(WORKERS + 1);
+        serial::write_str(" tick_cap=");
+        serial::write_dec_u64(crate::runtime::tick_cap_for(VALIDATION));
+        serial::write_str(" mode=");
+        serial::write_str(MODE);
+        serial::write_str(" watchdog=");
+        serial::write_str(WATCHDOG);
+        serial::write_str(" masked_lvt=");
         serial::write_dec_u64(state.masked_lvt);
         serial::write_str(" svr_writes=");
         serial::write_dec_u64(state.svr_writes);
@@ -648,13 +676,16 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         + snapshot.user_quantum_ticks
         + snapshot.user_preempt_ticks
         + snapshot.idle_ticks;
+    if snapshot.workers != WORKERS || snapshot.validation != VALIDATION {
+        fail("accounting", snapshot.workers);
+    }
     if snapshot.terminal == 0 {
         if spurious != 0
-            || u64::from(ticks) >= crate::runtime::TICK_CAP
+            || (VALIDATION && ticks >= crate::runtime::TICK_CAP)
             || eois != ticks
             || isr_evidence != ticks
             || need_resched != 0
-            || classified != u64::from(ticks)
+            || classified != ticks
             || snapshot.dispatcher_ticks != 0
             || snapshot.irq_ticks != 0
         {
@@ -667,24 +698,29 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (TickClass::UserPreempt, snapshot.user_preempt_ticks),
         (TickClass::Idle, snapshot.idle_ticks),
     ] {
-        for _ in 0..count {
-            if state.model.tick(class).is_err() {
-                fail("tick-cap", u64::from(ticks));
-            }
+        if state.model.tick_batch(class, count).is_err() {
+            fail("tick-cap", ticks);
         }
     }
     // Worker wake evidence replayed from the engine wake
-    // sequence (tick handler never logs).
+    // sequence (tick handler never logs). Validation only:
+    // operationally there are no workers and the sequence
+    // must be exactly zero, with no [RT-WAKE] records.
+    let wake_count = (WORKERS * 2) as usize;
     let mut sequence = snapshot.wake_sequence;
     let mut wake_ids = [0u64; 8];
-    for index in (0..8).rev() {
+    for index in (0..wake_count).rev() {
         wake_ids[index] = sequence % 10;
         sequence /= 10;
     }
-    if sequence != 0 || wake_ids.iter().any(|&id| id == 0 || id > 4) {
+    if sequence != 0
+        || wake_ids[..wake_count]
+            .iter()
+            .any(|&id| id == 0 || id > WORKERS)
+    {
         fail("accounting", snapshot.wake_sequence);
     }
-    for (index, id) in wake_ids.iter().enumerate() {
+    for (index, id) in wake_ids[..wake_count].iter().enumerate() {
         serial::write_str("[RT-WAKE] seq=");
         serial::write_dec_u64(index as u64 + 1);
         serial::write_str(" id=");
@@ -698,6 +734,7 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
     };
     let buddy_delta = buddy_free_before - after.free_frames();
     let expected_delta = crate::runtime::expected_buddy_delta(
+        WORKERS,
         snapshot.store_dma_frames,
         snapshot.net_present,
         snapshot.net_dma_frames,
@@ -709,10 +746,12 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
     }
 
     let evidence = RuntimeEvidence {
-        ticks: u64::from(ticks),
-        eois: u64::from(eois),
-        isr_evidence: u64::from(isr_evidence),
-        spurious: u64::from(spurious),
+        workers: WORKERS,
+        validation: VALIDATION,
+        ticks,
+        eois,
+        isr_evidence,
+        spurious,
         kernel_worker_ticks: snapshot.kernel_worker_ticks,
         user_quantum_ticks: snapshot.user_quantum_ticks,
         user_preempt_ticks: snapshot.user_preempt_ticks,
@@ -791,7 +830,7 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         net_mac_queries: snapshot.net_mac_queries,
         net_dma_frames: snapshot.net_dma_frames,
         buddy_delta_frames: buddy_delta,
-        init_preemptions: snapshot.preempts[4],
+        init_preemptions: snapshot.preempts[WORKERS as usize],
         init_dispatches: snapshot.init_dispatches,
         init_syscalls: snapshot.init_syscalls,
         init_yields: snapshot.init_yields,
@@ -826,11 +865,11 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         _ => "fail",
     });
     serial::write_str(" ticks=");
-    serial::write_dec_u64(u64::from(ticks));
+    serial::write_dec_u64(ticks);
     for (key, value) in [
-        (" eois=", u64::from(eois)),
-        (" isr_evidence=", u64::from(isr_evidence)),
-        (" spurious=", u64::from(spurious)),
+        (" eois=", eois),
+        (" isr_evidence=", isr_evidence),
+        (" spurious=", spurious),
         (" kernel_worker_ticks=", snapshot.kernel_worker_ticks),
         (" user_quantum_ticks=", snapshot.user_quantum_ticks),
         (" user_preempt_ticks=", snapshot.user_preempt_ticks),
@@ -885,10 +924,10 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (" buddy_free_after=", after.free_frames()),
         (" buddy_delta=", buddy_delta),
         (" arena_frames=", ARENA_FRAMES),
-        (" stack_frames=", 16),
+        (" stack_frames=", WORKERS * 4),
         (" table_frames=", 5),
         (" init_frames=", crate::runtime::INIT_FRAMES),
-        (" guard_pages=", crate::runtime::GUARD_PAGES),
+        (" guard_pages=", crate::runtime::guard_pages_for(VALIDATION)),
         (" max_watermark=", snapshot.max_watermark),
         (" min_headroom=", snapshot.min_headroom),
         (" closure_latched=", state.closure_latched),
@@ -897,7 +936,7 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (" init_pid=", 1),
         (" init_exit_code=", snapshot.init_exit_code),
         (" init_faults=", snapshot.init_faults),
-        (" init_preemptions=", snapshot.preempts[4]),
+        (" init_preemptions=", snapshot.preempts[WORKERS as usize]),
         (" init_dispatches=", snapshot.init_dispatches),
         (" init_syscalls=", snapshot.init_syscalls),
         (" init_yields=", snapshot.init_yields),
@@ -982,6 +1021,10 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         serial::write_str(key);
         serial::write_dec_u64(value);
     }
+    serial::write_str(" mode=");
+    serial::write_str(MODE);
+    serial::write_str(" watchdog=");
+    serial::write_str(WATCHDOG);
     serial::write_str(" node_id=");
     serial::write_hex_u64(snapshot.node_id);
     serial::write_str(" init_root=");

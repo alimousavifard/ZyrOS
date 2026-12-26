@@ -72,7 +72,8 @@ RESULT_NET = re.compile(
     r"\[RT-RESULT\] terminal=clean .* buddy_delta=(\d+) .* "
     r"net_present=(\d+) net_tx=(\d+) net_rx=(\d+) "
     r"net_drops=(\d+) net_eperm=(\d+) net_status=(\d+) "
-    r"net_mac=(\d+) net_dma_frames=(\d+) node_id=")
+    r"net_mac=(\d+) net_dma_frames=(\d+) mode=\w+ "
+    r"watchdog=\w+ node_id=")
 NET_FRAME = re.compile(
     r"\[RT-NET-FRAME\] pid=(\d+) dir=(tx|rx) len=(\d+)")
 HARNESS_MAC = "52:54:00:12:34:56"

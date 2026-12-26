@@ -1,7 +1,8 @@
 # ADR-097: UDP echo and Node v0.1 demo gate (NW-04)
 
-Status: NW-04 candidate pending exact-commit CI (34
-profiles, version `0.2.0`). NW-03 is accepted: PR #35,
+Status: NW-04 accepted (PR #36, exact-commit CI
+green, merged to `main` as `2a8cd1f`, 34 profiles,
+version `0.2.0`). NW-03 is accepted: PR #35,
 exact-commit CI green (all 34 profiles), squash-merged
 to `main` as `25101b2`, version `0.1.0`. This package
 is based on `25101b2` and bundles that acceptance
@@ -154,10 +155,9 @@ valid UDP rx + echo tx, all 74 B) / x0 absent,
 queries 4, net_mac 2. Default (serial) ELF
 634,464 B, sha256
 `da80a41ccd99b657d1d0a34209717c287b25730fb356520c300bf5b2bef3b7d6`
-(local release build). Exact-commit CI with all 34
-profiles is required before accepting NW-04; local
-harness, replay, host-model and Python evidence is
-recorded in the PR description.
+(local release build). Accepted on exact-commit CI
+with all 34 profiles green (PR #36, merged
+`2a8cd1f`).
 
 ## Honest bounds
 

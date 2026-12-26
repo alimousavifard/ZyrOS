@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT OR Apache-2.0
 # Independent controls. The normal two-boot CI trace remains strict.
+# ADR-098: shutdown/reboot are diagnostic operational scenarios
+# (workers=0, entities=1, tick_cap=0, progress watchdog); the
+# shared operational checker verifies geometry and accounting.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
@@ -38,6 +41,24 @@ for action in shutdown reboot; do
   grep -Fq "[RT-POWER] request=$action " "$log"
   grep -Fq '[RT-STORE-FLUSH]' "$log"
   grep -Fq '[RT-RESULT] terminal=clean ' "$log"
+  grep -Fq 'workers=0 users=1 entities=1 quantum=4 tick_cap=0' "$log"
+  grep -Fq 'mode=diagnostic watchdog=progress' "$log"
+  grep -Fq '[RT-LOAD] id=1 kind=user_process pid=1 ' "$log"
+  if grep -Fq -e 'kind=kernel_worker' -e '[RT-WAKE]' "$log"; then
+    echo "diagnostic $action leaked validation workers" >&2
+    exit 1
+  fi
+  python3 - "$log" "$action" <<'PYEOF'
+import sys
+sys.path.insert(0, "scripts")
+from check_runtime_gate import check_operational
+serial = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+evidence = check_operational(serial, "diagnostic", sys.argv[2])
+print(f"diagnostic {sys.argv[2]} operational OK: "
+      f"ticks={evidence['ticks']} "
+      f"dispatches={evidence['dispatches']} "
+      f"buddy_delta={evidence['buddy_delta']}")
+PYEOF
   grep -Fq "ZYROS_BOOT_MESSAGE_COMPLETE" "$dbg"
   grep -Fq "$marker" "$dbg"
   if [[ "$action" == shutdown ]]; then

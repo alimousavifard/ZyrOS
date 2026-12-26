@@ -158,9 +158,15 @@ exact-commit CI green, squash-merged as `25101b2`.
 NW-04 (ADR-097), UDP echo against a deterministic
 loopback host peer with the operator `udp` command,
 ABI v0.10 versioned `net_status` counters and the
-Node v0.1 demo gate at version `0.2.0`, is the next
-candidate and awaits exact-commit CI; no TCP, DHCP,
-DNS, IPv6 or sockets.
+Node v0.1 demo gate at version `0.2.0`, is accepted:
+PR #36, exact-commit CI green, squash-merged as
+`2a8cd1f`; no TCP, DHCP, DNS, IPv6 or sockets.
+AD-05+06 (ADR-098), persistent runtime and
+production isolation — no kernel test workers, no
+tick/dispatch cap and a progress watchdog in the
+default serial boot, with the demo kept as the
+bounded exact-counter validation scenario — is the
+next candidate and awaits exact-commit CI.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.

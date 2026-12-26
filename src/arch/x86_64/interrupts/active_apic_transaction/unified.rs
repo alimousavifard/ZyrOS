@@ -38,10 +38,10 @@ const SVR_ENABLE: u32 = 0x1ff;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Snapshot {
-    pub(super) ticks: u32,
-    pub(super) eois: u32,
-    pub(super) spurious: u32,
-    pub(super) isr_evidence: u32,
+    pub(super) ticks: u64,
+    pub(super) eois: u64,
+    pub(super) spurious: u64,
+    pub(super) isr_evidence: u64,
     pub(super) need_resched: u32,
     pub(super) engine: model::UnifiedSnapshot,
 }
@@ -164,7 +164,7 @@ fn timing_failure(
 
 fn accounting_ok(snapshot: &Snapshot) -> bool {
     let e = &snapshot.engine;
-    let ticks = u64::from(snapshot.ticks);
+    let ticks = snapshot.ticks;
     let transitions_sum: u64 = e.transitions.iter().flatten().sum();
     let diagonal = e.transitions[0][0] + e.transitions[1][1] + e.transitions[2][2];
     e.abort == 0
@@ -453,25 +453,19 @@ pub(super) fn probe(
     }
     let class = if snapshot.spurious != 0 {
         Some(Class::Spurious)
-    } else if u64::from(snapshot.ticks) > model::TICK_CAP
-        || u64::from(snapshot.eois) > model::TICK_CAP
-    {
+    } else if snapshot.ticks > model::TICK_CAP || snapshot.eois > model::TICK_CAP {
         Some(Class::Duplicate)
     } else if snapshot.eois != snapshot.ticks {
         Some(Class::Eoi)
     } else if snapshot.isr_evidence != snapshot.ticks || snapshot.need_resched != 0 {
         Some(Class::IsrEvidence)
-    } else if snapshot.engine.abort != 0 || u64::from(snapshot.ticks) >= model::TICK_CAP {
+    } else if snapshot.engine.abort != 0 || snapshot.ticks >= model::TICK_CAP {
         Some(Class::TickCap)
     } else if !accounting_ok(&snapshot) {
         Some(Class::Accounting)
-    } else if let Some(class) = timing_failure(
-        u64::from(snapshot.ticks),
-        elapsed_min,
-        elapsed_max,
-        pred_min,
-        pred_max,
-    ) {
+    } else if let Some(class) =
+        timing_failure(snapshot.ticks, elapsed_min, elapsed_max, pred_min, pred_max)
+    {
         Some(class)
     } else if !state.baseline_equal {
         Some(Class::Baseline)
@@ -668,8 +662,8 @@ impl Failure {
         }
         let e = &self.snapshot.engine;
         for (key, value) in [
-            (" ticks=", u64::from(self.snapshot.ticks)),
-            (" eois=", u64::from(self.snapshot.eois)),
+            (" ticks=", self.snapshot.ticks),
+            (" eois=", self.snapshot.eois),
             (" spurious=", u64::from(self.snapshot.spurious)),
             (" isr_evidence=", u64::from(self.snapshot.isr_evidence)),
             (" dispatches=", e.dispatches),

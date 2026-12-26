@@ -188,7 +188,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             } else {
                 frame.rax = 0;
                 context.user_frames[slot] = frame;
-                let now = u64::from(exceptions::userpreempt::tick_cell());
+                let now = exceptions::userpreempt::tick_cell();
                 if context.table.sleep_current(id, now, ticks).is_err() {
                     fail("state", id);
                 }
@@ -205,7 +205,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                         frame.rdx,
                         frame.rdi,
                         frame.rsi,
-                        u64::from(exceptions::userpreempt::tick_cell()),
+                        exceptions::userpreempt::tick_cell(),
                     )
                     .is_err()
             {
@@ -219,7 +219,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                         frame.rdx,
                         frame.rdi,
                         frame.rsi,
-                        u64::from(exceptions::userpreempt::tick_cell()),
+                        exceptions::userpreempt::tick_cell(),
                     )
                     .unwrap_err();
                 context.supervisor.note_reject();
@@ -635,7 +635,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             } else if !recv_buffer_valid(context, root, frame.rdi) {
                 frame.rax = (-EFAULT) as u64;
             } else {
-                let now = u64::from(exceptions::userpreempt::tick_cell());
+                let now = exceptions::userpreempt::tick_cell();
                 let mut services = [(crate::process::ServiceState::Idle, 0u64); 5];
                 for (index, svc) in services.iter_mut().enumerate() {
                     let (state, _starts, restarts) = context
@@ -767,7 +767,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 }
                 context.net_recv_ptr = frame.rdi;
                 context.net_recv_pid = pid;
-                context.net_recv_deadline = u64::from(exceptions::userpreempt::tick_cell())
+                context.net_recv_deadline = exceptions::userpreempt::tick_cell()
                     + net_recv_deadline_ticks(frame.rdx).unwrap_or(64);
                 context.user_frames[slot] = frame;
                 if context.table.net_current(id).is_err() {
