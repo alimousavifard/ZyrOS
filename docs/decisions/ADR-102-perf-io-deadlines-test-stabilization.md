@@ -22,8 +22,12 @@ without phase data that gap was guesswork.
 
 ## Decision: PERF-04 deadlines and service progress
 
-- **I/O classes and deadlines** (`src/runtime.rs`
-  host model): `IoClass::{StoreWrite, StoreFlush,
+- **I/O classes and deadlines** (`src/unified.rs`
+  host model; the unified guest also compiles in the
+  isolated `unified-sched` profile, where
+  `crate::runtime` does not exist, so the trackers
+  live with the unified model, whose standalone
+  host tests cover them): `IoClass::{StoreWrite, StoreFlush,
   StoreStopFlush}` with tick deadlines 2048 / 4096 /
   4096 at the 1 ms tick. A single-sector write
   completes in a few ticks on a healthy device, so

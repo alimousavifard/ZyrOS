@@ -474,7 +474,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     context.perf_console_trace_bytes = serial::bytes_written();
                     // PERF-05: console-ready milestone.
                     context.phase.mark(
-                        crate::runtime::Phase::ConsoleReady,
+                        crate::unified::Phase::ConsoleReady,
                         context.perf_console_tick,
                     );
                 }
@@ -543,7 +543,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             } else {
                 // PERF-05: operator shutdown/reboot request.
                 context.phase.mark(
-                    crate::runtime::Phase::ShutdownRequest,
+                    crate::unified::Phase::ShutdownRequest,
                     exceptions::userpreempt::tick_cell(),
                 );
                 serial::write_str("[RT-POWER] request=");

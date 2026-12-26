@@ -228,8 +228,8 @@ struct UnifiedContext {
     /// PERF-04/05 (ADR-102): storage I/O deadline tracker
     /// and validation phase accounting (milestones,
     /// segment budgets, exact net-wait ticks).
-    io_tracker: crate::runtime::IoTracker,
-    phase: crate::runtime::PhaseTracker,
+    io_tracker: crate::unified::IoTracker,
+    phase: crate::unified::PhaseTracker,
     /// NV-07 storage: mounted tiny-filesystem state, the
     /// legacy virtio-blk device and the bounded request
     /// queue. Absent in the isolated profile.
@@ -1114,7 +1114,7 @@ fn poll_net_input(context: &mut UnifiedContext) {
     match delivered {
         Some(len) => {
             copyout(context, context.user_roots[slot], ptr, &buffer[..len]);
-            context.phase.mark(crate::runtime::Phase::NetFirstRx, now);
+            context.phase.mark(crate::unified::Phase::NetFirstRx, now);
             record_net_frame(pid, "rx", len as u64);
             context.user_frames[slot].rax = len as u64;
         }
@@ -2049,8 +2049,8 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
             perf_console_tick: 0,
             perf_console_dispatches: 0,
             perf_console_trace_bytes: 0,
-            io_tracker: crate::runtime::IoTracker::new(),
-            phase: crate::runtime::PhaseTracker::new(),
+            io_tracker: crate::unified::IoTracker::new(),
+            phase: crate::unified::PhaseTracker::new(),
             store: crate::storage::StoreState::mount(&crate::storage::MountScan {
                 best: None,
                 valid_slots: 0,
@@ -3158,8 +3158,8 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             perf_console_tick: 0,
             perf_console_dispatches: 0,
             perf_console_trace_bytes: 0,
-            io_tracker: crate::runtime::IoTracker::new(),
-            phase: crate::runtime::PhaseTracker::new(),
+            io_tracker: crate::unified::IoTracker::new(),
+            phase: crate::unified::PhaseTracker::new(),
             store: store_state,
             io: None,
             store_dev,
@@ -4035,39 +4035,39 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             io_timeouts: context.io_tracker.timeouts(),
             io_last_success_tick: context.io_tracker.last_success_any_tick(),
             phase_tick: [
-                context.phase.tick(crate::runtime::Phase::ConsoleReady),
-                context.phase.tick(crate::runtime::Phase::NetFirstRx),
+                context.phase.tick(crate::unified::Phase::ConsoleReady),
+                context.phase.tick(crate::unified::Phase::NetFirstRx),
                 context
                     .phase
-                    .tick(crate::runtime::Phase::StoreWriteComplete),
-                context.phase.tick(crate::runtime::Phase::ShutdownRequest),
+                    .tick(crate::unified::Phase::StoreWriteComplete),
+                context.phase.tick(crate::unified::Phase::ShutdownRequest),
             ],
             phase_duration: [
-                context.phase.duration(crate::runtime::Phase::ConsoleReady),
-                context.phase.duration(crate::runtime::Phase::NetFirstRx),
+                context.phase.duration(crate::unified::Phase::ConsoleReady),
+                context.phase.duration(crate::unified::Phase::NetFirstRx),
                 context
                     .phase
-                    .duration(crate::runtime::Phase::StoreWriteComplete),
+                    .duration(crate::unified::Phase::StoreWriteComplete),
                 context
                     .phase
-                    .duration(crate::runtime::Phase::ShutdownRequest),
+                    .duration(crate::unified::Phase::ShutdownRequest),
             ],
             phase_over_budget: [
                 u64::from(
                     context
                         .phase
-                        .over_budget(crate::runtime::Phase::ConsoleReady),
+                        .over_budget(crate::unified::Phase::ConsoleReady),
                 ),
-                u64::from(context.phase.over_budget(crate::runtime::Phase::NetFirstRx)),
+                u64::from(context.phase.over_budget(crate::unified::Phase::NetFirstRx)),
                 u64::from(
                     context
                         .phase
-                        .over_budget(crate::runtime::Phase::StoreWriteComplete),
+                        .over_budget(crate::unified::Phase::StoreWriteComplete),
                 ),
                 u64::from(
                     context
                         .phase
-                        .over_budget(crate::runtime::Phase::ShutdownRequest),
+                        .over_budget(crate::unified::Phase::ShutdownRequest),
                 ),
             ],
             net_wait_ticks: context.phase.net_wait_ticks(),

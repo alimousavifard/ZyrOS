@@ -10,8 +10,8 @@
 //! keep dispatching. The write -> flush transition
 //! completes the write and re-begins as `StoreFlush`.
 use super::*;
-use crate::runtime::IoClass;
 use crate::storage::{encode_record, BlockOp, Record};
+use crate::unified::IoClass;
 
 fn now() -> u64 {
     exceptions::userpreempt::tick_cell()
@@ -131,7 +131,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
             context.io_tracker.complete(now());
             context
                 .phase
-                .mark(crate::runtime::Phase::StoreWriteComplete, now());
+                .mark(crate::unified::Phase::StoreWriteComplete, now());
             context.store.commit_append(record);
             context.store.writes += 1;
             let note = record.note_bytes();
