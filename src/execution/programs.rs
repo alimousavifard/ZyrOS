@@ -71,19 +71,57 @@ zyros_init_blob_start:
         jne zyros_init_blob_bad
         or r15, 2
         mov qword ptr [r12 + 24], r15
-        // NW-02 ABI v0.8 probes: net_status (init-only)
-        // packs present|tx<<8|rx<<16|drops<<24; after the
-        // kernel ARP self-test that is exactly 0x10101 with
-        // a NIC and 0 without one (absent boot still
-        // passes). net_send/net_recv without GRANT_NET
-        // (init never touches frames) -> -EPERM.
+        // NW-04 ABI v0.10 versioned net_status probes
+        // (init-only): header (version 2 | present),
+        // then the full 64-bit tx/rx/drops counters.
+        // After the demo kernel ARP self-test tx=rx=1
+        // with a NIC; serial present and absent boots
+        // read zero counters (absent still passes). An
+        // unknown version is -EINVAL. net_send/net_recv
+        // without GRANT_NET (init never touches frames)
+        // -> -EPERM. Present flag at +192, expected
+        // tx/rx at +200.
         mov eax, {SYS_NET_STATUS}
+        mov edi, 2
+        xor esi, esi
         int 0x80
-        cmp rax, {EXPECTED_NET}
-        je zyros_init_blob_net_ok
+        mov rcx, rax
+        and rax, 1
+        mov qword ptr [r12 + 192], rax
+        shr rcx, 1
+        mov rax, 0x0100000000000000
+        cmp rcx, rax
+        jne zyros_init_blob_bad
+        .if {DEMO}
+        mov rax, qword ptr [r12 + 192]
+        .else
+        xor eax, eax
+        .endif
+        mov qword ptr [r12 + 200], rax
+        mov eax, {SYS_NET_STATUS}
+        mov edi, 2
+        mov esi, 1
+        int 0x80
+        cmp rax, qword ptr [r12 + 200]
+        jne zyros_init_blob_bad
+        mov eax, {SYS_NET_STATUS}
+        mov edi, 2
+        mov esi, 2
+        int 0x80
+        cmp rax, qword ptr [r12 + 200]
+        jne zyros_init_blob_bad
+        mov eax, {SYS_NET_STATUS}
+        mov edi, 2
+        mov esi, 3
+        int 0x80
         test rax, rax
         jne zyros_init_blob_bad
-zyros_init_blob_net_ok:
+        mov eax, {SYS_NET_STATUS}
+        mov edi, 99
+        xor esi, esi
+        int 0x80
+        cmp rax, -22
+        jne zyros_init_blob_bad
         mov eax, {SYS_NET_SEND}
         lea rdi, [r12 + 768]
         mov esi, 60
@@ -229,15 +267,8 @@ zyros_init_blob_fill:
         cmp rax, 2
         jb zyros_init_blob_bad
         mov qword ptr [r12 + 136], rax
-        mov eax, {SYS_RECV}
-        mov edi, 1
-        lea rsi, [r12 + 512]
-        mov edx, 128
-        int 0x80
-        cmp rax, 8
-        jne zyros_init_blob_bad
-        cmp byte ptr [r12 + 512], 0xa0
-        jne zyros_init_blob_bad
+        mov al, 0xa0
+        call zyros_init_blob_recv8
         cmp byte ptr [r12 + 513], 4
         jne zyros_init_blob_bad
         // Spawn ping/producer (image 4: send ch2, recv ch3 =
@@ -355,15 +386,8 @@ zyros_init_blob_oksvc:
         cmp rax, 2
         jb zyros_init_blob_bad
         mov qword ptr [r12 + 152], rax
-        mov eax, {SYS_RECV}
-        mov edi, 1
-        lea rsi, [r12 + 512]
-        mov edx, 128
-        int 0x80
-        cmp rax, 8
-        jne zyros_init_blob_bad
-        cmp byte ptr [r12 + 512], 0xb0
-        jne zyros_init_blob_bad
+        mov al, 0xb0
+        call zyros_init_blob_recv8
         mov rax, qword ptr [r12 + 152]
         cmp byte ptr [r12 + 513], al
         jne zyros_init_blob_bad
@@ -415,15 +439,8 @@ zyros_init_blob_oksvc_done:
         cmp rax, 2
         jb zyros_init_blob_bad
         mov qword ptr [r12 + 184], rax
-        mov eax, {SYS_RECV}
-        mov edi, 1
-        lea rsi, [r12 + 512]
-        mov edx, 128
-        int 0x80
-        cmp rax, 8
-        jne zyros_init_blob_bad
-        cmp byte ptr [r12 + 512], 0xd0
-        jne zyros_init_blob_bad
+        mov al, 0xd0
+        call zyros_init_blob_recv8
         mov rax, qword ptr [r12 + 184]
         cmp byte ptr [r12 + 513], al
         jne zyros_init_blob_bad
@@ -432,36 +449,16 @@ zyros_init_blob_oksvc_done:
         // Status data source: exact packed words (state |
         // restarts<<8 | starts<<16 | heartbeats<<24 |
         // last_status<<32).
-        mov eax, {SYS_SVC_STATUS}
-        mov edi, 1
-        int 0x80
-        mov rcx, 0x10e00030204
-        cmp rax, rcx
-        jne zyros_init_blob_bad
-        mov eax, {SYS_SVC_STATUS}
-        mov edi, 2
-        int 0x80
-        cmp rax, 0x2020103
-        jne zyros_init_blob_bad
-        mov eax, {SYS_SVC_STATUS}
-        mov edi, 3
-        int 0x80
-        mov rcx, 0x700010003
-        cmp rax, rcx
-        jne zyros_init_blob_bad
-        mov eax, {SYS_SVC_STATUS}
-        mov edi, 4
-        int 0x80
-        cmp rax, 0x10001
-        jne zyros_init_blob_bad
+        call zyros_init_blob_svc_status_exact
         // NV-06/NV-07/NV-08/NW-03 operator phase
         // (ADR-091/092/093/096). The boot is
         // non-terminating here: init parks in opcmd for
         // one console line at a time and executes the
         // parsed command until shutdown/reboot. Scripted
         // demo sequence: bogus, help, health, status,
-        // spawn, kill, net status, ping, kill net, ping,
-        // read note, write note hello-zyros, read note,
+        // spawn, kill, net status, ping, udp, kill net,
+        // ping, udp, read note, write note hello-zyros,
+        // read note,
         // shutdown. Serial takes the same commands live.
 zyros_init_blob_op_loop:
         mov eax, {SYS_OPCMD}
@@ -494,22 +491,18 @@ zyros_init_blob_op_loop:
         je zyros_init_blob_op_ping
         cmp rax, 12
         je zyros_init_blob_op_kill_net
+        cmp rax, 13
+        je zyros_init_blob_op_udp
         jmp zyros_init_blob_bad
 zyros_init_blob_op_unknown:
-        mov eax, {SYS_WRITE}
         lea rdi, [r12 + 1024]
         mov esi, 16
-        int 0x80
-        cmp rax, 16
-        jne zyros_init_blob_bad
+        call zyros_init_blob_write_exact
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_help:
-        mov eax, {SYS_WRITE}
         lea rdi, [r12 + 1152]
-        mov esi, 76
-        int 0x80
-        cmp rax, 76
-        jne zyros_init_blob_bad
+        mov esi, 80
+        call zyros_init_blob_write_exact
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_health:
         // Node health (NV-08): kernel formats the line
@@ -520,44 +513,17 @@ zyros_init_blob_op_health:
         int 0x80
         cmp rax, 127
         jne zyros_init_blob_bad
-        mov eax, {SYS_WRITE}
         lea rdi, [r12 + 768]
         mov esi, 127
-        int 0x80
-        cmp rax, 127
-        jne zyros_init_blob_bad
+        call zyros_init_blob_write_exact
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_status:
         // Re-verify the exact packed status words, then
         // report them to the operator through the console.
-        mov eax, {SYS_SVC_STATUS}
-        mov edi, 1
-        int 0x80
-        mov rcx, 0x10e00030204
-        cmp rax, rcx
-        jne zyros_init_blob_bad
-        mov eax, {SYS_SVC_STATUS}
-        mov edi, 2
-        int 0x80
-        cmp rax, 0x2020103
-        jne zyros_init_blob_bad
-        mov eax, {SYS_SVC_STATUS}
-        mov edi, 3
-        int 0x80
-        mov rcx, 0x700010003
-        cmp rax, rcx
-        jne zyros_init_blob_bad
-        mov eax, {SYS_SVC_STATUS}
-        mov edi, 4
-        int 0x80
-        cmp rax, 0x10001
-        jne zyros_init_blob_bad
-        mov eax, {SYS_WRITE}
+        call zyros_init_blob_svc_status_exact
         lea rdi, [r12 + 1280]
         mov esi, 82
-        int 0x80
-        cmp rax, 82
-        jne zyros_init_blob_bad
+        call zyros_init_blob_write_exact
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_spawn:
         // Operator-launched ELF workload, reaped exact.
@@ -573,12 +539,9 @@ zyros_init_blob_op_spawn:
         int 0x80
         cmp rax, 42
         jne zyros_init_blob_bad
-        mov eax, {SYS_WRITE}
         lea rdi, [r12 + 1408]
         mov esi, 15
-        int 0x80
-        cmp rax, 15
-        jne zyros_init_blob_bad
+        call zyros_init_blob_write_exact
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_kill:
         // Kill a supervised service (NV-08): killsvc
@@ -598,15 +561,8 @@ zyros_init_blob_op_kill_cycle:
         cmp rax, 2
         jb zyros_init_blob_bad
         mov qword ptr [r12 + 160], rax
-        mov eax, {SYS_RECV}
-        mov edi, 1
-        lea rsi, [r12 + 512]
-        mov edx, 128
-        int 0x80
-        cmp rax, 8
-        jne zyros_init_blob_bad
-        cmp byte ptr [r12 + 512], 0xc0
-        jne zyros_init_blob_bad
+        mov al, 0xc0
+        call zyros_init_blob_recv8
         mov rax, qword ptr [r12 + 160]
         cmp byte ptr [r12 + 513], al
         jne zyros_init_blob_bad
@@ -643,38 +599,20 @@ zyros_init_blob_op_kill_now:
         jne zyros_init_blob_bad
         jmp zyros_init_blob_op_kill_cycle
 zyros_init_blob_op_kill_done:
-        mov eax, {SYS_WRITE}
         lea rdi, [r12 + 1536]
         mov esi, 29
-        int 0x80
-        cmp rax, 29
-        jne zyros_init_blob_bad
+        call zyros_init_blob_write_exact
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_net_status:
         // Net status (NW-03): request op 1 on channel 3,
         // reply [0xe1, present, mac0..mac5] on channel 1;
         // format the template at +1920 into +768 with the
         // exact MAC hex and present digit, write it out.
-        mov byte ptr [r12 + 256], 0xe0
-        mov byte ptr [r12 + 257], 1
         mov dword ptr [r12 + 258], 0
-        mov word ptr [r12 + 262], 0
-        mov eax, {SYS_SEND}
-        mov edi, 3
-        lea rsi, [r12 + 256]
-        mov edx, 8
-        int 0x80
-        cmp rax, 8
-        jne zyros_init_blob_bad
-        mov eax, {SYS_RECV}
-        mov edi, 1
-        lea rsi, [r12 + 512]
-        mov edx, 128
-        int 0x80
-        cmp rax, 8
-        jne zyros_init_blob_bad
-        cmp byte ptr [r12 + 512], 0xe1
-        jne zyros_init_blob_bad
+        mov al, 1
+        call zyros_init_blob_net_req
+        mov al, 0xe1
+        call zyros_init_blob_recv8
         cmp byte ptr [r12 + 513], 1
         ja zyros_init_blob_bad
         xor ecx, ecx
@@ -713,12 +651,9 @@ zyros_init_blob_net_lo_store:
         mov al, byte ptr [r12 + 513]
         add al, 48
         mov byte ptr [r12 + 828], al
-        mov eax, {SYS_WRITE}
         lea rdi, [r12 + 768]
         mov esi, 62
-        int 0x80
-        cmp rax, 62
-        jne zyros_init_blob_bad
+        call zyros_init_blob_write_exact
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_ping:
         // Ping (NW-03): parse the dotted quad after
@@ -752,25 +687,10 @@ zyros_init_blob_ping_octet_done:
         inc r8
         jmp zyros_init_blob_ping_octet
 zyros_init_blob_ping_send:
-        mov byte ptr [r12 + 256], 0xe0
-        mov byte ptr [r12 + 257], 2
-        mov word ptr [r12 + 262], 0
-        mov eax, {SYS_SEND}
-        mov edi, 3
-        lea rsi, [r12 + 256]
-        mov edx, 8
-        int 0x80
-        cmp rax, 8
-        jne zyros_init_blob_bad
-        mov eax, {SYS_RECV}
-        mov edi, 1
-        lea rsi, [r12 + 512]
-        mov edx, 128
-        int 0x80
-        cmp rax, 8
-        jne zyros_init_blob_bad
-        cmp byte ptr [r12 + 512], 0xe2
-        jne zyros_init_blob_bad
+        mov al, 2
+        call zyros_init_blob_net_req
+        mov al, 0xe2
+        call zyros_init_blob_recv8
         cmp byte ptr [r12 + 515], 0
         jne zyros_init_blob_bad
         cmp byte ptr [r12 + 513], 4
@@ -779,22 +699,16 @@ zyros_init_blob_ping_send:
         jne zyros_init_blob_bad
         cmp byte ptr [r12 + 514], 0
         jne zyros_init_blob_bad
-        mov eax, {SYS_WRITE}
         lea rdi, [r12 + 2176]
         mov esi, 33
-        int 0x80
-        cmp rax, 33
-        jne zyros_init_blob_bad
+        call zyros_init_blob_write_exact
         jmp zyros_init_blob_op_loop
 zyros_init_blob_ping_ok:
         cmp byte ptr [r12 + 514], 1
         jne zyros_init_blob_bad
-        mov eax, {SYS_WRITE}
         lea rdi, [r12 + 2048]
         mov esi, 33
-        int 0x80
-        cmp rax, 33
-        jne zyros_init_blob_bad
+        call zyros_init_blob_write_exact
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_kill_net:
         // Kill netsvc (NW-03): terminate, reap 265, sleep
@@ -824,39 +738,64 @@ zyros_init_blob_op_kill_net:
         cmp rax, 2
         jb zyros_init_blob_bad
         mov qword ptr [r12 + 184], rax
-        mov eax, {SYS_RECV}
-        mov edi, 1
-        lea rsi, [r12 + 512]
-        mov edx, 128
-        int 0x80
-        cmp rax, 8
-        jne zyros_init_blob_bad
-        cmp byte ptr [r12 + 512], 0xd0
-        jne zyros_init_blob_bad
+        mov al, 0xd0
+        call zyros_init_blob_recv8
         mov rax, qword ptr [r12 + 184]
         cmp byte ptr [r12 + 513], al
         jne zyros_init_blob_bad
-        mov eax, {SYS_WRITE}
         lea rdi, [r12 + 2304]
         mov esi, 33
-        int 0x80
-        cmp rax, 33
-        jne zyros_init_blob_bad
+        call zyros_init_blob_write_exact
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_op_udp:
+        // UDP echo (NW-04): announce readiness first so
+        // a host peer knows the service is about to
+        // wait on port 7777, then request op 4 on
+        // channel 3; reply [0xe3, echoes, present,
+        // drops] on channel 1. The result line patches
+        // the echoes/drops digits into the template at
+        // +2560 (drops saturate at 9 in the line; the
+        // demo checker pins the exact 4/4 drops=4
+        // present and 0/4 drops=0 absent shapes).
+        lea rdi, [r12 + 2432]
+        mov esi, 32
+        call zyros_init_blob_write_exact
+        mov dword ptr [r12 + 258], 0
+        mov al, 4
+        call zyros_init_blob_net_req
+        mov al, 0xe3
+        call zyros_init_blob_recv8
+        cmp byte ptr [r12 + 513], 4
+        ja zyros_init_blob_bad
+        cmp byte ptr [r12 + 514], 1
+        ja zyros_init_blob_bad
+        xor ecx, ecx
+zyros_init_blob_udp_copy:
+        mov al, byte ptr [r12 + rcx + 2560]
+        mov byte ptr [r12 + rcx + 768], al
+        inc rcx
+        cmp rcx, 24
+        jne zyros_init_blob_udp_copy
+        mov al, byte ptr [r12 + 513]
+        add al, 48
+        mov byte ptr [r12 + 780], al
+        movzx eax, byte ptr [r12 + 515]
+        cmp eax, 9
+        jbe zyros_init_blob_udp_drops
+        mov eax, 9
+zyros_init_blob_udp_drops:
+        add al, 48
+        mov byte ptr [r12 + 790], al
+        lea rdi, [r12 + 768]
+        mov esi, 24
+        call zyros_init_blob_write_exact
         jmp zyros_init_blob_op_loop
 zyros_init_blob_stop_net:
         // Clean netsvc stop before power: request op 3 on
         // channel 3, reap exit 0 (supervisor: stopped).
-        mov byte ptr [r12 + 256], 0xe0
-        mov byte ptr [r12 + 257], 3
         mov dword ptr [r12 + 258], 0
-        mov word ptr [r12 + 262], 0
-        mov eax, {SYS_SEND}
-        mov edi, 3
-        lea rsi, [r12 + 256]
-        mov edx, 8
-        int 0x80
-        cmp rax, 8
-        jne zyros_init_blob_bad
+        mov al, 3
+        call zyros_init_blob_net_req
         mov rdi, qword ptr [r12 + 184]
         mov eax, {SYS_WAIT}
         int 0x80
@@ -886,12 +825,9 @@ zyros_init_blob_note_store:
         int 0x80
         cmp rax, qword ptr [r12 + 168]
         jne zyros_init_blob_bad
-        mov eax, {SYS_WRITE}
         lea rdi, [r12 + 1664]
         mov esi, 13
-        int 0x80
-        cmp rax, 13
-        jne zyros_init_blob_bad
+        call zyros_init_blob_write_exact
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_read_note:
         // Reply buffer at +768: "note: " prefix, note bytes
@@ -919,12 +855,9 @@ zyros_init_blob_op_read_note:
         jne zyros_init_blob_bad
         jmp zyros_init_blob_op_loop
 zyros_init_blob_note_empty:
-        mov eax, {SYS_WRITE}
         lea rdi, [r12 + 1792]
         mov esi, 12
-        int 0x80
-        cmp rax, 12
-        jne zyros_init_blob_bad
+        call zyros_init_blob_write_exact
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_reboot:
         call zyros_init_blob_stop_net
@@ -943,12 +876,9 @@ zyros_init_blob_op_shutdown:
         jne zyros_init_blob_bad
 zyros_init_blob_op_stop:
         // Final console write, shutdown message, reap console.
-        mov eax, {SYS_WRITE}
         lea rdi, [r12 + 96]
         mov esi, 17
-        int 0x80
-        cmp rax, 17
-        jne zyros_init_blob_bad
+        call zyros_init_blob_write_exact
         mov byte ptr [r12 + 256], 0xff
         mov eax, {SYS_SEND}
         xor edi, edi
@@ -969,6 +899,80 @@ zyros_init_blob_op_stop:
         xor edi, edi
         int 0x80
         ud2
+// NW-04 blob-space work: the demo init blob had only
+// single-digit spare bytes in its one code page, so
+// the repeated exact-write and svc_status sequences
+// are subroutines instead of inline copies. This is
+// the honest fix: same syscalls, same exact checks,
+// one copy each, and the UDP handler fits the page
+// with spare bytes to spare (measured in ADR-097).
+// write_exact: rdi = ptr, esi = len; the write must
+// return exactly len (rsi survives the syscall frame).
+zyros_init_blob_write_exact:
+        mov eax, {SYS_WRITE}
+        int 0x80
+        cmp rax, rsi
+        jne zyros_init_blob_bad
+        ret
+// svc_status_exact: the four exact packed status
+// words (state | restarts<<8 | starts<<16 |
+// heartbeats<<24 | last_status<<32).
+zyros_init_blob_svc_status_exact:
+        mov eax, {SYS_SVC_STATUS}
+        mov edi, 1
+        int 0x80
+        mov rcx, 0x10e00030204
+        cmp rax, rcx
+        jne zyros_init_blob_bad
+        mov eax, {SYS_SVC_STATUS}
+        mov edi, 2
+        int 0x80
+        cmp rax, 0x2020103
+        jne zyros_init_blob_bad
+        mov eax, {SYS_SVC_STATUS}
+        mov edi, 3
+        int 0x80
+        mov rcx, 0x700010003
+        cmp rax, rcx
+        jne zyros_init_blob_bad
+        mov eax, {SYS_SVC_STATUS}
+        mov edi, 4
+        int 0x80
+        cmp rax, 0x10001
+        jne zyros_init_blob_bad
+        ret
+// recv8: al = expected tag; receive one exact
+// 8-byte message on channel 1 into +512 and verify
+// its tag byte. The tag rides in a data slot across
+// the syscall.
+zyros_init_blob_recv8:
+        mov byte ptr [r12 + 208], al
+        mov eax, {SYS_RECV}
+        mov edi, 1
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 8
+        jne zyros_init_blob_bad
+        mov al, byte ptr [r12 + 208]
+        cmp byte ptr [r12 + 512], al
+        jne zyros_init_blob_bad
+        ret
+// net_req: al = netsvc request op; send the exact
+// 8-byte [0xe0, op, ..] request on channel 3 (the
+// caller sets bytes +258..+261: ping target or zero).
+zyros_init_blob_net_req:
+        mov byte ptr [r12 + 256], 0xe0
+        mov byte ptr [r12 + 257], al
+        mov word ptr [r12 + 262], 0
+        mov eax, {SYS_SEND}
+        mov edi, 3
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, 8
+        jne zyros_init_blob_bad
+        ret
 zyros_init_blob_compute:
         mov rcx, r15
 zyros_init_blob_chunk:
@@ -1000,7 +1004,6 @@ zyros_init_blob_end:
     .previous
     "#,
     DEMO = const cfg!(zyros_demo) as u8,
-    EXPECTED_NET = const if cfg!(zyros_demo) {0x10101u64}else{1u64},
     SYS_GETPID = const zyros_abi::SYS_GETPID,
     SYS_KILL = const zyros_abi::SYS_KILL,
     SYS_NET_RECV = const zyros_abi::SYS_NET_RECV,
@@ -1184,25 +1187,34 @@ zyros_waiter_blob_end:
     SYS_SEND = const zyros_abi::SYS_SEND,
 );
 
-// NW-03 net service blob (image 10, netsvc): supervised
-// ring-3 ARP + ICMP echo stack over the NW-02 frame pipe.
-// Data slots: +0 magic, +8 pid, +56 seq, +64 replies,
-// +72 drops, +80 present, +88 MAC, +96 cached gateway
-// MAC, +104 target IP, +112 arp_ok, +128 cached IP,
-// +136 cache valid, +144 rx len, +256 IPC send, +512 IPC
-// recv, +1024 frame buffer. Bring-up: net_mac (absent is
-// a classed -ENOENT), gratuitous ARP when present, ack
-// [0xd0, pid, present] on channel 1. Requests on channel
-// 3: op 1 status -> [0xe1, present, mac..], op 2 ping ->
-// ARP resolve (4-entry model cache reduced to the single
-// gateway slot this service needs, exact counters) plus
-// 4 ICMP echoes with id/seq/payload/checksum validation,
-// reply [0xe2, replies, arp_ok, drops]; op 3 stop ->
-// exit 0. Inbound ARP/ICMP echo requests addressed to
-// the node are answered while a ping is in flight; other
-// frames are classed drops counted in the reply. Frame
-// waits block in net_recv (dispatcher poll + deadline),
-// never poll/yield.
+// NW-03/NW-04 net service blob (image 10, netsvc):
+// supervised ring-3 ARP + ICMP + UDP echo stack over
+// the NW-02 frame pipe. Data slots: +0 magic, +8 pid,
+// +56 seq, +64 replies, +72 drops, +80 present, +88
+// MAC, +96 cached gateway MAC, +104 target IP, +112
+// arp_ok, +128 cached IP, +136 cache valid, +144 rx
+// len, +152/+160 swap temps, +168 net_recv deadline,
+// +176 udp echoes, +184 drops at op start, +256 IPC
+// send / UDP pseudo-header scratch, +512 IPC recv,
+// +1024 frame buffer. Bring-up: net_recv deadline
+// bound probe (-EINVAL above 512 ticks, both NIC
+// classes), net_mac (absent is a classed -ENOENT),
+// gratuitous ARP when present, ack [0xd0, pid,
+// present] on channel 1. Requests on channel 3: op 1
+// status -> [0xe1, present, mac..], op 2 ping -> ARP
+// resolve (4-entry model cache reduced to the single
+// gateway slot this service needs, exact counters)
+// plus 4 ICMP echoes with id/seq/payload/checksum
+// validation, reply [0xe2, replies, arp_ok,
+// drops_delta]; op 4 udp -> echo 4 exact datagrams
+// addressed to port 7777, reply [0xe3, echoes,
+// present, drops_delta]; op 3 stop -> exit 0. Inbound
+// ARP/ICMP echo requests addressed to the node are
+// answered while a ping or udp wait is in flight;
+// other frames are classed drops counted in the
+// reply delta. Frame waits block in net_recv
+// (dispatcher poll + deadline: 64 ticks ping, 512
+// udp), never poll/yield.
 #[cfg(zyros_runtime)]
 core::arch::global_asm!(
     r#"
@@ -1219,6 +1231,17 @@ zyros_net_blob_start:
         mov eax, {SYS_GETPID}
         int 0x80
         cmp rax, r13
+        jne zyros_net_blob_bad
+        // ABI v0.10 deadline bound probe: 513 ticks is
+        // -EINVAL for the grant holder in both NIC
+        // classes (argument validation precedes the
+        // absent class); no park, no frame consumed.
+        mov eax, {SYS_NET_RECV}
+        lea rdi, [r12 + 1024]
+        mov esi, 1514
+        mov edx, 513
+        int 0x80
+        cmp rax, -22
         jne zyros_net_blob_bad
         // net_mac: packed MAC, or -ENOENT when zyros_net_blob_absent.
         mov eax, {SYS_NET_MAC}
@@ -1284,6 +1307,8 @@ zyros_net_blob_req_loop:
         je zyros_net_blob_op_ping
         cmp byte ptr [r12 + 513], 3
         je zyros_net_blob_op_stop
+        cmp byte ptr [r12 + 513], 4
+        je zyros_net_blob_op_udp
         jmp zyros_net_blob_bad
 zyros_net_blob_op_stop:
         xor eax, eax
@@ -1309,6 +1334,9 @@ zyros_net_blob_op_ping:
         mov dword ptr [r12 + 104], eax
         mov qword ptr [r12 + 64], 0
         mov qword ptr [r12 + 112], 0
+        mov qword ptr [r12 + 168], 64
+        mov rax, qword ptr [r12 + 72]
+        mov qword ptr [r12 + 184], rax
         cmp qword ptr [r12 + 80], 0
         je zyros_net_blob_ping_reply
         // ARP cache hit for this target?
@@ -1389,6 +1417,7 @@ zyros_net_blob_ping_reply:
         mov rax, qword ptr [r12 + 112]
         mov byte ptr [r12 + 258], al
         mov rax, qword ptr [r12 + 72]
+        sub rax, qword ptr [r12 + 184]
         mov byte ptr [r12 + 259], al
         mov dword ptr [r12 + 260], 0
         mov eax, {SYS_SEND}
@@ -1400,12 +1429,228 @@ zyros_net_blob_ping_reply:
         jne zyros_net_blob_bad
         jmp zyros_net_blob_req_loop
 
-// Blocking net_recv into frame buffer; rax = len or errno.
+zyros_net_blob_op_udp:
+        // UDP echo (NW-04): wait for 4 exact datagrams
+        // to port 7777 (payload magic + seq digit +
+        // pattern, checksums verified) and echo each
+        // byte-exact. The 512-tick deadline lets a host
+        // peer react to the operator ready line; each
+        // frame wait is still one net-block transition.
+        // Malformed datagrams and other frames are
+        // classed drops in the reply delta; inbound
+        // ARP/ICMP requests are answered meanwhile.
+        mov qword ptr [r12 + 176], 0
+        mov qword ptr [r12 + 168], 512
+        mov rax, qword ptr [r12 + 72]
+        mov qword ptr [r12 + 184], rax
+        cmp qword ptr [r12 + 80], 0
+        je zyros_net_blob_udp_reply
+        mov qword ptr [r12 + 56], 1
+zyros_net_blob_udp_recv:
+        call zyros_net_blob_net_recv_frame
+        cmp rax, -11
+        je zyros_net_blob_udp_reply
+        test rax, rax
+        js zyros_net_blob_bad
+        mov qword ptr [r12 + 144], rax
+        call zyros_net_blob_handle_udp_echo
+        test rax, rax
+        jne zyros_net_blob_udp_echoed
+        call zyros_net_blob_handle_inbound
+        jmp zyros_net_blob_udp_recv
+zyros_net_blob_udp_echoed:
+        inc qword ptr [r12 + 176]
+        inc qword ptr [r12 + 56]
+        cmp qword ptr [r12 + 56], 4
+        jbe zyros_net_blob_udp_recv
+zyros_net_blob_udp_reply:
+        mov byte ptr [r12 + 256], 0xe3
+        mov rax, qword ptr [r12 + 176]
+        mov byte ptr [r12 + 257], al
+        mov rax, qword ptr [r12 + 80]
+        mov byte ptr [r12 + 258], al
+        mov rax, qword ptr [r12 + 72]
+        sub rax, qword ptr [r12 + 184]
+        mov byte ptr [r12 + 259], al
+        mov dword ptr [r12 + 260], 0
+        mov eax, {SYS_SEND}
+        mov edi, 1
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, 8
+        jne zyros_net_blob_bad
+        jmp zyros_net_blob_req_loop
+
+// Blocking net_recv into frame buffer with the
+// deadline at +168; rax = len or errno.
 zyros_net_blob_net_recv_frame:
         mov eax, {SYS_NET_RECV}
         lea rdi, [r12 + 1024]
         mov esi, 1514
+        mov rdx, qword ptr [r12 + 168]
         int 0x80
+        ret
+
+// Awaited UDP echo datagram for the current seq?
+// Validate the exact 74-byte frame (Ethernet, IPv4,
+// UDP port 7777, both checksums, magic/seq/pattern
+// payload) before mutating anything; on success swap
+// MAC/IP/ports in place (payload untouched, so the
+// echo is byte-exact), recompute checksums and send.
+// rax=1 echoed, 0 not the awaited datagram (caller
+// classifies it through the inbound path).
+zyros_net_blob_handle_udp_echo:
+        lea rdi, [r12 + 1024]
+        cmp qword ptr [r12 + 144], 74
+        jne zyros_net_blob_udp_no
+        cmp word ptr [rdi + 12], 0x0008
+        jne zyros_net_blob_udp_no
+        mov rax, qword ptr [rdi]
+        mov rcx, qword ptr [r12 + 88]
+        shl rax, 16
+        shl rcx, 16
+        cmp rax, rcx
+        jne zyros_net_blob_udp_no
+        test byte ptr [rdi + 6], 1
+        jne zyros_net_blob_udp_no
+        cmp byte ptr [rdi + 14], 0x45
+        jne zyros_net_blob_udp_no
+        cmp word ptr [rdi + 16], 0x3c00
+        jne zyros_net_blob_udp_no
+        test byte ptr [rdi + 20], 0xbf
+        jne zyros_net_blob_udp_no
+        cmp byte ptr [rdi + 21], 0
+        jne zyros_net_blob_udp_no
+        cmp byte ptr [rdi + 22], 0
+        je zyros_net_blob_udp_no
+        cmp byte ptr [rdi + 23], 17
+        jne zyros_net_blob_udp_no
+        cmp dword ptr [rdi + 30], 0x0f02000a
+        jne zyros_net_blob_udp_no
+        cmp byte ptr [rdi + 26], 0
+        je zyros_net_blob_udp_no
+        cmp byte ptr [rdi + 26], 224
+        jae zyros_net_blob_udp_no
+        cmp dword ptr [rdi + 26], 0x0f02000a
+        je zyros_net_blob_udp_no
+        cmp word ptr [rdi + 34], 0
+        je zyros_net_blob_udp_no
+        cmp word ptr [rdi + 36], 0x611e
+        jne zyros_net_blob_udp_no
+        cmp word ptr [rdi + 38], 0x2800
+        jne zyros_net_blob_udp_no
+        // Payload: "ZYROS-UDP-ECHO-" + seq digit +
+        // pattern bytes 16..31 at +42.
+        mov rax, 0x44552d534f52595a
+        cmp qword ptr [rdi + 42], rax
+        jne zyros_net_blob_udp_no
+        mov rax, 0x2d4f4843452d50
+        mov rcx, qword ptr [rdi + 50]
+        shl rcx, 8
+        shr rcx, 8
+        cmp rcx, rax
+        jne zyros_net_blob_udp_no
+        mov rax, qword ptr [r12 + 56]
+        add rax, 48
+        cmp byte ptr [rdi + 57], al
+        jne zyros_net_blob_udp_no
+        xor ecx, ecx
+zyros_net_blob_udp_pattern:
+        lea rax, [rcx + 16]
+        cmp byte ptr [rdi + rcx + 58], al
+        jne zyros_net_blob_udp_no
+        inc rcx
+        cmp rcx, 16
+        jne zyros_net_blob_udp_pattern
+        // IPv4 header checksum must verify.
+        lea rsi, [rdi + 14]
+        mov ecx, 20
+        call zyros_net_blob_checksum
+        test rax, rax
+        jne zyros_net_blob_udp_no
+        lea rdi, [r12 + 1024]
+        // UDP checksum must verify when present (zero
+        // is accepted per RFC 768, NW-01 model). The
+        // pseudo-header scratch lives at +256.
+        cmp word ptr [rdi + 40], 0
+        je zyros_net_blob_udp_swap
+        call zyros_net_blob_udp_pseudo
+        lea rsi, [r12 + 256]
+        mov ecx, 52
+        call zyros_net_blob_checksum
+        test rax, rax
+        jne zyros_net_blob_udp_no
+        lea rdi, [r12 + 1024]
+zyros_net_blob_udp_swap:
+        mov eax, dword ptr [rdi + 6]
+        mov dword ptr [rdi], eax
+        mov ax, word ptr [rdi + 10]
+        mov word ptr [rdi + 4], ax
+        mov rax, qword ptr [r12 + 88]
+        mov qword ptr [rdi + 6], rax
+        mov word ptr [rdi + 12], 0x0008
+        mov eax, dword ptr [rdi + 26]
+        mov dword ptr [r12 + 152], eax
+        mov eax, dword ptr [rdi + 30]
+        mov dword ptr [rdi + 26], eax
+        mov eax, dword ptr [r12 + 152]
+        mov dword ptr [rdi + 30], eax
+        mov ax, word ptr [rdi + 34]
+        mov cx, word ptr [rdi + 36]
+        mov word ptr [rdi + 34], cx
+        mov word ptr [rdi + 36], ax
+        mov byte ptr [rdi + 22], 64
+        mov word ptr [rdi + 24], 0
+        lea rsi, [rdi + 14]
+        mov ecx, 20
+        call zyros_net_blob_checksum
+        xchg al, ah
+        lea rdi, [r12 + 1024]
+        mov word ptr [rdi + 24], ax
+        mov word ptr [rdi + 40], 0
+        call zyros_net_blob_udp_pseudo
+        lea rsi, [r12 + 256]
+        mov ecx, 52
+        call zyros_net_blob_checksum
+        xchg al, ah
+        test ax, ax
+        jne zyros_net_blob_udp_csum
+        mov ax, 0xffff
+zyros_net_blob_udp_csum:
+        lea rdi, [r12 + 1024]
+        mov word ptr [rdi + 40], ax
+        mov eax, {SYS_NET_SEND}
+        mov esi, 74
+        int 0x80
+        cmp rax, 74
+        jne zyros_net_blob_bad
+        mov eax, 1
+        ret
+zyros_net_blob_udp_no:
+        xor eax, eax
+        ret
+
+// Build the UDP pseudo-header + segment copy at +256
+// (52 bytes) from the frame at +1024 for checksum
+// verification/computation. Clobbers rax, rcx, rsi,
+// rdi.
+zyros_net_blob_udp_pseudo:
+        lea rdi, [r12 + 1024]
+        mov eax, dword ptr [rdi + 26]
+        mov dword ptr [r12 + 256], eax
+        mov eax, dword ptr [rdi + 30]
+        mov dword ptr [r12 + 260], eax
+        mov byte ptr [r12 + 264], 0
+        mov byte ptr [r12 + 265], 17
+        mov word ptr [r12 + 266], 0x2800
+        xor ecx, ecx
+zyros_net_blob_udp_pseudo_copy:
+        mov al, byte ptr [rdi + rcx + 34]
+        mov byte ptr [r12 + rcx + 268], al
+        inc rcx
+        cmp rcx, 40
+        jne zyros_net_blob_udp_pseudo_copy
         ret
 
 // Inbound frame that is not the awaited reply: answer an

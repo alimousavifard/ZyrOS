@@ -8,7 +8,7 @@ version = "0.8.0"
 
 [[package]]
 name = "zyros-kernel"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "zyros-abi",
  "zyros-memory-core",
@@ -16,4 +16,4 @@ dependencies = [
 
 [[package]]
 name = "zyros-memory-core"
-version = "0.1.0"
+version = "0.2.0"

@@ -2594,7 +2594,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             (1024u64, b"unknown command\n".as_slice()),
             (
                 1152,
-                b"commands: help health status spawn kill net ping read write reboot shutdown\n".as_slice(),
+                b"commands: help health status spawn kill net ping udp read write reboot shutdown\n".as_slice(),
             ),
             (
                 1280,
@@ -2612,6 +2612,8 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             (2048, b"ping: replies=4/4 arp=ok drops=0\n".as_slice()),
             (2176, b"ping: replies=0/4 arp=no drops=0\n".as_slice()),
             (2304, b"kill net: status=265 restarted=1\n".as_slice()),
+            (2432, b"udp: waiting port=7777 echoes=4\n".as_slice()),
+            (2560, b"udp: echoes=0/4 drops=0\n".as_slice()),
         ] {
             core::ptr::copy_nonoverlapping(
                 text.as_ptr(),

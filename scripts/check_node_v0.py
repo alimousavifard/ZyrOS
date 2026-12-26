@@ -32,7 +32,7 @@ HEALTH = re.compile(
 RESULT_NODE = re.compile(
     r"\[RT-RESULT\] terminal=clean .* node_health=1 "
     r"net_present=[01] net_tx=\d+ net_rx=\d+ net_drops=0 "
-    r"net_eperm=2 net_status=1 net_mac=2 net_dma_frames=\d+ "
+    r"net_eperm=2 net_status=4 net_mac=2 net_dma_frames=\d+ "
     r"node_id=(0x[0-9a-f]{16}) init_root=")
 
 
@@ -124,16 +124,20 @@ def check_boot(serial, boot_count, generated, first_read):
              "net status cmd"), "net status command"),
         (pos(serial, "[RT-OP-CMD] seq=8 cmd=ping", "ping cmd"),
          "ping command"),
-        (pos(serial, "[RT-OP-CMD] seq=9 cmd=kill-net",
+        (pos(serial, "[RT-OP-CMD] seq=9 cmd=udp", "udp cmd"),
+         "udp command"),
+        (pos(serial, "[RT-OP-CMD] seq=10 cmd=kill-net",
              "kill net cmd"), "kill net command"),
         (pos(serial, "kill net: status=265 restarted=1",
              "kill net reply"), "kill net reply"),
-        (pos(serial, "[RT-OP-CMD] seq=10 cmd=ping", "ping again"),
+        (pos(serial, "[RT-OP-CMD] seq=11 cmd=ping", "ping again"),
          "ping after restart"),
+        (pos(serial, "[RT-OP-CMD] seq=12 cmd=udp", "udp again"),
+         "udp after restart"),
         (pos(serial, first_read, "first note read"), "first note read"),
         (pos(serial, "[RT-STORE-WRITE]", "write note"), "write note"),
         (serial.rfind("note: hello-zyros"), "read note after write"),
-        (pos(serial, "[RT-OP-CMD] seq=14 cmd=shutdown", "shutdown cmd"),
+        (pos(serial, "[RT-OP-CMD] seq=16 cmd=shutdown", "shutdown cmd"),
          "shutdown"),
         (pos(serial, "[RT-POWER] request=shutdown", "power"), "power"),
         (result.start(), "terminal clean"),

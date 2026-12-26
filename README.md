@@ -27,7 +27,7 @@ We are building the foundations in the open and welcome people who want to help 
 
 > **Project stage:** Active experimental development. ZyrOS is not yet a production-ready desktop, mobile, or server operating system. The implementation status and validation boundaries are documented below.
 >
-> **Kernel package version:** `0.1.0`
+> **Kernel package version:** `0.2.0`
 
 ## Why ZyrOS?
 
@@ -94,9 +94,11 @@ NW-02 (ADR-095) is accepted (PR #33, exact-commit CI Run #459 green, merged `349
 
 AD-01 through AD-04 are accepted (PR #34, merged `9b7e299`): the runtime is separated from the demo scenario (`ZYROS_SCENARIO=serial|demo|shutdown|reboot`, serial is the default real runtime), PCI/VirtIO drivers are separated from boot, process/syscall/ABI/user-memory are split with the ABI in the `zyros-abi` crate, and storage I/O parks init while the dispatcher polls.
 
-NW-03 (ADR-096) is a candidate pending exact-commit CI: the supervised ring-3 `netsvc` runs ARP/ICMP over the frame pipe (ABI v0.9 `net_mac`, blocking `net_recv`), with `net status`, `ping 10.0.2.2` 4/4, `kill net` supervisor restart and ping 4/4 again in the scripted demo and over live serial input, and classed `present=0` / `0/4` behaviour with the Node v0 demo intact when the NIC is absent. There is no UDP, TCP, DHCP, DNS or socket API yet.
+NW-03 (ADR-096) is accepted (PR #35, exact-commit CI green, merged `25101b2`): the supervised ring-3 `netsvc` runs ARP/ICMP over the frame pipe (ABI v0.9 `net_mac`, blocking `net_recv`), with `net status`, `ping 10.0.2.2` 4/4, `kill net` supervisor restart and ping 4/4 again in the scripted demo and over live serial input, and classed `present=0` / `0/4` behaviour with the Node v0 demo intact when the NIC is absent.
 
-**What this does not mean:** ZyrOS is not yet a generally usable OS. A general filesystem, networking, drivers beyond the legacy virtio-blk node disk, essential platform services, the Intelligence Core runtime, Device Fabric runtime, and the production user experience remain significant work. QEMU validation is not broad physical-hardware compatibility.
+NW-04 (ADR-097) is a candidate pending exact-commit CI, at kernel package version `0.2.0`: UDP echo on guest port 7777 against a deterministic loopback host peer through QEMU `hostfwd` (byte-exact 32-byte proof payload, one malformed datagram classed as a drop before each valid one), the operator `udp` command proven before and after a `kill net` supervisor restart in both demo boots, ABI v0.10 versioned 64-bit `net_status` counters and a bounded `net_recv` deadline, a TX reap budget per poll, and the Node v0.1 two-boot demo gate (`scripts/check_node_v01.py`). There is no TCP, DHCP, DNS, IPv6 or socket API.
+
+**What this does not mean:** ZyrOS is not yet a generally usable OS. A general filesystem, general networking beyond the QEMU user-net ARP/ICMP/UDP-echo proof, drivers beyond the legacy virtio-blk node disk and virtio-net interface, essential platform services, the Intelligence Core runtime, Device Fabric runtime, and the production user experience remain significant work. QEMU validation is not broad physical-hardware compatibility.
 
 For exact accepted milestones, pending work, and evidence, see **[Current Engineering Status](docs/STATUS.md)**. For intended sequencing, see the **[Roadmap](docs/ROADMAP.md)**.
 

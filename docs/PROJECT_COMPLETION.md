@@ -2,7 +2,7 @@
 
 **Assessment baseline** — [Run 371](https://github.com/alimousavifard/ZyrOS/actions/runs/50653516581),
 `37415ea299afbfcce2a3b2866e9970b1f10fa748`, 2026-12-20.
-**Kernel package** — experimental 0.1.0.
+**Kernel package** — experimental 0.2.0.
 
 ## APIC progress through Run 371
 
@@ -149,8 +149,18 @@ track, is accepted: PR #32, exact-commit CI Run
 (ADR-095), the legacy virtio-net device plus
 grant-gated frame pipe with a raw ARP self-test in
 normal boot and an absent-NIC path that still passes
-the Node v0 demo, is the next candidate and awaits
-CI; no guest protocol stack yet.
+the Node v0 demo, is accepted: PR #33, exact-commit
+CI Run #459 green, squash-merged as `349136f`.
+NW-03 (ADR-096), the supervised ring-3 net service
+running ARP/ICMP with operator `net status`/`ping`
+and kill/restart recovery, is accepted: PR #35,
+exact-commit CI green, squash-merged as `25101b2`.
+NW-04 (ADR-097), UDP echo against a deterministic
+loopback host peer with the operator `udp` command,
+ABI v0.10 versioned `net_status` counters and the
+Node v0.1 demo gate at version `0.2.0`, is the next
+candidate and awaits exact-commit CI; no TCP, DHCP,
+DNS, IPv6 or sockets.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.

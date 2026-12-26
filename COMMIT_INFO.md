@@ -1,3 +1,29 @@
+## NW-04 — UDP echo and Node v0.1 demo gate
+
+- `feat(net): add UDP echo and Node v0.1 demo gate (NW-04)`
+- Based on `25101b2` on `main`. NW-03 accepted:
+  PR #35, exact-commit CI green (all 34 profiles),
+  squash-merged `25101b2`, version `0.1.0`.
+  Acceptance recorded in STATUS, README,
+  PROJECT_COMPLETION, WBS, ADR-096/097 and the
+  decisions index.
+- NW-04 (ADR-097, no new profile; count stays 34;
+  version bumps `0.1.0` -> `0.2.0`; no `ci.yml`
+  change): operator `udp` command with byte-exact
+  32-byte UDP echo on guest port 7777 against a
+  deterministic loopback host peer through QEMU
+  `hostfwd` (ready-line sync, one malformed datagram
+  per valid one, drops delta 4), proven before and
+  after `kill net` supervisor restart in both demo
+  boots; ABI v0.10 versioned 64-bit `net_status`
+  counters and bounded `net_recv` deadline; TX reap
+  budget 8/poll; init blob subroutine extraction
+  (demo 3,839 B, 257 B spare); Node v0.1 two-boot
+  demo gate `scripts/check_node_v01.py` through the
+  existing replay step, Node v0 gate kept as the
+  absent-NIC regression. No TCP/DHCP/DNS/IPv6/
+  sockets; static addressing; polling.
+
 ## NW-02 — virtio-net device and frame pipe
 
 - `feat(net): add virtio-net device and frame pipe in normal boot (NW-02)`
