@@ -1987,908 +1987,10 @@ mod unified_guest {
         },
     }
 
-    /// NV-07 guest storage adapter (ADR-092): PCI config-space
-    /// discovery via 0xCF8/0xCFC (bounded bus-0 scan) and a
-    /// legacy virtio-blk driver over the I/O BAR, polling
-    /// completion with interrupts suppressed. DMA buffers are
-    /// Buddy frames claimed and retained by `run_production`
-    /// (order-2 virtqueue + one bounce frame, exact delta in
-    /// the `[RT-STORE-BASE]` record); the device-writable
-    /// ranges are exactly those frames, audited by physical
-    /// address before the queue PFN is published. Modern-only
-    /// virtio (device 0x1042) is rejected classed: the harness
-    /// presents the transitional legacy device
-    /// (`disable-modern=on`), and MMIO capability negotiation
-    /// is not claimed.
-    #[derive(Clone, Copy)]
-    struct VirtioBlk {
-        io_base: u16,
-        pci_device: u64,
-        capacity_sectors: u64,
-        queue_size: u16,
-        queue_phys: u64,
-        bounce_phys: u64,
-        hhdm_offset: u64,
-        avail_idx: u16,
-        used_idx: u16,
-        flush_supported: bool,
-    }
-
-    impl VirtioBlk {
-        const fn absent() -> Self {
-            Self {
-                io_base: 0,
-                pci_device: 0,
-                capacity_sectors: 0,
-                queue_size: 0,
-                queue_phys: 0,
-                bounce_phys: 0,
-                hhdm_offset: 0,
-                avail_idx: 0,
-                used_idx: 0,
-                flush_supported: false,
-            }
-        }
-
-        fn present(&self) -> bool {
-            self.io_base != 0 && self.queue_size != 0
-        }
-
-        fn avail_offset(&self) -> u64 {
-            u64::from(self.queue_size) * 16
-        }
-
-        fn used_offset(&self) -> u64 {
-            let after_avail = self.avail_offset() + 6 + u64::from(self.queue_size) * 2;
-            (after_avail + PAGE_BYTES - 1) & !(PAGE_BYTES - 1)
-        }
-    }
-
-    fn port_out8(port: u16, value: u8) {
-        // SAFETY: CPL0 port I/O to the audited PCI/virtio ports
-        // named by the caller; IF clear in every storage path.
-        unsafe {
-            core::arch::asm!("out dx, al", in("dx") port, in("al") value,
-                options(nomem, nostack, preserves_flags));
-        }
-    }
-
-    fn port_in8(port: u16) -> u8 {
-        let value: u8;
-        // SAFETY: as port_out8, read side.
-        unsafe {
-            core::arch::asm!("in al, dx", in("dx") port, out("al") value,
-                options(nomem, nostack, preserves_flags));
-        }
-        value
-    }
-
-    fn port_out16(port: u16, value: u16) {
-        // SAFETY: as port_out8.
-        unsafe {
-            core::arch::asm!("out dx, ax", in("dx") port, in("ax") value,
-                options(nomem, nostack, preserves_flags));
-        }
-    }
-
-    fn port_in16(port: u16) -> u16 {
-        let value: u16;
-        // SAFETY: as port_out8, read side.
-        unsafe {
-            core::arch::asm!("in ax, dx", in("dx") port, out("ax") value,
-                options(nomem, nostack, preserves_flags));
-        }
-        value
-    }
-
-    fn port_out32(port: u16, value: u32) {
-        // SAFETY: as port_out8.
-        unsafe {
-            core::arch::asm!("out dx, eax", in("dx") port, in("eax") value,
-                options(nomem, nostack, preserves_flags));
-        }
-    }
-
-    fn port_in32(port: u16) -> u32 {
-        let value: u32;
-        // SAFETY: as port_out8, read side.
-        unsafe {
-            core::arch::asm!("in eax, dx", in("dx") port, out("eax") value,
-                options(nomem, nostack, preserves_flags));
-        }
-        value
-    }
-
-    /// PCI configuration mechanism #1 read (0xCF8/0xCFC),
-    /// bus 0 only, dword-aligned offsets.
-    fn pci_read(device: u64, function: u64, offset: u64) -> u32 {
-        let address = 0x8000_0000u32
-            | ((device as u32) << 11)
-            | ((function as u32) << 8)
-            | (offset as u32 & 0xfc);
-        port_out32(0xcf8, address);
-        port_in32(0xcfc)
-    }
-
-    fn pci_write(device: u64, function: u64, offset: u64, value: u32) {
-        let address = 0x8000_0000u32
-            | ((device as u32) << 11)
-            | ((function as u32) << 8)
-            | (offset as u32 & 0xfc);
-        port_out32(0xcf8, address);
-        port_out32(0xcfc, value);
-    }
-
-    /// Bounded scan for one legacy virtio function
-    /// (vendor 0x1af4, `wanted` legacy device id,
-    /// `modern` modern-only id). Returns the device
-    /// number and I/O BAR base with I/O space, bus mastering
-    /// and INTx-disable set and read back. `Err(detail)`
-    /// classes absence (0), modern-only (`modern`) and a bad
-    /// BAR/command readback (device number).
-    fn pci_find_virtio(wanted: u32, modern: u32) -> Result<(u64, u16), u64> {
-        let mut modern_only = false;
-        for device in 0..32u64 {
-            let id = pci_read(device, 0, 0);
-            if id == 0xffff_ffff {
-                continue;
-            }
-            let header_type = (pci_read(device, 0, 0x0c) >> 16) & 0xff;
-            let functions = if header_type & 0x80 != 0 { 8 } else { 1 };
-            for function in 0..functions {
-                let id = pci_read(device, function, 0);
-                let vendor = id & 0xffff;
-                let device_id = id >> 16;
-                if vendor != 0x1af4 {
-                    continue;
-                }
-                if device_id == modern {
-                    modern_only = true;
-                    continue;
-                }
-                if device_id != wanted {
-                    continue;
-                }
-                let bar0 = pci_read(device, function, 0x10);
-                if bar0 & 1 == 0 || bar0 & !3 == 0 {
-                    return Err(device);
-                }
-                let io_base = (bar0 & !3) as u16;
-                // Command: I/O space + bus master + INTx
-                // disable; memory space stays off (legacy
-                // I/O interface only).
-                let command = pci_read(device, function, 0x04);
-                let wanted = (command & 0xffff_0000) | 0x0405;
-                pci_write(device, function, 0x04, wanted);
-                let readback = pci_read(device, function, 0x04) & 0xffff;
-                if readback & 0x0405 != 0x0405 || readback & 0x0002 != 0 {
-                    return Err(device);
-                }
-                return Ok((device, io_base));
-            }
-        }
-        Err(if modern_only { u64::from(modern) } else { 0 })
-    }
-
-    fn pci_find_virtio_blk() -> Result<(u64, u16), u64> {
-        pci_find_virtio(0x1001, 0x1042)
-    }
-
-    fn dma_write16(hhdm_offset: u64, physical: u64, value: u16) {
-        // SAFETY: physical names an exclusively claimed,
-        // retained DMA frame covered by the audited HHDM.
-        unsafe {
-            core::ptr::write_volatile((hhdm_offset + physical) as *mut u16, value);
-        }
-    }
-
-    fn dma_read16(hhdm_offset: u64, physical: u64) -> u16 {
-        // SAFETY: as dma_write16, read side.
-        unsafe { core::ptr::read_volatile((hhdm_offset + physical) as *const u16) }
-    }
-
-    fn dma_write32(hhdm_offset: u64, physical: u64, value: u32) {
-        // SAFETY: as dma_write16.
-        unsafe {
-            core::ptr::write_volatile((hhdm_offset + physical) as *mut u32, value);
-        }
-    }
-
-    fn dma_write64(hhdm_offset: u64, physical: u64, value: u64) {
-        // SAFETY: as dma_write16.
-        unsafe {
-            core::ptr::write_volatile((hhdm_offset + physical) as *mut u64, value);
-        }
-    }
-
-    /// Legacy virtio initialization: reset, ACKNOWLEDGE +
-    /// DRIVER, feature negotiation (only VIRTIO_BLK_F_FLUSH
-    /// is accepted), queue 0 setup over the retained DMA
-    /// frames, capacity read, DRIVER_OK. Every bound is
-    /// checked before the queue PFN is published.
-    fn virtio_blk_init(
-        pci_device: u64,
-        io_base: u16,
-        queue_phys: u64,
-        bounce_phys: u64,
-        hhdm_offset: u64,
-    ) -> Result<VirtioBlk, u64> {
-        if queue_phys % PAGE_BYTES != 0
-            || bounce_phys % PAGE_BYTES != 0
-            || queue_phys >= 0x1_0000_0000
-            || bounce_phys >= 0x1_0000_0000
-        {
-            return Err(queue_phys);
-        }
-        // Reset, then ACKNOWLEDGE | DRIVER.
-        port_out8(io_base + 0x12, 0);
-        for _ in 0..100_000 {
-            if port_in8(io_base + 0x12) == 0 {
-                break;
-            }
-        }
-        if port_in8(io_base + 0x12) != 0 {
-            return Err(1);
-        }
-        port_out8(io_base + 0x12, 0x03);
-        let host_features = port_in32(io_base);
-        let flush_supported = host_features & (1 << 9) != 0;
-        port_out32(io_base + 0x04, if flush_supported { 1 << 9 } else { 0 });
-        // Queue 0: size is device-provided in legacy mode.
-        port_out16(io_base + 0x0e, 0);
-        let queue_size = port_in16(io_base + 0x0c);
-        if !(8..=256).contains(&queue_size) || !queue_size.is_power_of_two() {
-            return Err(u64::from(queue_size));
-        }
-        let mut dev = VirtioBlk {
-            io_base,
-            pci_device,
-            capacity_sectors: 0,
-            queue_size,
-            queue_phys,
-            bounce_phys,
-            hhdm_offset,
-            avail_idx: 0,
-            used_idx: 0,
-            flush_supported,
-        };
-        let used_end = dev.used_offset() + 6 + u64::from(queue_size) * 8;
-        if used_end > 4 * PAGE_BYTES {
-            return Err(used_end);
-        }
-        // Zero the queue and bounce frames through the HHDM
-        // before the device can see them; suppress used-ring
-        // interrupts (polling completion, IOAPIC untouched).
-        // SAFETY: exclusively claimed retained DMA frames.
-        unsafe {
-            core::ptr::write_bytes(
-                (hhdm_offset + queue_phys) as *mut u8,
-                0,
-                (4 * PAGE_BYTES) as usize,
-            );
-            core::ptr::write_bytes(
-                (hhdm_offset + bounce_phys) as *mut u8,
-                0,
-                PAGE_BYTES as usize,
-            );
-        }
-        dma_write16(hhdm_offset, queue_phys + dev.avail_offset(), 1);
-        core::sync::atomic::fence(Ordering::SeqCst);
-        port_out32(io_base + 0x08, (queue_phys >> 12) as u32);
-        let capacity_lo = u64::from(port_in32(io_base + 0x14));
-        let capacity_hi = u64::from(port_in32(io_base + 0x18));
-        dev.capacity_sectors = capacity_lo | (capacity_hi << 32);
-        if dev.capacity_sectors < crate::storage::SLOT_COUNT as u64 {
-            return Err(dev.capacity_sectors);
-        }
-        // DRIVER_OK.
-        port_out8(io_base + 0x12, 0x07);
-        if port_in8(io_base + 0x12) & 0x07 != 0x07 {
-            return Err(2);
-        }
-        Ok(dev)
-    }
-
-    /// Execute one block request synchronously: build the
-    /// descriptor chain in the bounce frame (header, data
-    /// sector, status byte), publish it on the avail ring,
-    /// notify, and poll the used ring with a bounded spin.
-    /// The status byte must report success and the used
-    /// element must name descriptor 0.
-    fn virtio_blk_execute(
-        dev: &mut VirtioBlk,
-        op: crate::storage::BlockOp,
-        sector: u64,
-        write_data: Option<&[u8; crate::storage::SECTOR_BYTES]>,
-        read_out: Option<&mut [u8; crate::storage::SECTOR_BYTES]>,
-    ) -> bool {
-        use crate::storage::BlockOp;
-        if !dev.present() || sector >= dev.capacity_sectors && op != BlockOp::Flush {
-            return false;
-        }
-        let hhdm = dev.hhdm_offset;
-        let bounce = dev.bounce_phys;
-        let request_type: u32 = match op {
-            BlockOp::Read => 0,
-            BlockOp::Write => 1,
-            BlockOp::Flush => 4,
-        };
-        // Header at bounce+0, data at bounce+512, status at
-        // bounce+1024 (preset to a non-success sentinel).
-        dma_write32(hhdm, bounce, request_type);
-        dma_write32(hhdm, bounce + 4, 0);
-        dma_write64(hhdm, bounce + 8, sector);
-        if let Some(data) = write_data {
-            // SAFETY: bounce frame via HHDM, exclusively owned.
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    data.as_ptr(),
-                    (hhdm + bounce + 512) as *mut u8,
-                    crate::storage::SECTOR_BYTES,
-                );
-            }
-        }
-        // SAFETY: as above.
-        unsafe {
-            core::ptr::write_volatile((hhdm + bounce + 1024) as *mut u8, 0xff);
-        }
-        // Descriptor chain: 0 header (device-readable),
-        // 1 data (writable only for reads), 2 status
-        // (device-writable). Flush chains header -> status.
-        let desc = dev.queue_phys;
-        let write_desc = |index: u64, addr: u64, len: u32, flags: u16, next: u16| {
-            dma_write64(hhdm, desc + index * 16, addr);
-            dma_write32(hhdm, desc + index * 16 + 8, len);
-            dma_write16(hhdm, desc + index * 16 + 12, flags);
-            dma_write16(hhdm, desc + index * 16 + 14, next);
-        };
-        match op {
-            BlockOp::Flush => {
-                write_desc(0, bounce, 16, 1, 1);
-                write_desc(1, bounce + 1024, 1, 2, 0);
-            }
-            BlockOp::Read => {
-                write_desc(0, bounce, 16, 1, 1);
-                write_desc(1, bounce + 512, 512, 1 | 2, 2);
-                write_desc(2, bounce + 1024, 1, 2, 0);
-            }
-            BlockOp::Write => {
-                write_desc(0, bounce, 16, 1, 1);
-                write_desc(1, bounce + 512, 512, 1, 2);
-                write_desc(2, bounce + 1024, 1, 2, 0);
-            }
-        }
-        // Publish descriptor 0 on the avail ring.
-        let avail = dev.queue_phys + dev.avail_offset();
-        let slot = u64::from(dev.avail_idx % dev.queue_size);
-        dma_write16(hhdm, avail + 4 + slot * 2, 0);
-        core::sync::atomic::fence(Ordering::SeqCst);
-        dev.avail_idx = dev.avail_idx.wrapping_add(1);
-        dma_write16(hhdm, avail + 2, dev.avail_idx);
-        core::sync::atomic::fence(Ordering::SeqCst);
-        port_out16(dev.io_base + 0x10, 0);
-        // Poll the used ring (bounded; a timeout is a classed
-        // failure at the caller, never an unbounded wait).
-        let used = dev.queue_phys + dev.used_offset();
-        let mut completed = false;
-        for _ in 0..10_000_000u64 {
-            if dma_read16(hhdm, used + 2) != dev.used_idx {
-                completed = true;
-                break;
-            }
-            core::hint::spin_loop();
-        }
-        if !completed {
-            return false;
-        }
-        let used_slot = u64::from(dev.used_idx % dev.queue_size);
-        // SAFETY: used ring in the retained queue frame.
-        let used_id =
-            unsafe { core::ptr::read_volatile((hhdm + used + 4 + used_slot * 8) as *const u32) };
-        dev.used_idx = dev.used_idx.wrapping_add(1);
-        // Acknowledge any ISR state even though interrupts
-        // are suppressed and INTx is disabled.
-        let _isr = port_in8(dev.io_base + 0x13);
-        // SAFETY: status byte in the bounce frame.
-        let status = unsafe { core::ptr::read_volatile((hhdm + bounce + 1024) as *const u8) };
-        if used_id != 0 || status != 0 {
-            return false;
-        }
-        if let Some(out) = read_out {
-            // SAFETY: bounce data sector via HHDM.
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    (hhdm + bounce + 512) as *const u8,
-                    out.as_mut_ptr(),
-                    crate::storage::SECTOR_BYTES,
-                );
-            }
-        }
-        true
-    }
-
-    /// Run one request through the bounded model queue and
-    /// the device, with exact submit/complete accounting.
-    fn store_execute(
-        dev: &mut VirtioBlk,
-        queue: &mut crate::storage::RequestQueue,
-        op: crate::storage::BlockOp,
-        sector: u64,
-        write_data: Option<&[u8; crate::storage::SECTOR_BYTES]>,
-        read_out: Option<&mut [u8; crate::storage::SECTOR_BYTES]>,
-    ) -> bool {
-        let request = crate::storage::BlockRequest { op, sector };
-        if !queue.submit(request) || queue.head() != Some(request) {
-            return false;
-        }
-        // A flush without the negotiated feature is still a
-        // counted queue request; durability then rests on the
-        // harness write-through cache, recorded in the base
-        // record (`flush=virtio|writethrough`).
-        let ok = if op == crate::storage::BlockOp::Flush && !dev.flush_supported {
-            true
-        } else {
-            virtio_blk_execute(dev, op, sector, write_data, read_out)
-        };
-        if queue.complete() != Some(request) {
-            return false;
-        }
-        ok
-    }
-
-    /// Append one record to the next slot and flush; commit
-    /// it as last-good only after both succeed.
-    fn store_append(
-        dev: &mut VirtioBlk,
-        queue: &mut crate::storage::RequestQueue,
-        state: &mut crate::storage::StoreState,
-        record: crate::storage::Record,
-    ) -> bool {
-        let sector = crate::storage::encode_record(&record);
-        let slot = state.next_slot as u64;
-        if !store_execute(
-            dev,
-            queue,
-            crate::storage::BlockOp::Write,
-            slot,
-            Some(&sector),
-            None,
-        ) {
-            return false;
-        }
-        if !store_execute(dev, queue, crate::storage::BlockOp::Flush, 0, None, None) {
-            return false;
-        }
-        state.flushes += 1;
-        state.commit_append(record);
-        true
-    }
-
-    /// NW-02 guest net adapter (ADR-095): legacy virtio-net
-    /// over the I/O BAR, polling, exactly the NV-07
-    /// virtio-blk pattern with a second device class and
-    /// two queues (RX 0, TX 1). The kernel owns the device
-    /// and the DMA pool; the protocol stack stays in the
-    /// future ring-3 net service, which will reach frames
-    /// only through the grant-gated ABI v0.8 frame pipe.
-    /// DMA frames are Buddy claims retained by
-    /// `run_production` (order-2 RX queue + order-2 TX
-    /// queue + 8 packet-buffer frames = 16, exact delta in
-    /// `[RT-NET-BASE]`); the device-writable ranges are
-    /// exactly the RX buffers and both used rings, the
-    /// device-readable ranges the TX buffers and both
-    /// descriptor/avail rings, audited by physical address
-    /// before either queue PFN is published. Only
-    /// VIRTIO_NET_F_MAC is negotiated: no checksum/TSO/GSO
-    /// offload, no mergeable RX buffers, no control queue.
-    /// Buffer ownership transitions go through the NW-01
-    /// `BufferPool` model, so double-post and
-    /// use-after-complete are rejected by construction.
-    #[derive(Clone, Copy)]
-    struct VirtioNet {
-        io_base: u16,
-        pci_device: u64,
-        mac: crate::net::Mac,
-        rx_queue_size: u16,
-        tx_queue_size: u16,
-        rx_queue_phys: u64,
-        tx_queue_phys: u64,
-        buffers_phys: u64,
-        hhdm_offset: u64,
-        rx_avail_idx: u16,
-        tx_avail_idx: u16,
-        rx_used_idx: u16,
-        tx_used_idx: u16,
-        pool: crate::net::BufferPool,
-        /// Completed TX frames (reaped from the used ring).
-        tx_frames: u64,
-        /// RX frames copied out to a caller (self-test or
-        /// the frame pipe); classed drops are separate.
-        rx_frames: u64,
-        /// Classed drops: runt/oversize RX completions and
-        /// TX submissions refused with every buffer owned.
-        drops: u64,
-        /// Frame-pipe calls refused for lack of GRANT_NET.
-        eperm: u64,
-        /// Init `net_status` queries.
-        status_queries: u64,
-    }
-
-    impl VirtioNet {
-        const fn absent() -> Self {
-            Self {
-                io_base: 0,
-                pci_device: 0,
-                mac: [0; 6],
-                rx_queue_size: 0,
-                tx_queue_size: 0,
-                rx_queue_phys: 0,
-                tx_queue_phys: 0,
-                buffers_phys: 0,
-                hhdm_offset: 0,
-                rx_avail_idx: 0,
-                tx_avail_idx: 0,
-                rx_used_idx: 0,
-                tx_used_idx: 0,
-                pool: crate::net::BufferPool::new(),
-                tx_frames: 0,
-                rx_frames: 0,
-                drops: 0,
-                eperm: 0,
-                status_queries: 0,
-            }
-        }
-
-        fn present(&self) -> bool {
-            self.io_base != 0 && self.rx_queue_size != 0
-        }
-
-        /// RX buffer `index` physical address (2 per frame).
-        fn rx_buffer_phys(&self, index: usize) -> u64 {
-            self.buffers_phys + (index as u64) * crate::net::BUFFER_BYTES as u64
-        }
-
-        /// TX buffer `index` physical address, after the
-        /// 4 RX buffer frames.
-        fn tx_buffer_phys(&self, index: usize) -> u64 {
-            self.buffers_phys
-                + (crate::net::RX_BUFFERS as u64 + index as u64) * crate::net::BUFFER_BYTES as u64
-        }
-    }
-
-    fn net_avail_offset(queue_size: u16) -> u64 {
-        u64::from(queue_size) * 16
-    }
-
-    fn net_used_offset(queue_size: u16) -> u64 {
-        let after_avail = net_avail_offset(queue_size) + 6 + u64::from(queue_size) * 2;
-        (after_avail + PAGE_BYTES - 1) & !(PAGE_BYTES - 1)
-    }
-
-    fn net_write_desc(
-        hhdm_offset: u64,
-        queue_phys: u64,
-        index: u64,
-        addr: u64,
-        len: u32,
-        flags: u16,
-    ) {
-        dma_write64(hhdm_offset, queue_phys + index * 16, addr);
-        dma_write32(hhdm_offset, queue_phys + index * 16 + 8, len);
-        dma_write16(hhdm_offset, queue_phys + index * 16 + 12, flags);
-        dma_write16(hhdm_offset, queue_phys + index * 16 + 14, 0);
-    }
-
-    /// Publish descriptor `index` on one avail ring and
-    /// notify the queue. The caller has already written
-    /// the descriptor and the buffer contents.
-    fn net_publish(
-        io_base: u16,
-        hhdm_offset: u64,
-        queue_phys: u64,
-        queue_size: u16,
-        queue_index: u16,
-        avail_idx: &mut u16,
-        index: u64,
-    ) {
-        let avail = queue_phys + net_avail_offset(queue_size);
-        let slot = u64::from(*avail_idx % queue_size);
-        dma_write16(hhdm_offset, avail + 4 + slot * 2, index as u16);
-        core::sync::atomic::fence(Ordering::SeqCst);
-        *avail_idx = avail_idx.wrapping_add(1);
-        dma_write16(hhdm_offset, avail + 2, *avail_idx);
-        core::sync::atomic::fence(Ordering::SeqCst);
-        port_out16(io_base + 0x10, queue_index);
-    }
-
-    /// Post (or repost) RX buffer `index` to the device:
-    /// model transition first, then descriptor + avail.
-    fn net_post_rx(dev: &mut VirtioNet, index: usize) -> bool {
-        if dev.pool.post_rx(index).is_err() {
-            return false;
-        }
-        let buffer = dev.rx_buffer_phys(index);
-        net_write_desc(
-            dev.hhdm_offset,
-            dev.rx_queue_phys,
-            index as u64,
-            buffer,
-            crate::net::BUFFER_BYTES as u32,
-            2, // VIRTQ_DESC_F_WRITE
-        );
-        let (io_base, hhdm, queue_phys, queue_size) = (
-            dev.io_base,
-            dev.hhdm_offset,
-            dev.rx_queue_phys,
-            dev.rx_queue_size,
-        );
-        net_publish(
-            io_base,
-            hhdm,
-            queue_phys,
-            queue_size,
-            0,
-            &mut dev.rx_avail_idx,
-            index as u64,
-        );
-        true
-    }
-
-    /// Legacy virtio-net initialization: reset, ACKNOWLEDGE
-    /// + DRIVER, feature negotiation (only VIRTIO_NET_F_MAC
-    /// accepted, and required so the MAC is authoritative),
-    /// RX/TX queue setup over the retained DMA frames, MAC
-    /// read from config space, DRIVER_OK, then all 8 RX
-    /// buffers posted. Every bound is checked before a
-    /// queue PFN is published.
-    fn virtio_net_init(
-        pci_device: u64,
-        io_base: u16,
-        rx_queue_phys: u64,
-        tx_queue_phys: u64,
-        buffers_phys: u64,
-        hhdm_offset: u64,
-    ) -> Result<VirtioNet, u64> {
-        for physical in [rx_queue_phys, tx_queue_phys, buffers_phys] {
-            if physical % PAGE_BYTES != 0 || physical >= 0x1_0000_0000 {
-                return Err(physical);
-            }
-        }
-        port_out8(io_base + 0x12, 0);
-        for _ in 0..100_000 {
-            if port_in8(io_base + 0x12) == 0 {
-                break;
-            }
-        }
-        if port_in8(io_base + 0x12) != 0 {
-            return Err(1);
-        }
-        port_out8(io_base + 0x12, 0x03);
-        let host_features = port_in32(io_base);
-        if host_features & crate::net::VIRTIO_NET_F_MAC == 0 {
-            return Err(u64::from(host_features));
-        }
-        port_out32(io_base + 0x04, crate::net::VIRTIO_NET_F_MAC);
-        let mut dev = VirtioNet::absent();
-        dev.io_base = io_base;
-        dev.pci_device = pci_device;
-        dev.rx_queue_phys = rx_queue_phys;
-        dev.tx_queue_phys = tx_queue_phys;
-        dev.buffers_phys = buffers_phys;
-        dev.hhdm_offset = hhdm_offset;
-        // Zero both queue blocks and the buffer frames
-        // through the HHDM before the device can see them.
-        // SAFETY: exclusively claimed retained DMA frames.
-        unsafe {
-            core::ptr::write_bytes(
-                (hhdm_offset + rx_queue_phys) as *mut u8,
-                0,
-                (4 * PAGE_BYTES) as usize,
-            );
-            core::ptr::write_bytes(
-                (hhdm_offset + tx_queue_phys) as *mut u8,
-                0,
-                (4 * PAGE_BYTES) as usize,
-            );
-            core::ptr::write_bytes(
-                (hhdm_offset + buffers_phys) as *mut u8,
-                0,
-                (crate::net::BUFFER_FRAMES * PAGE_BYTES) as usize,
-            );
-        }
-        for (queue_index, queue_phys) in [(0u16, rx_queue_phys), (1u16, tx_queue_phys)] {
-            port_out16(io_base + 0x0e, queue_index);
-            let queue_size = port_in16(io_base + 0x0c);
-            if !(8..=256).contains(&queue_size) || !queue_size.is_power_of_two() {
-                return Err(u64::from(queue_size));
-            }
-            let used_end = net_used_offset(queue_size) + 6 + u64::from(queue_size) * 8;
-            if used_end > 4 * PAGE_BYTES {
-                return Err(used_end);
-            }
-            // Suppress used-ring interrupts (polling, IOAPIC
-            // untouched), then publish the queue PFN.
-            dma_write16(hhdm_offset, queue_phys + net_avail_offset(queue_size), 1);
-            core::sync::atomic::fence(Ordering::SeqCst);
-            port_out32(io_base + 0x08, (queue_phys >> 12) as u32);
-            if queue_index == 0 {
-                dev.rx_queue_size = queue_size;
-            } else {
-                dev.tx_queue_size = queue_size;
-            }
-        }
-        // MAC from device config space (offset 0x14 in the
-        // legacy I/O layout); must be a unicast address.
-        for (index, byte) in dev.mac.iter_mut().enumerate() {
-            *byte = port_in8(io_base + 0x14 + index as u16);
-        }
-        if dev.mac == [0; 6] || dev.mac[0] & 1 != 0 {
-            return Err(2);
-        }
-        // DRIVER_OK, then post the whole RX ring.
-        port_out8(io_base + 0x12, 0x07);
-        if port_in8(io_base + 0x12) & 0x07 != 0x07 {
-            return Err(3);
-        }
-        for index in 0..crate::net::RX_BUFFERS {
-            if !net_post_rx(&mut dev, index) {
-                return Err(4);
-            }
-        }
-        Ok(dev)
-    }
-
-    /// Reap completed TX buffers from the used ring
-    /// (non-blocking); returns how many completed.
-    fn net_reap_tx(dev: &mut VirtioNet) -> u64 {
-        let mut reaped = 0u64;
-        let used = dev.tx_queue_phys + net_used_offset(dev.tx_queue_size);
-        while dma_read16(dev.hhdm_offset, used + 2) != dev.tx_used_idx {
-            let slot = u64::from(dev.tx_used_idx % dev.tx_queue_size);
-            // SAFETY: used ring in the retained queue frame.
-            let used_id = unsafe {
-                core::ptr::read_volatile((dev.hhdm_offset + used + 4 + slot * 8) as *const u32)
-            };
-            dev.tx_used_idx = dev.tx_used_idx.wrapping_add(1);
-            if used_id >= crate::net::TX_BUFFERS as u32
-                || dev.pool.complete_tx(used_id as usize).is_err()
-            {
-                // Device completed a buffer we never
-                // submitted: classed drop, state preserved.
-                dev.drops += 1;
-                continue;
-            }
-            dev.tx_frames += 1;
-            reaped += 1;
-        }
-        if reaped > 0 {
-            let _isr = port_in8(dev.io_base + 0x13);
-        }
-        reaped
-    }
-
-    /// Submit one raw frame for transmission. `Err(())` is
-    /// the caller's -EAGAIN: every TX buffer is
-    /// device-owned even after reaping completions.
-    fn net_tx(dev: &mut VirtioNet, frame: &[u8]) -> Result<(), ()> {
-        net_reap_tx(dev);
-        let Some(index) = dev.pool.next_free_tx() else {
-            dev.drops += 1;
-            return Err(());
-        };
-        if dev.pool.claim_tx(index).is_err() || dev.pool.submit_tx(index, frame.len()).is_err() {
-            dev.drops += 1;
-            return Err(());
-        }
-        let buffer = dev.tx_buffer_phys(index);
-        // SAFETY: TX buffer frame via HHDM, exclusively
-        // owned and not yet device-owned at copy time.
-        unsafe {
-            core::ptr::write_bytes(
-                (dev.hhdm_offset + buffer) as *mut u8,
-                0,
-                crate::net::VIRTIO_NET_HEADER_BYTES,
-            );
-            core::ptr::copy_nonoverlapping(
-                frame.as_ptr(),
-                (dev.hhdm_offset + buffer + crate::net::VIRTIO_NET_HEADER_BYTES as u64) as *mut u8,
-                frame.len(),
-            );
-        }
-        net_write_desc(
-            dev.hhdm_offset,
-            dev.tx_queue_phys,
-            index as u64,
-            buffer,
-            (crate::net::VIRTIO_NET_HEADER_BYTES + frame.len()) as u32,
-            0,
-        );
-        let (io_base, hhdm, queue_phys, queue_size) = (
-            dev.io_base,
-            dev.hhdm_offset,
-            dev.tx_queue_phys,
-            dev.tx_queue_size,
-        );
-        net_publish(
-            io_base,
-            hhdm,
-            queue_phys,
-            queue_size,
-            1,
-            &mut dev.tx_avail_idx,
-            index as u64,
-        );
-        Ok(())
-    }
-
-    /// Poll one completed RX frame into `out` (bounded:
-    /// at most one full ring of completions per call,
-    /// classed drops counted and reposted, never a spin).
-    /// `Err(())` is the caller's -EAGAIN.
-    fn net_rx(
-        dev: &mut VirtioNet,
-        out: &mut [u8; crate::net::MAX_FRAME_BYTES],
-    ) -> Result<usize, ()> {
-        let used = dev.rx_queue_phys + net_used_offset(dev.rx_queue_size);
-        for _ in 0..crate::net::RX_BUFFERS {
-            if dma_read16(dev.hhdm_offset, used + 2) == dev.rx_used_idx {
-                return Err(());
-            }
-            let slot = u64::from(dev.rx_used_idx % dev.rx_queue_size);
-            // SAFETY: used ring in the retained queue frame.
-            let (used_id, used_len) = unsafe {
-                (
-                    core::ptr::read_volatile((dev.hhdm_offset + used + 4 + slot * 8) as *const u32),
-                    core::ptr::read_volatile(
-                        (dev.hhdm_offset + used + 4 + slot * 8 + 4) as *const u32,
-                    ),
-                )
-            };
-            dev.rx_used_idx = dev.rx_used_idx.wrapping_add(1);
-            let _isr = port_in8(dev.io_base + 0x13);
-            if used_id >= crate::net::RX_BUFFERS as u32 {
-                dev.drops += 1;
-                continue;
-            }
-            let index = used_id as usize;
-            let frame_len = (used_len as usize)
-                .checked_sub(crate::net::VIRTIO_NET_HEADER_BYTES)
-                .unwrap_or(0);
-            match dev.pool.complete_rx(index, frame_len) {
-                Ok(None) => {}
-                Ok(Some(_class)) => {
-                    // Runt/oversize: classed drop, repost.
-                    dev.drops += 1;
-                    let _ = net_post_rx(dev, index);
-                    continue;
-                }
-                Err(_) => {
-                    dev.drops += 1;
-                    continue;
-                }
-            }
-            let buffer = dev.rx_buffer_phys(index);
-            // SAFETY: filled RX buffer via HHDM; length was
-            // class-checked by the ownership model above.
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    (dev.hhdm_offset + buffer + crate::net::VIRTIO_NET_HEADER_BYTES as u64)
-                        as *const u8,
-                    out.as_mut_ptr(),
-                    frame_len,
-                );
-            }
-            if dev.pool.copy_out_rx(index).is_err() || dev.pool.release_rx(index).is_err() {
-                dev.drops += 1;
-                continue;
-            }
-            dev.rx_frames += 1;
-            let _ = net_post_rx(dev, index);
-            return Ok(frame_len);
-        }
-        Err(())
-    }
-
+    use crate::drivers::{
+        pci::*,
+        virtio::{block::*, net::*, DeviceDma},
+    };
     fn write_mac(mac: &crate::net::Mac) {
         const HEX: &[u8; 16] = b"0123456789abcdef";
         for (index, byte) in mac.iter().enumerate() {
@@ -4887,7 +3989,7 @@ mod unified_guest {
                 // before any argument validation.
                 let grants = context.spawn.grants_of(pid);
                 if grants & GRANT_NET == 0 {
-                    context.net_dev.eperm += 1;
+                    context.net_dev.send_eperm += 1;
                     frame.rax = (-EPERM) as u64;
                 } else if !context.net_dev.present() {
                     frame.rax = (-ENOENT) as u64;
@@ -4915,9 +4017,9 @@ mod unified_guest {
                 // frame; the service polls/yields).
                 let grants = context.spawn.grants_of(pid);
                 if grants & GRANT_NET == 0 {
-                    context.net_dev.eperm += 1;
+                    context.net_dev.recv_eperm += 1;
                     frame.rax = (-EPERM) as u64;
-                    if context.net_dev.eperm == 2 {
+                    if context.net_dev.send_eperm == 1 && context.net_dev.recv_eperm == 1 {
                         // Scripted probe pair complete
                         // (init net_send + net_recv without
                         // the grant): one exact record.
@@ -4928,7 +4030,11 @@ mod unified_guest {
                             context.net_dev.rx_frames,
                             context.net_dev.drops,
                         ));
-                        serial::write_str(" net_send_eperm=1 net_recv_eperm=1 grant=none\r\n");
+                        serial::write_str(" net_send_eperm=");
+                        serial::write_dec_u64(context.net_dev.send_eperm);
+                        serial::write_str(" net_recv_eperm=");
+                        serial::write_dec_u64(context.net_dev.recv_eperm);
+                        serial::write_str(" grant=none\r\n");
                     }
                 } else if !context.net_dev.present() {
                     frame.rax = (-ENOENT) as u64;
@@ -6596,11 +5702,12 @@ mod unified_guest {
             Ok(found) => found,
             Err(detail) => fail("store-absent", detail),
         };
+        let storage_dma = DeviceDma::new([queue_allocation, bounce_allocation]);
         let mut store_dev = match virtio_blk_init(
             store_pci_device,
             store_io_base,
-            queue_allocation.physical_start(),
-            bounce_allocation.physical_start(),
+            storage_dma.address(0),
+            storage_dma.address(1),
             hhdm_offset,
         ) {
             Ok(dev) => dev,
@@ -6714,9 +5821,7 @@ mod unified_guest {
             Ok(accounting) => (accounting.free_frames(), accounting.total_frames()),
             Err(_) => fail("net-audit", 0),
         };
-        let mut net_rx_queue_allocation = None;
-        let mut net_tx_queue_allocation = None;
-        let mut net_buffers_allocation = None;
+        let mut network_dma = None;
         let net_dev = match pci_find_virtio(0x1000, 0x1041) {
             Err(detail) if detail == 0 || detail == 0x1041 => {
                 serial::write_str("[RT-NET-BASE] present=0 class=");
@@ -6763,20 +5868,19 @@ mod unified_guest {
                 if net_buddy_before - net_buddy_after != crate::net::DMA_FRAMES {
                     fail("net-dma-claim", net_buddy_before - net_buddy_after);
                 }
+                let dma = DeviceDma::new([rx_queue, tx_queue, buffers]);
                 let mut dev = match virtio_net_init(
                     net_pci_device,
                     net_io_base,
-                    rx_queue.physical_start(),
-                    tx_queue.physical_start(),
-                    buffers.physical_start(),
+                    dma.address(0),
+                    dma.address(1),
+                    dma.address(2),
                     hhdm_offset,
                 ) {
                     Ok(dev) => dev,
                     Err(detail) => fail("net-init", detail),
                 };
-                net_rx_queue_allocation = Some(rx_queue);
-                net_tx_queue_allocation = Some(tx_queue);
-                net_buffers_allocation = Some(buffers);
+                network_dma = Some(dma);
                 serial::write_str("[RT-NET-BASE] present=1 pci_device=");
                 serial::write_dec_u64(dev.pci_device);
                 serial::write_str(" io_base=");
@@ -7436,7 +6540,8 @@ mod unified_guest {
                 && context.store_queue.is_empty()
                 && context.store.record.node_id != 0
                 && context.node_health_queries == 1
-                && context.net_dev.eperm == 2
+                && context.net_dev.send_eperm == 1
+                && context.net_dev.recv_eperm == 1
                 && context.net_dev.status_queries == 1
                 && context.net_dev.drops == 0
                 && ((context.net_dev.present()
@@ -7530,7 +6635,8 @@ mod unified_guest {
                         23,
                     ),
                     (
-                        context.net_dev.eperm == 2
+                        context.net_dev.send_eperm == 1
+                            && context.net_dev.recv_eperm == 1
                             && context.net_dev.status_queries == 1
                             && context.net_dev.drops == 0,
                         24,
@@ -7641,11 +6747,10 @@ mod unified_guest {
             }
         }
         // DMA frames are likewise retained for the boot.
-        core::mem::forget(queue_allocation);
-        core::mem::forget(bounce_allocation);
-        core::mem::forget(net_rx_queue_allocation);
-        core::mem::forget(net_tx_queue_allocation);
-        core::mem::forget(net_buffers_allocation);
+        storage_dma.retain_until_reset();
+        if let Some(dma) = network_dma {
+            dma.retain_until_reset();
+        }
 
         let context = ctx();
         let table = &context.table;
@@ -7785,7 +6890,7 @@ mod unified_guest {
             net_tx_frames: context.net_dev.tx_frames,
             net_rx_frames: context.net_dev.rx_frames,
             net_drops: context.net_dev.drops,
-            net_eperm: context.net_dev.eperm,
+            net_eperm: context.net_dev.send_eperm + context.net_dev.recv_eperm,
             net_status_queries: context.net_dev.status_queries,
             net_dma_frames: if context.net_dev.present() {
                 crate::net::DMA_FRAMES

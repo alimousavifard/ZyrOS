@@ -10,6 +10,15 @@ mod boot;
 mod cr3s;
 #[cfg(feature = "qemu-cr3-scheduler-test")]
 mod cr3sched;
+#[cfg(any(
+    feature = "qemu-unified-sched-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
+))]
+mod drivers;
 #[cfg(not(feature = "qemu-cr3-rollback-test"))]
 mod gate;
 mod memory;

@@ -57,3 +57,13 @@ pub fn halt_forever() -> ! {
         }
     }
 }
+
+#[cfg(any(
+    feature = "qemu-unified-sched-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
+))]
+pub(crate) mod port_io;
