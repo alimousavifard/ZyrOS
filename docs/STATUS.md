@@ -1,4 +1,35 @@
-## PERF-01+02 — performance baseline, full Production/Validation separation (candidate)
+## PERF-03 — leveled logging, bounded ring buffer (candidate)
+
+PERF-01+02 accepted: merged to `main` as `3c08cc5`,
+version `0.2.0`.
+
+[ADR-101](decisions/ADR-101-perf-logging-levels-ring-buffer.md)
+documents PERF-03. Logging levels Error/Warn/Info/
+Debug/Trace are classified by record prefix at the
+serial sink; operational scenarios cap at Info,
+validation and isolated profiles keep full detail.
+Emitted bytes go through a fixed 4 KiB ring buffer
+drained at the dispatcher loop top, on ring-full,
+after Error records, in panic and after the terminal
+record — syscall/IPC paths only enqueue. Suppressed
+Debug/Trace records/bytes and ring drains are
+counted in `[RT-PERF]`; the checker requires
+positive suppression with zero leakage operationally
+and zero suppression in validation. Local QEMU
+8.2.2 evidence: diagnostic shutdown trace_bytes
+41,385 -> 4,688 (-89%), production
+console_trace_bytes 37,564 -> 2,794 (-93%),
+dispatches to console unchanged (14/15); serial
+production and diagnostic shutdown/reboot controls
+pass; inventory registers `serial-log-ring`
+(4,096 B, 25 objects, BSS coverage 99.67%);
+stack_headroom=65024. Local demo (present and
+no-NIC) still reaches the 1024-tick watchdog at the
+ping/UDP phase exactly as on the unmodified base;
+exact-commit CI is the acceptance gate. No `ci.yml`
+change; 34 profiles; version stays `0.2.0`.
+
+## PERF-01+02 — performance baseline, full Production/Validation separation (accepted)
 
 AD-07 accepted: PR #38, exact-commit CI Run #474 green
 on `94b9e65`, merged to `main`, version `0.2.0`;

@@ -1247,6 +1247,10 @@ fn dispatch_loop(
     let operational = with_context(|c| c.production && !c.validation);
     let bounded = !operational;
     loop {
+        // PERF-03 (ADR-101): drain the log ring outside
+        // entity execution, once per dispatcher pass, so
+        // syscall/IPC paths only enqueue bytes.
+        serial::drain();
         // NV-02 dispatcher service: execute a pending
         // spawn/reap (Buddy claim/free + root construction)
         // before any further dispatch, IF clear.

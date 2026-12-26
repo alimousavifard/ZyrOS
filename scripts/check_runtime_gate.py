@@ -1207,18 +1207,28 @@ def check_runtime(serial):
 PERF = re.compile(
     r"\[RT-PERF\] mode=(\w+) console_tick=(\d+) "
     r"console_dispatches=(\d+) console_trace_bytes=(\d+) "
-    r"trace_bytes=(\d+) dispatches=(\d+) ticks=(\d+)")
+    r"trace_bytes=(\d+) dispatches=(\d+) ticks=(\d+) "
+    r"log_suppressed_records=(\d+) log_suppressed_bytes=(\d+) "
+    r"log_ring_drains=(\d+)")
 
 
 def check_perf(serial, mode, fields):
-    """PERF-01 baseline record: exactly one, consistent."""
+    """PERF-01 baseline record: exactly one, consistent.
+
+    PERF-03 (ADR-101): operational modes cap logging at
+    Info, so suppressed Debug/Trace accounting must be
+    positive and no Debug/Trace record may leak;
+    validation keeps full detail (zero suppressed).
+    """
     require(serial.count("[RT-PERF]") == 1,
             f"{mode} log must carry exactly one [RT-PERF]")
     match = PERF.search(serial)
     require(match is not None, f"{mode} [RT-PERF] record malformed")
     perf_mode = match.group(1)
     console_tick, console_dispatches, console_trace, \
-        trace, dispatches, ticks = (int(x) for x in match.groups()[1:])
+        trace, dispatches, ticks, suppressed_records, \
+        suppressed_bytes, ring_drains = \
+        (int(x) for x in match.groups()[1:])
     require(perf_mode == mode, f"[RT-PERF] mode {perf_mode} != {mode}")
     require(0 < console_dispatches <= dispatches
             and console_tick <= ticks
@@ -1229,10 +1239,24 @@ def check_perf(serial, mode, fields):
             f"{mode} [RT-PERF] totals differ from [RT-RESULT]")
     require(serial.index("[RT-PERF]") < serial.index("[RT-RESULT]"),
             f"{mode} [RT-PERF] must precede [RT-RESULT]")
+    if mode == "validation":
+        require(suppressed_records == 0 and suppressed_bytes == 0,
+                "validation must keep full Debug/Trace detail")
+    else:
+        require(suppressed_records > 0 and suppressed_bytes > 0,
+                f"{mode} must suppress Debug/Trace logging")
+        for leaked in ("[DEBUG]", "[RT-IPC-SEND]", "[RT-IPC-RECV]",
+                       "[RT-NET-FRAME]", "[BUDDY-ZONE-PLAN]"):
+            require(leaked not in serial,
+                    f"{mode} log leaked {leaked} past Info cap")
+    require(ring_drains > 0, f"{mode} log ring never drained")
     return {"console_tick": console_tick,
             "console_dispatches": console_dispatches,
             "console_trace_bytes": console_trace,
-            "trace_bytes": trace}
+            "trace_bytes": trace,
+            "log_suppressed_records": suppressed_records,
+            "log_suppressed_bytes": suppressed_bytes,
+            "log_ring_drains": ring_drains}
 
 
 def check_operational(serial, mode, power):

@@ -1,7 +1,7 @@
 # ADR-100: Performance baseline and full Production/Validation separation (PERF-01+02)
 
-Status: PERF-01+02 candidate pending exact-commit CI
-(34 profiles, version stays `0.2.0`). AD-07 is accepted:
+Status: PERF-01+02 accepted, merged to `main` as
+`3c08cc5` (34 profiles, version stays `0.2.0`). AD-07 is accepted:
 PR #38, merged to `main` as `94b9e65`; documentation
 harmonization PR #39 merged as `f85e928`, then
 `c56433b` dropped the COMMIT_INFO log dump. This

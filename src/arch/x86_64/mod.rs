@@ -46,7 +46,13 @@ pub const BASE_PAGE_SIZE: u64 = 4096;
 use core::arch::asm;
 
 /// Stop the bootstrap processor without enabling interrupts.
+#[inline(never)]
 pub fn halt_forever() -> ! {
+    // PERF-03: isolated profiles terminate here without
+    // reaching the dispatcher/terminal drain points;
+    // flush queued log records (incl. stack telemetry)
+    // before halting.
+    serial::drain();
     loop {
         unsafe {
             asm!("cli", "hlt", options(nomem, nostack));

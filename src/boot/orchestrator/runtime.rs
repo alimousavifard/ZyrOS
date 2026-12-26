@@ -871,6 +871,12 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (" trace_bytes=", serial::bytes_written()),
         (" dispatches=", snapshot.dispatches),
         (" ticks=", ticks),
+        // PERF-03 (ADR-101): suppressed Debug/Trace
+        // accounting; zero in validation, positive
+        // operationally. Counters stay in Production.
+        (" log_suppressed_records=", serial::suppressed_records()),
+        (" log_suppressed_bytes=", serial::suppressed_bytes()),
+        (" log_ring_drains=", serial::ring_drains()),
     ] {
         serial::write_str(key);
         serial::write_dec_u64(value);
@@ -1049,6 +1055,9 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
     serial::write_str(" init_root=");
     serial::write_hex_u64(snapshot.init_root);
     serial::write_str(" retained=1 if=0\r\n");
+    // PERF-03: terminal records must reach COM1 before
+    // any power mechanism runs.
+    serial::drain();
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_DONE\r\n");
     // NV-06: only a clean terminal executes the recorded
     // power mechanism, in finalize after the final marker.

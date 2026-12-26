@@ -12,8 +12,14 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- PERF-03 leveled logging and bounded ring buffer (ADR-101,
+  candidate): Error/Warn/Info/Debug/Trace levels classified by
+  record prefix, operational cap at Info with full detail only in
+  validation, 4 KiB ring drained outside the scheduler hot path,
+  suppressed-record counters in `[RT-PERF]`. Operational trace
+  volume down ~89-93% locally against the PERF-01 baseline.
 - PERF-01+02 performance baseline and full Production/Validation
-  separation (ADR-100, candidate): `[RT-PERF]` count-based
+  separation (ADR-100, merged `3c08cc5`): `[RT-PERF]` count-based
   time-to-console and trace-volume record in every scenario; the init
   validation script and faultsvc/oksvc/oncesvc run only in the `demo`
   validation scenario, so production boots straight to the operator
