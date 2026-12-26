@@ -73,16 +73,16 @@ pub const TABLE_FRAMES: u64 = 5;
 /// Init frames retained: cloned root + PDPT + PD + PT + code +
 /// data + 4 stack pages (guard is a non-present marker).
 pub const INIT_FRAMES: u64 = 10;
-/// NV-07 DMA frames retained: order-2 virtqueue + bounce frame
+/// Baseline NV-07 DMA frames retained: order-2 virtqueue + bounce frame
 /// (the storage model's `DMA_FRAMES`, duplicated so this
 /// model stays standalone).
 pub const DMA_FRAMES: u64 = 5;
-/// NW-02 net DMA frames retained when a NIC is present:
+/// Baseline NW-02 net DMA frames retained when a NIC is present:
 /// 2 order-2 virtqueues + 8 packet-buffer frames (the net
 /// model's `DMA_FRAMES`, duplicated standalone). An absent
 /// NIC claims none and the Node v0 demo still passes.
 pub const NET_DMA_FRAMES: u64 = 16;
-/// Exact Buddy frame delta of the whole runtime construction
+/// Baseline Buddy frame delta of the whole runtime construction
 /// with the NIC present: arena, stacks, tables, init, the
 /// NV-07 DMA frames and the NW-02 net DMA frames (116).
 pub const BUDDY_DELTA_FRAMES: u64 = ARENA_FRAMES
@@ -91,9 +91,27 @@ pub const BUDDY_DELTA_FRAMES: u64 = ARENA_FRAMES
     + INIT_FRAMES
     + DMA_FRAMES
     + NET_DMA_FRAMES;
-/// Exact Buddy delta with the NIC absent (100, the NV-08
+/// Baseline Buddy delta with the NIC absent (100, the NV-08
 /// total): no net frames are claimed.
 pub const BUDDY_DELTA_ABSENT_FRAMES: u64 = BUDDY_DELTA_FRAMES - NET_DMA_FRAMES;
+/// Only the audited block queue geometries may contribute to this total.
+pub const fn expected_buddy_delta(
+    store_frames: u64,
+    net_present: u64,
+    net_frames: u64,
+) -> Option<u64> {
+    if !matches!(store_frames, DMA_FRAMES | 9) {
+        return None;
+    }
+    // Eight packet-buffer frames plus two independently sized queues.
+    match (net_present, net_frames) {
+        (0, 0) | (1, NET_DMA_FRAMES | 20 | 24) => {
+            Some(BUDDY_DELTA_ABSENT_FRAMES - DMA_FRAMES + store_frames + net_frames)
+        }
+        _ => None,
+    }
+}
+
 /// Guard pages in the worker-stack window (one below each stack
 /// plus one trailing guard), all non-present.
 pub const GUARD_PAGES: u64 = WORKERS + 1;
@@ -286,13 +304,14 @@ pub struct RuntimeEvidence {
     pub init_faults: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerAction {
+    Shutdown,
+    Reboot,
+}
 impl RuntimeEvidence {
-    /// Count-based identities and floors. Host stalls add ticks
-    /// and preemptions; every identity still holds, so nothing
-    /// here bounds elapsed time. Idle is not floored (see the
-    /// unified model: concurrency does not force an
-    /// all-blocked window).
-    pub const fn is_clean(self) -> bool {
+    /// Structural evidence shared by interactive, shutdown, reboot and demo sessions.
+    pub const fn consistent(self) -> bool {
         self.ticks > 0
             && self.ticks < TICK_CAP
             && self.eois == self.ticks
@@ -310,6 +329,7 @@ impl RuntimeEvidence {
             && self.user_quantum_ticks > 0
             && self.user_preempt_ticks == self.init_preemptions + self.child_preemptions
             && self.preempt_min >= MIN_PREEMPTIONS_PER_ENTITY
+            && self.op_kills <= self.exits
             && self.dispatches
                 == self.preemptions
                     + self.yields
@@ -319,6 +339,47 @@ impl RuntimeEvidence {
                     + self.ipc_blocks
                     + self.exits
                     - self.op_kills
+            && self.sleeps == self.wakes
+            && self.sleep_observed >= self.sleep_requested
+            && self.spawn_ok == self.reaps
+            && self.wait_ok == self.reaps
+            && self.child_exits + self.child_kills == self.reaps
+            && self.exits == WORKERS + 1 + self.reaps
+            && self.init_exit_code == 0
+            && self.init_faults == 0
+            && self.init_dispatches == self.init_preemptions + self.init_syscalls
+            && self.init_wakes == self.init_sleeps
+            && (self.console_serial_bytes == 0 || self.console_injected_bytes == 0)
+            && self.power_action().is_some()
+            && self.store_boot_count > 0
+            && self.store_seq >= self.store_boot_count
+            && self.store_flushes == self.store_writes + 2
+            && self.store_requests == 19 + self.store_writes * 2
+            && matches!(expected_buddy_delta(self.store_dma_frames, self.net_present, self.net_dma_frames),
+                Some(delta) if delta == self.buddy_delta_frames)
+            && self.node_id_present == 1
+            && (self.net_present == 1
+                || (self.net_present == 0
+                    && self.net_dma_frames == 0
+                    && self.net_tx_frames == 0
+                    && self.net_rx_frames == 0
+                    && self.net_drops == 0))
+    }
+    pub const fn power_action(self) -> Option<PowerAction> {
+        match (self.power_shutdown, self.power_reboot) {
+            (1, 0) => Some(PowerAction::Shutdown),
+            (0, 1) => Some(PowerAction::Reboot),
+            _ => None,
+        }
+    }
+
+    /// Count-based identities and floors. Host stalls add ticks
+    /// and preemptions; every identity still holds, so nothing
+    /// here bounds elapsed time. Idle is not floored (see the
+    /// unified model: concurrency does not force an
+    /// all-blocked window).
+    pub const fn is_clean(self) -> bool {
+        self.consistent()
             && self.yields == YIELDS_TOTAL
             && self.sleeps == SLEEPS_TOTAL
             && self.wakes == SLEEPS_TOTAL
@@ -370,7 +431,6 @@ impl RuntimeEvidence {
             && self.store_reads == 2
             && self.store_writes == 1
             && self.store_flushes == 3
-            && self.store_dma_frames == DMA_FRAMES
             && self.store_requests == 21
             && self.node_id_present == 1
             && self.node_health_queries == 1
@@ -379,15 +439,12 @@ impl RuntimeEvidence {
             && ((self.net_present == 1
                 && self.net_tx_frames == 1
                 && self.net_rx_frames == 1
-                && self.net_drops == 0
-                && self.net_dma_frames == NET_DMA_FRAMES
-                && self.buddy_delta_frames == BUDDY_DELTA_FRAMES)
+                && self.net_drops == 0)
                 || (self.net_present == 0
                     && self.net_tx_frames == 0
                     && self.net_rx_frames == 0
                     && self.net_drops == 0
-                    && self.net_dma_frames == 0
-                    && self.buddy_delta_frames == BUDDY_DELTA_ABSENT_FRAMES))
+                    && self.net_dma_frames == 0))
             && self.init_preemptions >= MIN_PREEMPTIONS_PER_ENTITY
             && self.init_dispatches
                 == self.init_preemptions
@@ -534,7 +591,10 @@ impl RuntimeModel {
             self.state = RuntimeState::Fail;
             return Err(RuntimeError::IllegalTransition);
         }
-        if evidence.ticks != self.ticks || !evidence.is_clean() {
+        if evidence.ticks != self.ticks
+            || !evidence.consistent()
+            || (cfg!(zyros_demo) && !evidence.is_clean())
+        {
             self.state = RuntimeState::Fail;
             return Err(RuntimeError::Accounting);
         }
@@ -689,6 +749,26 @@ mod tests {
     }
 
     #[test]
+    fn large_block_queue_requires_four_more_frames() {
+        let mut e = clean_evidence(200);
+        e.store_dma_frames = 9;
+        assert!(!e.consistent());
+        e.buddy_delta_frames += 4;
+        assert!(e.is_clean());
+        e.net_dma_frames = 24;
+        assert!(!e.consistent());
+        e.buddy_delta_frames = 128;
+        assert!(e.is_clean());
+        assert_eq!(expected_buddy_delta(5, 1, 20), Some(120));
+        assert_eq!(expected_buddy_delta(9, 0, 16), None);
+        e.store_dma_frames = 8;
+        e.buddy_delta_frames -= 1;
+        assert!(!e.consistent());
+        assert_eq!(expected_buddy_delta(9, 0, 0), Some(104));
+        assert_eq!(expected_buddy_delta(5, 2, 0), None);
+    }
+
+    #[test]
     fn absent_nic_evidence_is_clean_with_absent_delta() {
         let mut evidence = clean_evidence(100);
         evidence.net_present = 0;
@@ -816,6 +896,43 @@ mod tests {
         assert_eq!(model.state().as_str(), "terminal-watchdog");
     }
 
+    #[test]
+    fn power_actions_obey_structural_accounting() {
+        let good = clean_evidence(100);
+        let reboot = RuntimeEvidence {
+            power_shutdown: 0,
+            power_reboot: 1,
+            ..good
+        };
+        assert_eq!(reboot.power_action(), Some(PowerAction::Reboot));
+        assert!(reboot.consistent());
+        assert!(!reboot.is_clean());
+        assert!(!RuntimeEvidence {
+            power_shutdown: 0,
+            ..good
+        }
+        .consistent());
+        assert!(!RuntimeEvidence {
+            power_reboot: 1,
+            ..good
+        }
+        .consistent());
+        assert!(!RuntimeEvidence { eois: 0, ..reboot }.consistent());
+        assert!(!RuntimeEvidence { reaps: 0, ..reboot }.consistent());
+        assert!(!RuntimeEvidence {
+            net_dma_frames: 0,
+            ..reboot
+        }
+        .consistent());
+        assert!(!RuntimeEvidence {
+            console_serial_bytes: 1,
+            ..reboot
+        }
+        .consistent());
+        let mut model = live_model(100);
+        model.stop().unwrap();
+        model.finish(reboot).unwrap();
+    }
     #[test]
     fn evidence_mutations_rejected() {
         let good = clean_evidence(200);

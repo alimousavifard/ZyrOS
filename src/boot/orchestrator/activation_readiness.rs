@@ -50,7 +50,7 @@ pub(super) struct ActivationReadinessInputs<'a, 'active_view, 'candidate_view, '
 
 /// Evidence and measurements retained by the orchestrator for diagnostics.
 #[derive(Clone, Copy)]
-pub(super) struct ActivationReadinessPhaseEvidence {
+pub(crate) struct ActivationReadinessPhaseEvidence {
     pub(super) evidence: ActivationReadinessEvidence,
     pub(super) context: ActivationReadinessContext,
     pub(super) report: ActivationReadinessReport,
@@ -62,6 +62,12 @@ pub(super) struct ActivationReadinessPhaseEvidence {
 }
 
 impl ActivationReadinessPhaseEvidence {
+    pub(crate) fn probe_report(self) -> ActivationReadinessReport {
+        self.report
+    }
+    pub(crate) fn is_expected_probe(self) -> bool {
+        self.expected_no_go()
+    }
     /// The current normal boot is expected to have exactly one blocker:
     /// the test-only rollback mechanism is not a production proof.
     pub(super) fn expected_no_go(self) -> bool {

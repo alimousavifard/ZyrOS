@@ -7,13 +7,13 @@ cross-checks them against the [RT-RESULT] net counters
 and the exact Buddy delta:
 
 - present: [RT-NET-BASE] with the harness-fixed MAC,
-  8+8 buffers, 16 retained DMA frames and an exact
+  8+8 buffers, 16, 20 or 24 retained DMA frames and an exact
   before/after Buddy audit; [RT-NET-SELFTEST] result=ok
   with exactly one ARP request TX and one ARP reply RX
-  from the slirp gateway; Buddy delta 116.
+  from the slirp gateway; Buddy delta includes both queues.
 - absent (or modern-only): classed [RT-NET-BASE]
   present=0, no frames claimed, self-test absent, and
-  the Node v0 demo still clean; Buddy delta 100.
+  the Node v0 demo still clean; no additional DMA claim.
 
 Either way init's ABI v0.8 probes are exact: one
 net_status query packing present|tx<<8|rx<<16|drops<<24
@@ -35,7 +35,7 @@ NET_BASE_PRESENT = re.compile(
     r"\[RT-NET-BASE\] present=1 pci_device=(\d+) "
     r"io_base=(0x[0-9a-f]{16}) mac=" + MAC + r" "
     r"rx_queue_size=(\d+) tx_queue_size=(\d+) "
-    r"rx_buffers=8 tx_buffers=8 dma_frames=16 "
+    r"rx_buffers=8 tx_buffers=8 dma_frames=(\d+) "
     r"buddy_free_before=(\d+) buddy_free_after=(\d+) "
     r"features=mac retained=1")
 NET_BASE_ABSENT = re.compile(
@@ -57,9 +57,9 @@ RESULT_NET = re.compile(
     r"net_drops=(\d+) net_eperm=(\d+) net_status=(\d+) "
     r"net_dma_frames=(\d+) node_id=")
 HARNESS_MAC = "52:54:00:12:34:56"
-DMA_FRAMES = 16
-BUDDY_DELTA_PRESENT = 116
-BUDDY_DELTA_ABSENT = 100
+STORE_GEOMETRY = re.compile(
+    r"\[RT-STORE-BASE\] [^\n]*? queue_size=(\d+) dma_frames=(\d+) ")
+PRE_DEVICE_FRAMES = 64 + 16 + 5 + 10
 
 
 class CheckError(Exception):
@@ -69,6 +69,16 @@ class CheckError(Exception):
 def require(condition, message):
     if not condition:
         raise CheckError(message)
+
+
+def queue_frames(size):
+    """Independently recompute the smallest allowed Buddy block for a ring."""
+    require(8 <= size <= 1024 and size & (size - 1) == 0,
+            "unsupported legacy ring size")
+    used = ((18 * size + 6 + 4095) // 4096) * 4096
+    end = used + 6 + 8 * size
+    require(end <= 8 * 4096, "ring exceeds DMA allocation")
+    return 4 if end <= 4 * 4096 else 8
 
 
 def _unicast(mac):
@@ -81,7 +91,7 @@ def check_network(serial, buddy_free_before=None):
     buddy_free_before is the [RT-BASE] Buddy free count
     before runtime construction, when the caller has it;
     the net DMA audit is then tied to the exact retained
-    geometry (store claim ends at -100, net at -116).
+    geometry derived from the three device queue sizes.
     """
     for prefix in ("[RT-NET-BASE]", "[RT-NET-SELFTEST]",
                    "[RT-NET-PROBE]"):
@@ -106,6 +116,12 @@ def check_network(serial, buddy_free_before=None):
             < serial.index("[RT-RESULT]"),
             "net records out of order")
 
+    stores = STORE_GEOMETRY.findall(serial)
+    require(len(stores) == 1, "missing or duplicate storage geometry")
+    store_size, store_frames = map(int, stores[0])
+    require(store_frames == queue_frames(store_size) + 1,
+            "wrong block DMA geometry")
+    disk_delta = PRE_DEVICE_FRAMES + store_frames
     if present == 1:
         base = NET_BASE_PRESENT.search(serial)
         require(base is not None, "malformed present [RT-NET-BASE]")
@@ -114,16 +130,15 @@ def check_network(serial, buddy_free_before=None):
                 "net io_base invalid")
         require(base.group(3) == HARNESS_MAC,
                 "net MAC is not the harness-fixed address")
-        require(int(base.group(4)) in (8, 16, 32, 64, 128, 256)
-                and int(base.group(5)) in (8, 16, 32, 64, 128, 256),
-                "net queue sizes implausible")
-        free_before, free_after = int(base.group(6)), int(base.group(7))
-        require(free_before - free_after == DMA_FRAMES,
-                "net DMA Buddy audit is not exactly 16 frames")
+        expected_frames = (8 + queue_frames(int(base.group(4)))
+                           + queue_frames(int(base.group(5))))
+        free_before, free_after = int(base.group(7)), int(base.group(8))
+        require(free_before - free_after == int(base.group(6)) == expected_frames,
+                "net DMA count differs from RX/TX geometry")
         if buddy_free_before is not None:
-            require(free_before == buddy_free_before - BUDDY_DELTA_ABSENT
+            require(free_before == buddy_free_before - disk_delta
                     and free_after
-                    == buddy_free_before - BUDDY_DELTA_PRESENT,
+                    == buddy_free_before - (disk_delta + expected_frames),
                     "net DMA claim not at the exact retained offset")
         selftest = NET_SELFTEST_OK.search(serial)
         require(selftest is not None,
@@ -135,8 +150,8 @@ def check_network(serial, buddy_free_before=None):
         # versions, so the exact class is bounded, not pinned.
         require(42 <= int(selftest.group(2)) <= 64,
                 "ARP reply length outside the padded class")
-        require(tx == 1 and rx == 1 and dma_frames == DMA_FRAMES
-                and buddy_delta == BUDDY_DELTA_PRESENT,
+        require(tx == 1 and rx == 1 and dma_frames == expected_frames
+                and buddy_delta == (disk_delta + expected_frames),
                 "present-NIC result counters/delta wrong")
     elif present == 0:
         base = NET_BASE_ABSENT.search(serial)
@@ -149,12 +164,12 @@ def check_network(serial, buddy_free_before=None):
                 "absent NIC claimed Buddy frames")
         if buddy_free_before is not None:
             require(int(base.group(3))
-                    == buddy_free_before - BUDDY_DELTA_ABSENT,
+                    == buddy_free_before - disk_delta,
                     "absent net audit not at the exact offset")
         require(NET_SELFTEST_ABSENT in serial,
                 "absent self-test record wrong")
         require(tx == 0 and rx == 0 and dma_frames == 0
-                and buddy_delta == BUDDY_DELTA_ABSENT,
+                and buddy_delta == disk_delta,
                 "absent-NIC result counters/delta wrong")
     else:
         require(False, "net_present is not boolean")

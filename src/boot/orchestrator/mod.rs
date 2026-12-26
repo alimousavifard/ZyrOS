@@ -41,11 +41,7 @@ mod reservation_state;
 /// three excluded features (tests/test_runtime_gate.py asserts
 /// the implication closure over Cargo.toml), while the
 /// telemetry-only normal boot still runs the runtime.
-#[cfg(not(any(
-    feature = "qemu-buddy-page-table-test",
-    feature = "qemu-irq-entry-test",
-    feature = "qemu-pm-clock-test"
-)))]
+#[cfg(zyros_runtime)]
 mod runtime;
 mod terminal_checks;
 #[cfg(feature = "qemu-user-mode-test")]
@@ -53,13 +49,10 @@ pub(crate) mod user_mode;
 #[cfg(any(
     feature = "qemu-user-process-test",
     feature = "qemu-user-preempt-test",
-    not(any(
-        feature = "qemu-buddy-page-table-test",
-        feature = "qemu-irq-entry-test",
-        feature = "qemu-pm-clock-test"
-    ))
+    zyros_runtime
 ))]
-pub(crate) mod user_process;
+use crate::execution as user_process;
+pub(crate) use activation_readiness::ActivationReadinessPhaseEvidence;
 
 use self::buddy_rehearsal::BuddyBatchOutcome;
 use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;
@@ -4824,11 +4817,7 @@ fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
                 // permanent Buddy allocator and IF=0 coexist.
                 // Returns only on the clean terminal state; the
                 // one terminal path below then audits the stack.
-                #[cfg(not(any(
-                    feature = "qemu-buddy-page-table-test",
-                    feature = "qemu-irq-entry-test",
-                    feature = "qemu-pm-clock-test"
-                )))]
+                #[cfg(zyros_runtime)]
                 runtime::run(
                     &mut boot_buddy_manager,
                     runtime::RuntimeInputs {

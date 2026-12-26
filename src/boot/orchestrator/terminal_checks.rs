@@ -6,11 +6,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 use crate::arch;
 use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;
 use crate::boot::diagnostics::report_bootstrap_stack_audit_failure;
-// Keep in sync with `DEBUG_EXIT_PORT`/`DEBUG_EXIT_VALUE`
-// in `src/process.rs` (that module is cfg-gated out of
-// some isolated profiles, so it cannot be imported here).
-const DEBUG_EXIT_PORT: u16 = 0x501;
-const DEBUG_EXIT_VALUE: u32 = 0x10;
+use zyros_abi::{DEBUG_EXIT_PORT, DEBUG_EXIT_VALUE};
 
 /// Recorded NV-06 power request: 0 none, 1 shutdown
 /// (debug-exit), 2 reboot (keyboard-controller reset pulse).

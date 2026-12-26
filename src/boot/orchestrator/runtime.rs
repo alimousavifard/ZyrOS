@@ -697,15 +697,13 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         Err(_) => fail("audit", 5),
     };
     let buddy_delta = buddy_free_before - after.free_frames();
-    // NW-02: the exact delta depends on NIC presence
-    // (116 present, 100 absent); anything else, or a
-    // delta that disagrees with the snapshot, fails.
-    let expected_delta = if snapshot.net_present == 1 {
-        crate::runtime::BUDDY_DELTA_FRAMES
-    } else {
-        crate::runtime::BUDDY_DELTA_ABSENT_FRAMES
-    };
-    if buddy_delta != expected_delta || after.allocated_frames() - buddy_alloc_before != buddy_delta
+    let expected_delta = crate::runtime::expected_buddy_delta(
+        snapshot.store_dma_frames,
+        snapshot.net_present,
+        snapshot.net_dma_frames,
+    );
+    if expected_delta != Some(buddy_delta)
+        || after.allocated_frames() - buddy_alloc_before != buddy_delta
     {
         fail("accounting", buddy_delta);
     }
@@ -988,10 +986,14 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_DONE\r\n");
     // NV-06: only a clean terminal executes the recorded
     // power mechanism, in finalize after the final marker.
-    if snapshot.terminal == 0 && snapshot.power_shutdown == 1 {
-        super::terminal_checks::request_power_exit(1);
-    } else if snapshot.terminal == 0 && snapshot.power_reboot == 1 {
-        super::terminal_checks::request_power_exit(2);
+    if snapshot.terminal == 0 {
+        use crate::runtime::PowerAction;
+        let action = match evidence.power_action() {
+            Some(PowerAction::Shutdown) => 1,
+            Some(PowerAction::Reboot) => 2,
+            None => fail("invalid-power", 0),
+        };
+        super::terminal_checks::request_power_exit(action);
     }
 
     // Retained permanently: arena, table-frame and init-frame

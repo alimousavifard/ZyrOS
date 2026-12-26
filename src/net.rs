@@ -121,7 +121,8 @@ pub const VIRTIO_NET_HEADER_BYTES: usize = 10;
 /// authoritative. Offloads (checksum/TSO/GSO), mergeable
 /// RX buffers and control queue are rejected by omission.
 pub const VIRTIO_NET_F_MAC: u32 = 1 << 5;
-/// Buddy frames retained per virtqueue (RX and TX): the
+/// Baseline Buddy frames per queue. Each larger 512- or
+/// 1024-entry queue needs eight frames instead. The
 /// legacy layout at the device-provided queue size (256
 /// in QEMU) needs descriptor page + avail page + used
 /// page, so each queue claims one order-2 block exactly
@@ -132,7 +133,7 @@ pub const QUEUE_FRAMES_PER_QUEUE: u64 = 4;
 /// Buddy frames retained for packet buffers: RX 8 x
 /// 2048 B and TX 8 x 2048 B, two buffers per frame.
 pub const BUFFER_FRAMES: u64 = 8;
-/// Total retained DMA frames for the net device when
+/// Baseline retained DMA frames for the net device when
 /// present (2 queues + buffers), audited exact in the
 /// `[RT-NET-BASE]` record. Absent NIC claims none.
 pub const DMA_FRAMES: u64 = 2 * QUEUE_FRAMES_PER_QUEUE + BUFFER_FRAMES;

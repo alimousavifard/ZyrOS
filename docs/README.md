@@ -13,6 +13,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [STATUS.md](STATUS.md) | Exact current implementation and validation status |
 | [PROJECT_COMPLETION.md](PROJECT_COMPLETION.md) | Workstream-based completion assessment and remaining release gates |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Product planes, subsystem boundaries, RHELMA relationship |
+| [ARCHITECTURE_DEBT.md](ARCHITECTURE_DEBT.md) | Kernel debt register, migration order and regression gates |
 | [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) | Cross-cutting resource-budget contracts, pressure/recovery, fairness, adaptive control, measurement and security guardrails |
 | [RESOURCE_WORKSPACE_INVENTORY.md](RESOURCE_WORKSPACE_INVENTORY.md) | Static Kernel workspace inventory, capacity accounting and optimization review candidates |
 | [RESOURCE_CROSS_PROFILE_WORKSPACES.md](RESOURCE_CROSS_PROFILE_WORKSPACES.md) | Cross-profile runtime workspace observations with explicit snapshot/requirement semantics |

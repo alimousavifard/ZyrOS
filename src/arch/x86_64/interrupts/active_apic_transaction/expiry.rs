@@ -139,7 +139,38 @@ pub(super) fn probe(
         return None;
     }
     let (load, samples, polls) = observed?;
-    let (elapsed_min, elapsed_max) = assess(load, samples, pred_min, pred_max, clock.mask())?;
+    let Some((elapsed_min, elapsed_max)) = assess(load, samples, pred_min, pred_max, clock.mask())
+    else {
+        #[cfg(not(test))]
+        {
+            use crate::arch::x86_64::serial;
+            serial::write_str("[LAPIC-EXPIRY-REJECT] pred_min=");
+            serial::write_dec_u64(pred_min);
+            serial::write_str(" pred_max=");
+            serial::write_dec_u64(pred_max);
+            let delta = |a: u32, b: u32| u64::from(b.wrapping_sub(a) & clock.mask());
+            for (key, ticks) in [
+                (" load_width=", delta(load.before, load.after)),
+                (
+                    " positive_width=",
+                    delta(samples[0].before, samples[0].after),
+                ),
+                (" zero_width=", delta(samples[1].before, samples[1].after)),
+                (
+                    " confirm_width=",
+                    delta(samples[2].before, samples[2].after),
+                ),
+                (" inner_gap=", delta(load.after, samples[0].before)),
+                (" outer_gap=", delta(load.before, samples[1].after)),
+                (" confirm_gap=", delta(samples[1].after, samples[2].before)),
+            ] {
+                serial::write_str(key);
+                serial::write_dec_u64(ticks);
+            }
+            serial::write_str("\r\n");
+        }
+        return None;
+    };
     Some(Expiry {
         calibration,
         initial: count,
@@ -151,6 +182,23 @@ pub(super) fn probe(
         pred_max,
         polls,
     })
+}
+
+// Use exactly the same PM bracket for the poll loop and the final check.
+// A separate wait-loop exit must not count as part of the MMIO read.
+#[inline(never)]
+fn sample_count(
+    clock: Clock,
+    pm: &mut impl FnMut(Clock) -> u32,
+    read: &mut impl FnMut(usize) -> u32,
+    polls: u32,
+) -> Sample {
+    Sample {
+        before: clock.read(pm),
+        count: read(0x390),
+        after: clock.read(pm),
+        polls,
+    }
 }
 
 // Poll the current count with a PM bracket around every read until
@@ -179,19 +227,12 @@ fn poll(
     let mut first_zero = None;
     let mut polls = 0;
     for poll in 1..=MAX_POLLS {
-        let before = clock.read(pm);
-        let count = read(0x390);
-        let after = clock.read(pm);
+        let sample = sample_count(clock, pm, read, poll);
+        let Sample { count, after, .. } = sample;
         polls = poll;
         if count > previous || after.wrapping_sub(load_before) & mask > MAX_ELAPSED {
             return None;
         }
-        let sample = Sample {
-            before,
-            count,
-            after,
-            polls: poll,
-        };
         if count == 0 {
             first_zero = Some(sample);
             break;
@@ -204,13 +245,10 @@ fn poll(
     // One-shot expiry must not reload. Wait a further nominal
     // millisecond of PM time and require the count to stay at zero.
     let window = clock.wait::<1>(first_zero.after, pm)?;
-    let confirm = Sample {
-        before: window.end,
-        count: read(0x390),
-        after: clock.read(pm),
-        polls: window.polls,
-    };
-    if confirm.count != 0 {
+    let confirm = sample_count(clock, pm, read, window.polls);
+    // Keep the entire delay in the gap check. Explicitly reject a
+    // backwards PM step between the wait endpoint and the fresh sample.
+    if confirm.count != 0 || confirm.before.wrapping_sub(window.end) & mask > MAX_ELAPSED {
         return None;
     }
     Some((load, [last_positive, first_zero, confirm], polls))
@@ -279,12 +317,12 @@ mod tests {
     // load is 999,900 and the predicted expiry is 3,578..=3,580 PM
     // ticks after the load write.
     const INITIAL: u32 = 999_900;
-    const EXP_PM: [u32; 10] = [
+    const EXP_PM: [u32; 11] = [
         28648, 28650, // load bracket
         28652, 28654, // positive poll
         32228, 32230, // last positive poll
         32232, 32234, // first zero poll
-        35814, 35816, // confirm wait end, confirm bracket end
+        35814, 35815, 35816, // wait end, confirm bracket start and end
     ];
     const EXP_COUNTS: [u32; 3] = [900_000, 100, 0];
 
@@ -472,7 +510,7 @@ mod tests {
             STAGED,
             INITIAL,
             &[100, 0],
-            &[28648, 28650, 28748, 28750, 28752, 28754, 32334, 32336],
+            &[28648, 28650, 28748, 28750, 28752, 28754, 32334, 32335, 32336],
             None,
         )
         .is_none());
@@ -481,6 +519,25 @@ mod tests {
         for i in 0..20 {
             assert!(exercise(32, STAGED, INITIAL, &EXP_COUNTS, &EXP_PM, Some(i)).is_none());
         }
+    }
+
+    #[test]
+    fn confirmation_brackets_only_mmio_and_rejects_reversals_or_stalls() {
+        let mut times = EXP_PM;
+        times[9] += 500;
+        times[10] += 500;
+        let result = exercise(24, STAGED, INITIAL, &EXP_COUNTS, &times, None).unwrap();
+        assert_eq!(result.samples[2].before, times[9]);
+        times[10] += 200;
+        assert!(exercise(24, STAGED, INITIAL, &EXP_COUNTS, &times, None).is_none());
+        // A backwards jump can still leave the overall gap above the floor.
+        times[8] = times[9] + 1;
+        times[10] = times[9] + 1;
+        assert!(exercise(24, STAGED, INITIAL, &EXP_COUNTS, &times, None).is_none());
+        times[8] = EXP_PM[8];
+        times[9] += MAX_ELAPSED;
+        times[10] = times[9] + 1;
+        assert!(exercise(32, STAGED, INITIAL, &EXP_COUNTS, &times, None).is_none());
     }
 
     #[test]

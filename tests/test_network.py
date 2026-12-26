@@ -17,7 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from check_network import CheckError, check_network
+from check_network import CheckError, check_network, queue_frames
 from check_runtime_gate import check_runtime
 from test_runtime_gate import GOOD
 
@@ -57,6 +57,32 @@ def absent_variant(serial):
 
 
 class NetworkCheckerTests(unittest.TestCase):
+    def test_queue_geometry_independent_of_guest_totals(self):
+        for size in (8, 16, 32, 64, 128, 256, 512, 1024):
+            self.assertEqual(queue_frames(size), 4 if size <= 256 else 8)
+        for size in (0, 7, 255, 257, 1023, 2048):
+            with self.assertRaises(CheckError):
+                queue_frames(size)
+        for field in ("rx_queue_size", "tx_queue_size", " queue_size"):
+            # Increasing just one ring without adjusting its DMA claim must fail.
+            changed = GOOD.replace(field + "=256", field + "=1024", 1)
+            self.assertNotEqual(GOOD, changed)
+            with self.assertRaises(CheckError):
+                check_network(changed, 64899)
+
+    def test_larger_network_rings_recompute_every_buddy_offset(self):
+        for tx_size, extra in ((256, 4), (1024, 8)):
+            frames = str(16 + extra)
+            serial = GOOD.replace("rx_queue_size=256", "rx_queue_size=1024")
+            serial = serial.replace("tx_queue_size=256", f"tx_queue_size={tx_size}")
+            serial = serial.replace("dma_frames=16", "dma_frames=" + frames)
+            serial = serial.replace("buddy_delta=116", f"buddy_delta={116 + extra}")
+            serial = re.sub(
+                r"(buddy_free_(?:before|after)=)(\d+)",
+                lambda m: m.group(1) + str(int(m.group(2)) - extra)
+                if int(m.group(2)) <= 64783 else m.group(0), serial)
+            self.assertEqual(check_runtime(serial)["buddy_delta"], 116 + extra)
+
     def test_present_nic_passes(self):
         self.assertEqual(check_network(GOOD, 64899), 1)
         evidence = check_runtime(GOOD)

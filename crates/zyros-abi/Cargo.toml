@@ -1,0 +1,6 @@
+[package]
+name = "zyros-abi"
+version = "0.8.0"
+license = "MIT OR Apache-2.0"
+edition = "2021"
+description = "Freestanding ZyrOS syscall constants"

@@ -1,4 +1,22 @@
-## NW-02 — virtio-net device and frame pipe candidate pending CI
+## AD-01 through AD-04 — architecture candidate pending exact-head CI
+
+See [architecture debt and migration](ARCHITECTURE_DEBT.md). Version 0.1.0,
+ABI v0.8. The kernel now owns PCI and VirtIO drivers independently of boot.
+The dispatcher polls submitted store writes and flushes while init waits.
+The default bounded console takes serial input. The fixed Node v0 trace
+and pre-dispatch gateway proof below apply to the explicit demo only.
+CI also exercises serial I/O, offline shutdown and a no-NIC reset.
+Legacy queues now accept powers of two from 8 through 1,024. The kernel
+sizes each ring independently before publishing it. Local two-boot replay
+passed with and without a NIC on QEMU 7.2.22 and 10.0.13.
+CI injects separate note-write and flush failures on disposable disks.
+A failed flush has unknown persistence until remount.
+The isolated masked-expiry CI profile uses QEMU instruction time.
+Other profiles retain the default clock. See the migration document for
+the observed host timing variation and the unchanged evidence checks.
+No new release, network service or SMP milestone is claimed.
+
+## Historical NW-02 baseline at 349136f
 
 NW-01 accepted: PR #32, exact-commit CI Run #457
 green (all 34 profiles), squash-merged to `main` as

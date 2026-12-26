@@ -93,10 +93,27 @@ expressions fail closed and require manual review. The report is written to
 ### Kernel and QEMU
 
 ```bash
-bash scripts/build.sh
+ZYROS_SCENARIO=demo bash scripts/build.sh
 bash scripts/make-iso.sh
 bash scripts/test-qemu.sh
+python3 scripts/test_storage_failures.py build/zyros.iso
 ```
+
+The above sequence selects the fixed Node v0 replay at compile time. To
+test the default serial path and independent power controls, run
+
+```bash
+ZYROS_SCENARIO=serial bash scripts/build.sh
+bash scripts/make-iso.sh
+python3 scripts/test_serial_runtime.py
+bash scripts/test-runtime-actions.sh
+```
+
+The serial test waits for service startup, writes and reads a note, then
+requests shutdown. Send input promptly within the 1,024-tick watchdog.
+The power controls build separate shutdown and reboot images. Rebuild the
+desired scenario before making another ISO from the shared Cargo target.
+Only the demo requires a gateway exchange when a supported NIC is present.
 
 The default `scripts/build.sh` build is the non-validation kernel: it does
 not compile the one-shot Buddy page-table experiment or reserve its 136 KiB of
@@ -126,7 +143,7 @@ To build the normal boot path with telemetry but without the Buddy page-table
 experiment:
 
 ```bash
-cargo build --locked --release --features qemu-runtime-memory-telemetry
+ZYROS_SCENARIO=demo cargo build --locked --release --features qemu-runtime-memory-telemetry
 ```
 
 This is a QEMU validation image, not the default production image. The default

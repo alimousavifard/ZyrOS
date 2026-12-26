@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Extra assertions for the scripted Node v0 integration trace.
+use super::*;
+pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
+    let table = &context.table;
+    let clean = table.is_clean_production(ticks)
+        && context.getpid == 30
+        && context.init_syscalls == um::PROD_INIT_SYSCALLS_TOTAL
+        && context.syscalls == um::PROD_SYSCALLS_TOTAL
+        && context.spawn_ok == 29
+        && context.spawn_enoent == 1
+        && context.spawn_eagain == 2
+        && context.wait_ok == 29
+        && context.wait_echild == 1
+        && context.reaps == 29
+        && context.child_exits == 23
+        && context.child_kills == 6
+        && context.enosys == 1
+        && context.write_ok == 11
+        && context.write_efault == 1
+        && context.write_einval == 0
+        && context.write_epipe == 1
+        && context.sleep_einval == 0
+        && context.init_faults == 0
+        && context.ipc.send_ok() == 82
+        && context.ipc.recv_ok() == 193
+        && context.ipc.kernel_sends() == 98
+        && context.ipc.send_eagain() == 1
+        && context.ipc.send_epipe() == 1
+        && context.ipc.send_eperm() == 1
+        && context.ipc.send_einval() == 2
+        && context.ipc_send_efault == 1
+        && context.ipc_recv_efault == 1
+        && context.ipc_recv_einval == 1
+        && context.ipc.all_queues_empty()
+        && context.console_out_msgs == 110
+        && ((context.store.note_at_boot && context.console_out_bytes == 519)
+            || (!context.store.note_at_boot && context.console_out_bytes == 513))
+        && context.console_line_len == 8
+        && context.console_lines == 11
+        && context.injected_bytes == CONSOLE_INJECTED.len() as u64
+        && context.serial_bytes == 0
+        && context.console_polls > 0
+        && context.operator.commands() == 10
+        && context.operator.unknown() == 1
+        && context.operator.kills() == 2
+        && context.operator.power() == Some(POWER_SHUTDOWN)
+        && context.kill_esrch == 1
+        && context.kill_eperm == 1
+        && context.kill_pending == 0
+        && context.opcmd_ptr == 0
+        && context.elf_loads == 2
+        && context.elf_rejects == 1
+        && context.supervisor.starts() == 8
+        && context.supervisor.restarts() == 4
+        && context.supervisor.failed() == 2
+        && context.supervisor.stopped() == 2
+        && context.supervisor.heartbeats() == 2
+        && context.supervisor.rejects() == 2
+        && context.supervisor.status_queries() == 6
+        && context.supervisor.all_terminal()
+        && context.store_dev.present()
+        && context.store.record.boot_count >= 1
+        && context.store.record.seq > context.store.record.boot_count
+        && context.store.record.seq <= 2 * context.store.record.boot_count
+        && context.store.record.note_len == 11
+        && context.store.record.note_bytes() == b"hello-zyros"
+        && context.store.reads == 2
+        && context.store.writes == 1
+        && context.store.flushes == 3
+        && context.store_queue.submitted() == 21
+        && context.store_queue.completed() == 21
+        && context.store_queue.refused() == 0
+        && context.store_queue.is_empty()
+        && context.store.record.node_id != 0
+        && context.node_health_queries == 1
+        && context.net_dev.send_eperm == 1
+        && context.net_dev.recv_eperm == 1
+        && context.net_dev.status_queries == 1
+        && context.net_dev.drops == 0
+        && ((context.net_dev.present()
+            && context.net_dev.tx_frames == 1
+            && context.net_dev.rx_frames == 1)
+            || (!context.net_dev.present()
+                && context.net_dev.tx_frames == 0
+                && context.net_dev.rx_frames == 0))
+        && context.ram_frames > 0;
+    if !clean {
+        // Classed detail per failed exact total, so a
+        // count drift names its counter in the record.
+        for (ok, code) in [
+            (table.is_clean_production(ticks), 1u64),
+            (context.getpid == 30, 2),
+            (context.init_syscalls == um::PROD_INIT_SYSCALLS_TOTAL, 3),
+            (context.syscalls == um::PROD_SYSCALLS_TOTAL, 4),
+            (
+                context.spawn_ok == 29 && context.wait_ok == 29 && context.reaps == 29,
+                5,
+            ),
+            (context.child_exits == 23 && context.child_kills == 6, 6),
+            (context.write_ok == 11, 7),
+            (
+                context.ipc.send_ok() == 82 && context.ipc.recv_ok() == 193,
+                8,
+            ),
+            (context.ipc.kernel_sends() == 98, 9),
+            (
+                context.console_out_msgs == 110
+                    && (context.console_out_bytes == 513 || context.console_out_bytes == 519),
+                10,
+            ),
+            (
+                context.console_lines == 11 && context.console_line_len == 8,
+                11,
+            ),
+            (
+                context.operator.commands() == 10 && context.operator.kills() == 2,
+                12,
+            ),
+            (context.elf_loads == 2 && context.elf_rejects == 1, 13),
+            (context.supervisor.status_queries() == 6, 14),
+            (context.spawn_enoent == 1 && context.spawn_eagain == 2, 15),
+            (context.wait_echild == 1 && context.enosys == 1, 16),
+            (
+                context.write_efault == 1
+                    && context.write_einval == 0
+                    && context.write_epipe == 1
+                    && context.sleep_einval == 0
+                    && context.init_faults == 0,
+                17,
+            ),
+            (
+                context.ipc.send_eagain() == 1
+                    && context.ipc.send_epipe() == 1
+                    && context.ipc.send_eperm() == 1
+                    && context.ipc.send_einval() == 2
+                    && context.ipc_send_efault == 1
+                    && context.ipc_recv_efault == 1
+                    && context.ipc_recv_einval == 1,
+                18,
+            ),
+            (context.ipc.all_queues_empty(), 19),
+            (
+                context.injected_bytes == CONSOLE_INJECTED.len() as u64
+                    && context.serial_bytes == 0
+                    && context.console_polls > 0,
+                20,
+            ),
+            (
+                context.operator.unknown() == 1
+                    && context.operator.power() == Some(POWER_SHUTDOWN)
+                    && context.kill_esrch == 1
+                    && context.kill_eperm == 1
+                    && context.kill_pending == 0
+                    && context.opcmd_ptr == 0,
+                21,
+            ),
+            (
+                context.store.reads == 2
+                    && context.store.writes == 1
+                    && context.store.flushes == 3
+                    && context.store_queue.submitted() == 21
+                    && context.store.record.note_bytes() == b"hello-zyros",
+                23,
+            ),
+            (
+                context.net_dev.send_eperm == 1
+                    && context.net_dev.recv_eperm == 1
+                    && context.net_dev.status_queries == 1
+                    && context.net_dev.drops == 0,
+                24,
+            ),
+            (
+                context.supervisor.starts() == 8
+                    && context.supervisor.restarts() == 4
+                    && context.supervisor.failed() == 2
+                    && context.supervisor.stopped() == 2
+                    && context.supervisor.heartbeats() == 2
+                    && context.supervisor.rejects() == 2
+                    && context.supervisor.all_terminal(),
+                22,
+            ),
+        ] {
+            if !ok {
+                fail("accounting", code);
+            }
+        }
+        fail("accounting", table.dispatches());
+    }
+}

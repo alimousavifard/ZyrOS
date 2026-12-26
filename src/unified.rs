@@ -288,6 +288,7 @@ struct Entity {
     sleep_start: u64,
     wait_blocked: bool,
     ipc_blocked: bool,
+    io_blocked: bool,
     exit_code: u64,
 }
 
@@ -310,6 +311,7 @@ impl Entity {
             sleep_start: 0,
             wait_blocked: false,
             ipc_blocked: false,
+            io_blocked: false,
             exit_code: 0,
         }
     }
@@ -988,6 +990,7 @@ impl UnifiedTable {
                     entity.state == EntityState::Blocked
                         && !entity.wait_blocked
                         && !entity.ipc_blocked
+                        && !entity.io_blocked
                         && entity.wake_tick <= now
                 }
                 None => false,
@@ -1146,6 +1149,28 @@ impl UnifiedTable {
         entity.state = EntityState::Ready;
         entity.wait_blocked = false;
         self.wait_wakes += 1;
+        self.enqueue(id)
+    }
+
+    /// One init-only storage call. Count the resume when completion arrives.
+    pub fn block_io(&mut self, id: u64) -> Result<(), UnifiedError> {
+        if self.kind(id) != Some(EntityKind::UserProcess) {
+            return Err(UnifiedError::IllegalTransition);
+        }
+        self.return_to_boot(id, EntityState::Blocked, false)?;
+        self.entity_mut(id)
+            .ok_or(UnifiedError::UnknownEntity)?
+            .io_blocked = true;
+        Ok(())
+    }
+    pub fn complete_io(&mut self, id: u64) -> Result<(), UnifiedError> {
+        let entity = self.entity_mut(id).ok_or(UnifiedError::UnknownEntity)?;
+        if entity.state != EntityState::Blocked || !entity.io_blocked {
+            return Err(UnifiedError::IllegalTransition);
+        }
+        entity.io_blocked = false;
+        entity.state = EntityState::Ready;
+        self.resumes += 1;
         self.enqueue(id)
     }
 
@@ -1357,6 +1382,60 @@ impl UnifiedTable {
                     + self.transitions[2][1]
     }
 
+    /// Workload-independent terminal identities. No command, image or probe totals.
+    pub fn closed_runtime(&self, ticks: u64) -> bool {
+        let init = PROD_WORKERS + 1;
+        if self.workers() != PROD_WORKERS
+            || self.users() != PROD_USERS
+            || self.exits < self.killed_nonrunning
+        {
+            return false;
+        }
+        self.all_exited()
+            && self.validate()
+            && ticks > 0
+            && ticks < TICK_CAP
+            && ticks
+                == self.kernel_worker_ticks
+                    + self.user_quantum_ticks
+                    + self.user_preempt_ticks
+                    + self.idle_ticks
+            && self.dispatcher_ticks == 0
+            && self.irq_ticks == 0
+            && self.kernel_worker_ticks > 0
+            && self.user_quantum_ticks > 0
+            && self.idle_dispatches <= self.idle_entries
+            && self.user_preempt_ticks == self.user_preemptions_total
+            && self.deferred_preemptions <= self.preemptions
+            && self.dispatches
+                == self.preemptions
+                    + self.yields
+                    + self.sleep_switches
+                    + self.resumes
+                    + self.wait_switches
+                    + self.ipc_switches
+                    + self.exits
+                    - self.killed_nonrunning
+            && self.wait_wakes == self.wait_switches
+            && self.ipc_wakes + self.killed_nonrunning == self.ipc_switches
+            && self.created_total == self.exits
+            && self.first_runs == self.exits
+            && self.sleeps_total() == self.wakes_total()
+            && self.sleep_observed_total() >= self.sleep_requested_total()
+            && self.entity_exit_code(init) == 0
+            && self.queue_len == 0
+            && self.current.is_none()
+            && !self.need_resched
+            && self.transitions.iter().flatten().sum::<u64>() == self.dispatches
+            && self.cr3_loads
+                == self.transitions[0][1]
+                    + self.transitions[0][2]
+                    + self.transitions[1][0]
+                    + self.transitions[1][2]
+                    + self.transitions[2][0]
+                    + self.transitions[2][1]
+                    + self.user_user_loads
+    }
     /// NV-01b clean-run identities over the production table:
     /// schedpol worker totals and GATE-02b init totals exact,
     /// every tick classified exactly once, dispatcher/IRQ zero,
@@ -1386,33 +1465,7 @@ impl UnifiedTable {
                 && self.entity_dispatches(id)
                     == self.entity_preemptions(id) + PROD_WORKER_YIELDS + PROD_WORKER_SLEEPS + 1
         });
-        self.all_exited()
-            && self.validate()
-            && workers_exact
-            && ticks > 0
-            && ticks < TICK_CAP
-            && ticks
-                == self.kernel_worker_ticks
-                    + self.user_quantum_ticks
-                    + self.user_preempt_ticks
-                    + self.idle_ticks
-            && self.dispatcher_ticks == 0
-            && self.irq_ticks == 0
-            && self.kernel_worker_ticks > 0
-            && self.user_quantum_ticks > 0
-            && self.idle_dispatches <= self.idle_entries
-            && preempt_min >= MIN_PREEMPTIONS
-            && self.user_preempt_ticks == self.user_preemptions_total
-            && self.deferred_preemptions <= self.preemptions
-            && self.dispatches
-                == self.preemptions
-                    + self.yields
-                    + self.sleep_switches
-                    + self.resumes
-                    + self.wait_switches
-                    + self.ipc_switches
-                    + self.exits
-                    - self.killed_nonrunning
+        self.closed_runtime(ticks) && workers_exact && preempt_min>=MIN_PREEMPTIONS
             && self.killed_nonrunning == 2
             && self.yields == PROD_YIELDS_TOTAL
             && PROD_WORKER_HEAP_BLOCKS * PROD_WORKERS == 64
@@ -1436,19 +1489,6 @@ impl UnifiedTable {
             && self.entity_wakes(init) == PROD_INIT_SLEEPS
             && self.entity_sleep_requested(init) == PROD_INIT_SLEEP_REQUESTED
             && self.entity_sleep_observed(init) >= PROD_INIT_SLEEP_REQUESTED
-            && self.entity_exit_code(init) == 0
-            && self.queue_len == 0
-            && self.current.is_none()
-            && !self.need_resched
-            && self.transitions.iter().flatten().sum::<u64>() == self.dispatches
-            && self.cr3_loads
-                == self.transitions[0][1]
-                    + self.transitions[0][2]
-                    + self.transitions[1][0]
-                    + self.transitions[1][2]
-                    + self.transitions[2][0]
-                    + self.transitions[2][1]
-                    + self.user_user_loads
     }
 }
 
@@ -2206,6 +2246,29 @@ mod tests {
         for id in 1..=PROD_WORKERS {
             assert_eq!(sequence.matches(&id.to_string()).count(), 2);
         }
+    }
+    #[test]
+    fn slow_disk_allows_other_dispatch_and_only_one_resume() {
+        let mut t = UnifiedTable::production();
+        for _ in 0..PROD_WORKERS {
+            t.create(EntityKind::KernelWorker).unwrap();
+        }
+        t.create(EntityKind::UserProcess).unwrap();
+        t.create(EntityKind::UserProcess).unwrap();
+        for id in 1..=4 {
+            assert_eq!(t.dispatch_next().unwrap().unwrap().id, id);
+            t.exit_current(id, 0).unwrap();
+        }
+        assert_eq!(t.dispatch_next().unwrap().unwrap().id, 5);
+        t.block_io(5).unwrap();
+        assert!(t.wake_ipc(5).is_err());
+        assert_eq!(t.dispatch_next().unwrap().unwrap().id, 6);
+        t.exit_current(6, 0).unwrap();
+        assert!(t.dispatch_next().unwrap().is_none());
+        t.complete_io(5).unwrap();
+        assert!(t.complete_io(5).is_err());
+        assert_eq!(t.resumes(), 1);
+        assert_eq!(t.dispatch_next().unwrap().unwrap().id, 5);
     }
     #[test]
     fn production_spawn_slot_reuse_and_wait_block() {
