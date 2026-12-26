@@ -466,9 +466,12 @@ impl RuntimeEvidence {
             } else {
                 self.kernel_worker_ticks == 0
             })
-            && self.user_quantum_ticks > 0
+            // PERF-02: quantum/preempt floors are validation
+            // script evidence, not operational requirements.
+            && (!self.validation || self.user_quantum_ticks > 0)
             && self.user_preempt_ticks == self.init_preemptions + self.child_preemptions
-            && self.preempt_min >= MIN_PREEMPTIONS_PER_ENTITY
+            && (!self.validation
+                || self.preempt_min >= MIN_PREEMPTIONS_PER_ENTITY)
             && self.op_kills <= self.exits
             && self.dispatches
                 == self.preemptions

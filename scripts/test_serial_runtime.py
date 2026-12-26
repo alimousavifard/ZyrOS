@@ -62,7 +62,7 @@ def main():
                         break
                     output.extend(chunk)
                 now = time.monotonic()
-                if stage == 0 and b"[RT-SVC-STATUS] svc=3 " in output:
+                if stage == 0 and b"[RT-SVC-START] svc=4 " in output:
                     # Wait until init has started services.
                     # Firmware might eat earlier input.
                     guest.stdin.write(stage1)
@@ -110,6 +110,11 @@ def main():
                 or b"net: mac=00:00:00:00:00:00 ip=10.0.2.15 gw=10.0.2.2 present=0" not in output
                 or b"ping: replies=0/4 arp=no drops=0" not in output
                 or b"[RT-NET-FRAME]" in output
+                or b"[RT-SVC-START] svc=1 " in output
+                or b"[RT-SVC-START] svc=2 " in output
+                or b"[RT-SVC-START] svc=3 " in output
+                or b"[RT-ELF-REJECT]" in output
+                or output.count(b"[RT-PERF] mode=production ") != 1
                 or not all(any(line.startswith(prefix)
                                and b"note_len=6 checksum=0xf3d802fe7a8ba4c7" in line
                                for line in lines)
@@ -120,7 +125,8 @@ def main():
               f"{idle_seconds:g}s idle, late health, {HELP_BURST}-help burst, "
               f"clean shutdown; ticks={evidence['ticks']} "
               f"dispatches={evidence['dispatches']} "
-              f"buddy_delta={evidence['buddy_delta']} zero injected bytes")
+              f"buddy_delta={evidence['buddy_delta']} zero injected bytes "
+              f"perf={evidence['perf']}")
 
 
 if __name__ == "__main__":

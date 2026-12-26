@@ -218,6 +218,13 @@ struct UnifiedContext {
     /// kill target (0 = none) and kill probe counters.
     operator: OperatorState,
     opcmd_ptr: u64,
+    /// PERF-01 (ADR-100) baseline snapshot at the first
+    /// operator prompt: tick, dispatches and serial trace
+    /// bytes when init first parks in `opcmd`
+    /// (time-to-console, count-based). Zero until then.
+    perf_console_tick: u64,
+    perf_console_dispatches: u64,
+    perf_console_trace_bytes: u64,
     /// NV-07 storage: mounted tiny-filesystem state, the
     /// legacy virtio-blk device and the bounded request
     /// queue. Absent in the isolated profile.
@@ -1993,6 +2000,9 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
             ack_received: false,
             operator: OperatorState::new(),
             opcmd_ptr: 0,
+            perf_console_tick: 0,
+            perf_console_dispatches: 0,
+            perf_console_trace_bytes: 0,
             store: crate::storage::StoreState::mount(&crate::storage::MountScan {
                 best: None,
                 valid_slots: 0,
@@ -2631,7 +2641,14 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             ),
             (
                 1280,
-                b"status: faultsvc=failed oksvc=stopped oncesvc=stopped netsvc=running killsvc=idle\n".as_slice(),
+                // PERF-02: operational status names svc 1-3
+                // idle (never started), 74 bytes; validation
+                // keeps the exact 82-byte script line.
+                if validation {
+                    b"status: faultsvc=failed oksvc=stopped oncesvc=stopped netsvc=running killsvc=idle\n".as_slice()
+                } else {
+                    b"status: faultsvc=idle oksvc=idle oncesvc=idle netsvc=running killsvc=idle\n".as_slice()
+                },
             ),
             (1408, b"spawn: exit=42\n".as_slice()),
             (1536, b"kill: status=265 restarted=1\n".as_slice()),
@@ -3043,7 +3060,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             user_roots: [root, 0, 0, 0, 0, 0, 0, 0],
             slot_pid: [1, 0, 0, 0, 0, 0, 0, 0],
             spawn: SpawnTable::new(),
-            supervisor: Supervisor::new(),
+            supervisor: Supervisor::for_scenario(validation),
             pending: None,
             waiting_for: 0,
             ipc: IpcTable::new(),
@@ -3068,6 +3085,9 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             ack_received: false,
             operator: OperatorState::new(),
             opcmd_ptr: 0,
+            perf_console_tick: 0,
+            perf_console_dispatches: 0,
+            perf_console_trace_bytes: 0,
             store: store_state,
             io: None,
             store_dev,
@@ -3723,14 +3743,19 @@ pub(super) fn run_production<S: MemoryRegionSource>(
     }
     let spin = hhdm_read_u64(hhdm_offset, data, 32);
     let error_mask = hhdm_read_u64(hhdm_offset, data, 24);
+    // PERF-02: the yield/error-mask/spin/sleep data slots
+    // are validation script evidence. Operational init
+    // never runs that script, so only identity and the
+    // stack canary are audited there.
     if terminal == 0
         && (hhdm_read_u64(hhdm_offset, data, 0) != process_magic(1)
             || hhdm_read_u64(hhdm_offset, data, 8) != 1
-            || hhdm_read_u64(hhdm_offset, data, 16) != 1
-            || error_mask != 0x3
-            || spin != COMPUTE_ITERS
-            || hhdm_read_u64(hhdm_offset, data, 40) != 32
-            || hhdm_read_u64(hhdm_offset, stack0, 0) != CANARY)
+            || hhdm_read_u64(hhdm_offset, stack0, 0) != CANARY
+            || (validation
+                && (hhdm_read_u64(hhdm_offset, data, 16) != 1
+                    || error_mask != 0x3
+                    || spin != COMPUTE_ITERS
+                    || hhdm_read_u64(hhdm_offset, data, 40) != 32)))
     {
         fail("init-evidence", error_mask);
     }
@@ -3803,10 +3828,14 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             sleep_observed: table.sleep_observed_total(),
             // Validation slack is the workers'; operational
             // slack is init's (the only initial entity).
-            sleep_min_slack: (1..=workers.max(1))
-                .map(|id| table.entity_sleep_slack_min(id))
-                .min()
-                .unwrap_or(0),
+            sleep_min_slack: if table.sleeps_total() == 0 {
+                0
+            } else {
+                (1..=workers.max(1))
+                    .map(|id| table.entity_sleep_slack_min(id))
+                    .min()
+                    .unwrap_or(0)
+            },
             sleep_max_slack: (1..=workers.max(1))
                 .map(|id| table.entity_sleep_slack_max(id))
                 .max()
@@ -3926,6 +3955,10 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             net_status_queries: context.net_dev.status_queries,
             net_mac_queries: context.net_dev.mac_queries,
             net_dma_frames,
+            perf_console_tick: context.perf_console_tick,
+            perf_console_dispatches: context.perf_console_dispatches,
+            perf_console_trace_bytes: context.perf_console_trace_bytes,
+            perf_trace_bytes: serial::bytes_written(),
         }
     })
 }

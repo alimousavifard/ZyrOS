@@ -1,3 +1,35 @@
+## PERF-01+02 — performance baseline, full Production/Validation separation (candidate)
+
+AD-07 accepted: PR #38, exact-commit CI green,
+merged to `main` as `94b9e65`, version `0.2.0`;
+documentation harmonization PR #39 merged as
+`f85e928`, then `c56433b`.
+
+[ADR-100](decisions/ADR-100-perf-baseline-production-separation.md)
+documents PERF-01+02. The init validation script
+(error probes, compute/sleep/yield, spawn/cap/IPC
+proofs, malformed/quota/hello ELF, faultsvc/oksvc/
+oncesvc intentional crashes) now assembles only in
+the `demo` validation scenario; operational init
+starts console + netsvc and parks at the operator
+prompt. The supervisor refuses validation-only
+services operationally. One `[RT-PERF]` record per
+boot reports count-based time-to-console and serial
+trace bytes; baseline and method in
+[PERFORMANCE_BASELINE.md](PERFORMANCE_BASELINE.md).
+Local QEMU 8.2.2 evidence: production console at
+dispatch 14 / tick 10; diagnostic shutdown totals
+123 dispatches / 251 ticks / 67,758 trace bytes
+before, 45 / 24 / 45,891 after; serial production
+and diagnostic shutdown/reboot controls pass;
+no-NIC demo two-boot passes with validation exact
+counters unchanged (plus `[RT-PERF]`). Present-NIC
+demo still stalls locally at the UDP phase under
+the 1024-tick cap, as on the unmodified base;
+exact-commit CI is the acceptance gate. No
+`ci.yml` change; 34 profiles; version stays
+`0.2.0`.
+
 ## AD-05+06 — persistent runtime and production isolation (accepted, PR #37)
 
 NW-04 accepted: PR #36, exact-commit CI green,

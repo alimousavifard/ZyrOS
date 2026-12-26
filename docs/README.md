@@ -36,6 +36,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [REFERENCE/BUDDY_RUNTIME_HISTORY.md](REFERENCE/BUDDY_RUNTIME_HISTORY.md) | Detailed history of the global Buddy runtime work |
 | [RESOURCE_RUNTIME_ALLOCATOR_TELEMETRY.md](RESOURCE_RUNTIME_ALLOCATOR_TELEMETRY.md) | Runtime allocator high-water telemetry contract |
 | [RESOURCE_STACK_HIGH_WATER.md](RESOURCE_STACK_HIGH_WATER.md) | Bootstrap stack high-water reporting contract |
+| [PERFORMANCE_BASELINE.md](PERFORMANCE_BASELINE.md) | PERF-01 count-based performance baseline and targets |
 
 ## Documentation authority
 

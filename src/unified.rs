@@ -1536,7 +1536,10 @@ impl UnifiedTable {
             } else {
                 self.kernel_worker_ticks == 0
             })
-            && self.user_quantum_ticks > 0
+            // PERF-02: the quantum floor is validation
+            // script evidence; a clean operational boot may
+            // run no entity for a full quantum.
+            && (!validation || self.user_quantum_ticks > 0)
             && self.idle_dispatches <= self.idle_entries
             && self.user_preempt_ticks == self.user_preemptions_total
             && self.deferred_preemptions <= self.preemptions
@@ -1963,6 +1966,13 @@ pub struct ProdSnapshot {
     pub net_status_queries: u64,
     pub net_mac_queries: u64,
     pub net_dma_frames: u64,
+    /// PERF-01 baseline (ADR-100): tick/dispatches/trace
+    /// bytes at the first operator prompt, and total
+    /// serial trace bytes at snapshot time.
+    pub perf_console_tick: u64,
+    pub perf_console_dispatches: u64,
+    pub perf_console_trace_bytes: u64,
+    pub perf_trace_bytes: u64,
 }
 
 #[cfg(test)]

@@ -12,6 +12,15 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- PERF-01+02 performance baseline and full Production/Validation
+  separation (ADR-100, candidate): `[RT-PERF]` count-based
+  time-to-console and trace-volume record in every scenario; the init
+  validation script and faultsvc/oksvc/oncesvc run only in the `demo`
+  validation scenario, so production boots straight to the operator
+  prompt. Baseline in `docs/PERFORMANCE_BASELINE.md`.
+- AD-07 independent Rust userspace program, multi-page ELF loader and
+  per-process quota (ADR-099, PR #38, merged `94b9e65`).
+
 - AD-05+06 persistent runtime and production isolation (ADR-098, PR #37,
   merged `a09df2d`): the default `serial` boot is the operational runtime —
   no kernel test workers, no 1024-tick or dispatch cap, indefinite idle with

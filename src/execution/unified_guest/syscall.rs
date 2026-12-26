@@ -466,6 +466,13 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 frame.rax = (-EAGAIN) as u64;
                 resume(context, id, slot, frame);
             } else {
+                // PERF-01: first operator prompt is the
+                // time-to-console baseline point.
+                if context.perf_console_dispatches == 0 {
+                    context.perf_console_tick = exceptions::userpreempt::tick_cell();
+                    context.perf_console_dispatches = context.table.dispatches();
+                    context.perf_console_trace_bytes = serial::bytes_written();
+                }
                 context.opcmd_ptr = frame.rdi;
                 context.user_frames[slot] = frame;
                 if context.table.ipc_current(id).is_err() {
