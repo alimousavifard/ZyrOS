@@ -1246,8 +1246,7 @@ def check_perf(serial, mode, fields):
         require(suppressed_records > 0 and suppressed_bytes > 0,
                 f"{mode} must suppress Debug/Trace logging")
         for leaked in ("[DEBUG]", "[RT-IPC-SEND]", "[RT-IPC-RECV]",
-                       "[RT-NET-FRAME]", "[STACK-CHECKPOINT]",
-                       "[BUDDY-ZONE-PLAN]"):
+                       "[RT-NET-FRAME]", "[BUDDY-ZONE-PLAN]"):
             require(leaked not in serial,
                     f"{mode} log leaked {leaked} past Info cap")
     require(ring_drains > 0, f"{mode} log ring never drained")

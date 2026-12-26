@@ -60,6 +60,11 @@ fn classify(prefix: &[u8]) -> Level {
         b"FAIL" | b"PANIC" | b"EXCEPTION" | b"NO-GO" | b"BLOCKER" => Level::Error,
         b"WARN" => Level::Warn,
         b"INFO" | b"BOOT" | b"GATE-GO" | b"READINESS" => Level::Info,
+        // Stack telemetry is a boot contract: the stack
+        // checker requires post_allocator_pre_transition
+        // and final_runtime_ready in every profile, so it
+        // must survive the operational Info cap.
+        b"STACK" | b"STACK-CHECKPOINT" => Level::Info,
         // Per-message / per-frame / per-zone repetition.
         b"RT-IPC-SEND"
         | b"RT-IPC-RECV"
@@ -67,7 +72,6 @@ fn classify(prefix: &[u8]) -> Level {
         | b"RT-CONSOLE-OUT"
         | b"RT-INIT-WRITE"
         | b"RT-WAKE"
-        | b"STACK-CHECKPOINT"
         | b"BUDDY-ZONE-PLAN"
         | b"BUDDY-COMMITTED-ZONE" => Level::Trace,
         _ if prefix.ends_with(b"-FAIL") => Level::Error,
@@ -354,7 +358,8 @@ mod tests {
         assert_eq!(classify(b"UNKNOWN-NEW"), Level::Debug);
         assert_eq!(classify(b"RT-IPC-SEND"), Level::Trace);
         assert_eq!(classify(b"RT-NET-FRAME"), Level::Trace);
-        assert_eq!(classify(b"STACK-CHECKPOINT"), Level::Trace);
+        assert_eq!(classify(b"STACK"), Level::Info);
+        assert_eq!(classify(b"STACK-CHECKPOINT"), Level::Info);
         assert!(Level::Error < Level::Warn);
         assert!(Level::Info < Level::Debug);
         assert!(Level::Debug < Level::Trace);

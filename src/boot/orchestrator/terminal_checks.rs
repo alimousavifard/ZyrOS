@@ -138,6 +138,11 @@ pub(crate) fn finalize_bootstrap(stack_start: u64, stack_end: u64) -> ! {
         debugcon_write_str("[DEBUG] ZYROS_BOOT_MESSAGE_COMPLETE\r\n");
     }
 
+    // PERF-03: the post-runtime stack telemetry
+    // (post_allocator_pre_transition, final_runtime_ready)
+    // is enqueued after the runtime's terminal drain;
+    // flush the ring before the power mechanism exits.
+    arch::x86_64::serial::drain();
     execute_power_exit();
     arch::x86_64::halt_forever();
 }

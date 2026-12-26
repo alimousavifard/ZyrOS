@@ -30,9 +30,13 @@ production boot paid the full validation trace cost.
   shape: failures (`[FAIL]`, `*-FAIL`, `[PANIC]`) are
   Error, `[WARN]` Warn, lifecycle/operator records
   (`[INFO]`, `[BOOT]`, `[RT-*]` default) Info,
+  stack telemetry (`[STACK]`, `[STACK-CHECKPOINT]`)
+  Info — it is a boot contract: the stack checker
+  requires `post_allocator_pre_transition` and
+  `final_runtime_ready` in every profile —
   per-message/per-frame/per-zone repetition
   (`[RT-IPC-*]`, `[RT-NET-FRAME]`,
-  `[STACK-CHECKPOINT]`, `[BUDDY-ZONE-*]`) Trace, and
+  `[BUDDY-ZONE-*]`) Trace, and
   everything else — including unknown future
   prefixes — Debug, so new diagnostics never leak
   into production by default. Console/operator text
