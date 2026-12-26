@@ -533,7 +533,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 // supervised services are already terminal
                 // (checked above); the console service is
                 // stopped next by init over IPC.
-                for (step, svc) in [(1u64, 4u64), (2, 3), (3, 2), (4, 1)] {
+                for (step, svc) in [(1u64, 5u64), (2, 4), (3, 3), (4, 2), (5, 1)] {
                     let def = Supervisor::def(svc).unwrap_or_else(|| fail("power", svc));
                     serial::write_str("[RT-POWER-STOP] step=");
                     serial::write_dec_u64(step);
@@ -636,7 +636,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 frame.rax = (-EFAULT) as u64;
             } else {
                 let now = u64::from(exceptions::userpreempt::tick_cell());
-                let mut services = [(crate::process::ServiceState::Idle, 0u64); 4];
+                let mut services = [(crate::process::ServiceState::Idle, 0u64); 5];
                 for (index, svc) in services.iter_mut().enumerate() {
                     let (state, _starts, restarts) = context
                         .supervisor
@@ -650,6 +650,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     now,
                     services,
                     context.ram_frames,
+                    context.net_dev.present(),
                 );
                 copyout(context, root, frame.rdi, &line[..len]);
                 context.node_health_queries += 1;
@@ -672,7 +673,11 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 }
                 serial::write_str(" cpu=1 ram_frames=");
                 serial::write_dec_u64(context.ram_frames);
-                serial::write_str(" dev=blk,com1,lapic\r\n");
+                serial::write_str(if context.net_dev.present() {
+                    " dev=blk,com1,lapic,net1\r\n"
+                } else {
+                    " dev=blk,com1,lapic,net0\r\n"
+                });
                 frame.rax = len as u64;
             }
             resume(context, id, slot, frame);
@@ -696,7 +701,10 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             } else if let Some(buffer) = copyin_frame(context, root, frame.rdi, frame.rsi) {
                 let len = frame.rsi;
                 frame.rax = match net_tx(&mut context.net_dev, &buffer[..len as usize]) {
-                    Ok(()) => len,
+                    Ok(()) => {
+                        record_net_frame(pid, "tx", len);
+                        len
+                    }
                     Err(()) => (-EAGAIN) as u64,
                 };
             } else {
@@ -705,9 +713,12 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             resume(context, id, slot, frame);
         }
         SYS_NET_RECV if context.production => {
-            // NW-02 frame pipe RX: grant-gated like TX,
-            // non-blocking (-EAGAIN when no completed
-            // frame; the service polls/yields).
+            // NW-02 frame pipe RX, NW-03 blocking form:
+            // grant-gated like TX; when no frame is
+            // ready the service parks and the dispatcher
+            // poll delivers one frame or wakes it with
+            // -EAGAIN at a bounded tick deadline (64
+            // ticks), so waits are exact transitions.
             let grants = context.spawn.grants_of(pid);
             if grants & GRANT_NET == 0 {
                 context.net_dev.recv_eperm += 1;
@@ -736,13 +747,45 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             } else if !frame_buffer_valid(context, root, frame.rdi) {
                 frame.rax = (-EFAULT) as u64;
             } else {
-                let mut buffer = [0u8; crate::net::MAX_FRAME_BYTES];
-                match net_rx(&mut context.net_dev, &mut buffer) {
-                    Ok(len) => {
-                        copyout(context, root, frame.rdi, &buffer[..len]);
-                        frame.rax = len as u64;
+                // Deterministic park: the service always
+                // parks and the dispatcher poll delivers
+                // the next frame (already queued or not)
+                // or -EAGAIN at the deadline, so every
+                // frame wait is exactly one net block
+                // transition regardless of wire timing.
+                if context.net_recv_pid != 0 {
+                    fail("net-recv-park", pid);
+                }
+                context.net_recv_ptr = frame.rdi;
+                context.net_recv_pid = pid;
+                context.net_recv_deadline = u64::from(exceptions::userpreempt::tick_cell()) + 64;
+                context.user_frames[slot] = frame;
+                if context.table.net_current(id).is_err() {
+                    fail("state", id);
+                }
+                maybe_deliver_pending_kill(context, pid);
+                return;
+            }
+            resume(context, id, slot, frame);
+        }
+        SYS_NET_MAC if context.production => {
+            // NW-03: the net service learns its own MAC
+            // (packed little-endian) or the absent class
+            // (-ENOENT). Grant-gated like the frame pipe.
+            let grants = context.spawn.grants_of(pid);
+            if grants & GRANT_NET == 0 {
+                context.net_dev.mac_eperm += 1;
+                frame.rax = (-EPERM) as u64;
+            } else {
+                context.net_dev.mac_queries += 1;
+                if context.net_dev.present() {
+                    let mut packed = 0u64;
+                    for (index, byte) in context.net_dev.mac.iter().enumerate() {
+                        packed |= u64::from(*byte) << (index * 8);
                     }
-                    Err(()) => frame.rax = (-EAGAIN) as u64,
+                    frame.rax = packed;
+                } else {
+                    frame.rax = (-ENOENT) as u64;
                 }
             }
             resume(context, id, slot, frame);

@@ -90,6 +90,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [092](ADR-092-persistent-storage.md) | Persistent storage in normal boot (virtio-blk, tiny CRC slot FS, ABI v0.6) | NV-07 accepted (PR #30, merged `f761b0c`, 34 profiles) |
 | [093](ADR-093-node-identity-health-demo.md) | Node identity, health and Node v0 demo gate (ABI v0.7) | NV-08 accepted Run #455 (PR #31, merged `8f0c208`, 34 profiles, version 0.1.0) |
 | [094](ADR-094-net-protocol-model.md) | Net protocol model, host-only (Ethernet/ARP/IPv4/ICMP/UDP) | NW-01 accepted Run #457 (PR #32, merged `488d217`, 34 profiles, version 0.1.0) |
-| [095](ADR-095-virtio-net-frame-pipe.md) | virtio-net device and frame pipe in normal boot (ABI v0.8) | NW-02 candidate pending CI (34 profiles, version 0.1.0) |
+| [095](ADR-095-virtio-net-frame-pipe.md) | virtio-net device and frame pipe in normal boot (ABI v0.8) | NW-02 accepted Run #459 (PR #33, merged `349136f`, 34 profiles, version 0.1.0) |
+| [096](ADR-096-net-service-ping.md) | Supervised ring-3 net service and ping (ABI v0.9) | NW-03 candidate pending CI (34 profiles, version 0.1.0) |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.

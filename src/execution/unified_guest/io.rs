@@ -97,7 +97,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
             serial::write_str(" boot_count=");
             serial::write_dec_u64(context.store.record.boot_count);
             serial::write_str(" class=power-stop\r\n");
-            serial::write_str("[RT-POWER-STOP] step=6 svc=0 name=console pid=");
+            serial::write_str("[RT-POWER-STOP] step=7 svc=0 name=console pid=");
             serial::write_dec_u64(context.ipc.receiver(CHAN_CONSOLE_OUT));
             serial::write_str(" state=running class=stop-next\r\n");
             0

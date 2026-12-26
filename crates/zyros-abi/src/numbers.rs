@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.8.
+//! Append-only user/kernel ABI v0.9.
 pub const SYSCALL_VECTOR: u64 = 0x80;
 pub const SYS_EXIT: u64 = 0;
 pub const SYS_WRITE: u64 = 1;
@@ -21,6 +21,7 @@ pub const SYS_NODE: u64 = 14;
 pub const SYS_NET_SEND: u64 = 15;
 pub const SYS_NET_RECV: u64 = 16;
 pub const SYS_NET_STATUS: u64 = 17;
+pub const SYS_NET_MAC: u64 = 18;
 pub const GRANT_NET: u64 = 1 << 8;
 pub const ESRCH: i64 = 3;
 pub const POWER_SHUTDOWN: u64 = 0;

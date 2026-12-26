@@ -9,7 +9,8 @@ import tempfile
 def main():
     root = Path(__file__).resolve().parents[1]
     build = root / "build"
-    commands = b"  write note sample  \rread note\rshutdown\r"
+    commands = (b"  write note sample  \rread note\rnet status\r"
+                b"ping 10.0.2.2\rhealth\rshutdown\r")
     with tempfile.TemporaryDirectory(dir=build) as tmp:
         disk = Path(tmp) / "blank.img"
         with disk.open("wb") as stream:
@@ -43,14 +44,19 @@ def main():
                     b"store_note_len=6", f"console_serial_bytes={len(commands)}".encode()}
         if (code != 33 or not sent or len(results) != 1
                 or not expected.issubset(results[0])
-                or output.count(b"source=serial ") != 3
+                or output.count(b"source=serial ") != 6
+                or b"net: mac=00:00:00:00:00:00 ip=10.0.2.15 gw=10.0.2.2 present=0" not in output
+                or b"ping: replies=0/4 arp=no drops=0" not in output
+                or b"dev=blk,com1,lapic,net0" not in output
+                or b"[RT-NET-FRAME]" in output
                 or not all(any(line.startswith(prefix)
                                and b"note_len=6 checksum=0xf3d802fe7a8ba4c7" in line
                                for line in lines)
                            for prefix in (b"[RT-STORE-WRITE] ", b"[RT-STORE-READ] result=ok "))
                 or b"ZYROS_DEBUG_EXIT" not in (Path(tmp) / "debug").read_bytes()):
             raise SystemExit(f"Serial input regression (exit {code}), see {log}")
-        print("Serial write, read and shutdown passed with zero injected bytes")
+        print("Serial write, read, net status, ping, health and shutdown passed "
+              "with zero injected bytes")
 
 
 if __name__ == "__main__":

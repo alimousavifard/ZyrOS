@@ -10,6 +10,8 @@ for action in shutdown reboot; do
   ZYROS_SCENARIO="$action" cargo build --locked --release
   ISO_ROOT="$work/root" ISO_OUTPUT="$work/$action.iso" bash scripts/make-iso.sh
   # The device exists but there is no peer, DHCP server or gateway.
+  # netsvc submits one gratuitous ARP; with no peer it is never
+  # reaped, so the exact reaped counters stay net_tx=0 net_rx=0.
   net=(-netdev hubport,id=offline,hubid=0
        -device virtio-net-pci,netdev=offline,disable-modern=on,mac=52:54:00:12:34:56)
   block=virtio-blk-pci,drive=store,disable-modern=on

@@ -26,9 +26,9 @@ class NodeV0DemoTests(unittest.TestCase):
 
     def test_missing_restart_rejected(self):
         mutated = GOOD.replace(
-            "[RT-SVC-START] svc=4 name=killsvc image=9 pid=30 "
+            "[RT-SVC-START] svc=5 name=killsvc image=9 pid=31 "
             "start=2 restart=1",
-            "[RT-SVC-START] svc=4 name=killsvc image=9 pid=30 "
+            "[RT-SVC-START] svc=5 name=killsvc image=9 pid=31 "
             "start=2 restart=0")
         with self.assertRaises(CheckError):
             check_demo(GOOD_BOOT1, mutated)
