@@ -2472,7 +2472,8 @@ pub(crate) mod schedpol {
 
 // UM-02b timer/spurious gates. Full-frame entry via zyros_isr_common
 // so CPL3 ticks carry the complete user context. Ownership CAS,
-// ISR evidence, cap stop before exactly one EOI, re-arm, then the
+// ISR evidence, bounded-scenario cap stop before exactly one EOI
+// (operational scenarios are uncapped, ADR-098), re-arm, then the
 // engine classifies (wake-before-decision) and either resumes the
 // same frame (quantum/solo/idle/kernel) or switches to the
 // dispatcher (preempt). Spurious counts, never EOI/switch.
@@ -2495,13 +2496,20 @@ pub(crate) mod userpreempt {
     const ACKED: u8 = 3;
     const CLOSED: u8 = 4;
     const RETAINED: u8 = 5;
-    const TICK_CAP: u32 = crate::process::TICK_CAP as u32;
+    const TICK_CAP: u64 = crate::process::TICK_CAP;
+    /// AD-05/06 (ADR-098): the tick cap bounds only the
+    /// isolated profiles and the validation (`demo`)
+    /// scenario. Operational scenarios (`serial` production,
+    /// `shutdown`/`reboot` diagnostic) tick without bound;
+    /// counters are u64 so a persistent node does not wrap
+    /// at 2^32 ticks (~49 days at 1 ms).
+    const BOUNDED: bool = !cfg!(zyros_operational);
 
     static STATE: AtomicU8 = AtomicU8::new(IDLE);
-    static TICK_CELL: AtomicU32 = AtomicU32::new(0);
-    static EOIS: AtomicU32 = AtomicU32::new(0);
-    static SPURIOUS: AtomicU32 = AtomicU32::new(0);
-    static ISR_EVIDENCE: AtomicU32 = AtomicU32::new(0);
+    static TICK_CELL: AtomicU64 = AtomicU64::new(0);
+    static EOIS: AtomicU64 = AtomicU64::new(0);
+    static SPURIOUS: AtomicU64 = AtomicU64::new(0);
+    static ISR_EVIDENCE: AtomicU64 = AtomicU64::new(0);
     static NEED_RESCHED: AtomicU32 = AtomicU32::new(0);
     static BASE: AtomicU64 = AtomicU64::new(0);
 
@@ -2523,7 +2531,7 @@ pub(crate) mod userpreempt {
             return 0;
         }
         let tick = TICK_CELL.load(Ordering::SeqCst);
-        if tick >= TICK_CAP
+        if (BOUNDED && tick >= TICK_CAP)
             || TICK_CELL
                 .compare_exchange(tick, tick + 1, Ordering::SeqCst, Ordering::SeqCst)
                 .is_err()
@@ -2535,7 +2543,7 @@ pub(crate) mod userpreempt {
             return 0;
         }
         NEED_RESCHED.store(1, Ordering::SeqCst);
-        let stop = tick + 1 == TICK_CAP;
+        let stop = BOUNDED && tick + 1 == TICK_CAP;
         // SAFETY: audited UC APIC window; ISR bank 2, initial-count
         // (cap stop only, before EOI) and EOI registers.
         unsafe {
@@ -2613,7 +2621,7 @@ pub(crate) mod userpreempt {
             observed_cr3: activation::observed_cr3(),
             frame_ptr,
         };
-        if crate::execution::dispatch_timer_event(event, u64::from(tick + 1), stop) {
+        if crate::execution::dispatch_timer_event(event, tick + 1, stop) {
             1
         } else {
             0
@@ -2696,7 +2704,7 @@ pub(crate) mod userpreempt {
         }
     }
 
-    pub(crate) fn snapshot() -> (u32, u32, u32, u32, u32) {
+    pub(crate) fn snapshot() -> (u64, u64, u64, u64, u32) {
         (
             TICK_CELL.load(Ordering::SeqCst),
             EOIS.load(Ordering::SeqCst),
@@ -2706,7 +2714,7 @@ pub(crate) mod userpreempt {
         )
     }
 
-    pub(crate) fn tick_cell() -> u32 {
+    pub(crate) fn tick_cell() -> u64 {
         TICK_CELL.load(Ordering::SeqCst)
     }
 

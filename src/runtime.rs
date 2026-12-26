@@ -1,35 +1,45 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! NV-01b production runtime state machine (ADR-086).
+//! Normal-boot runtime state machine (ADR-086, AD-05/06
+//! ADR-098).
 //!
-//! Pure, allocation-free model of the normal-boot live runtime
-//! after the unified-dispatcher flip: construction on the
-//! committed production root, permanent APIC window publication,
-//! calibration and baseline audit with IF clear, permanent
-//! timer/spurious/syscall gates and descriptors, one arming, one
-//! live phase in which the four schedpol kernel workers and
-//! embedded init (pid 1) are concurrent in a single FIFO queue
-//! (Q=4) from the first dispatch, exactly-once controlled stop,
-//! and the clean terminal state. There is no second phase and
-//! no timer-gate swap (the GATE-02a/b sequence this replaces).
-//! Every illegal transition, double arm, double stop, tick past
-//! the cap, or accounting mismatch moves the model to `Fail`,
-//! which is terminal and retained: post-commit there is no
-//! rollback, no unpublish and no baseline restore. Init fault
-//! (`terminal=kill`, no restart), non-zero exit
-//! (`terminal=fail`) and tick-cap expiry (`terminal=watchdog`,
-//! NV-05) are recorded terminal states the checker rejects;
-//! only `terminal=clean` finishes clean here. NV-05 adds the
-//! supervised phase and NV-06 the operator phase: the boot
-//! is non-terminating until the scripted `shutdown` console
-//! command (or the tick-cap watchdog, fail-closed). The
-//! guest adapter owns all hardware access; this core only
-//! decides legality and exact accounting so it is host-testable
-//! without pointers.
+//! Pure, allocation-free model of the normal-boot live runtime:
+//! construction on the committed production root, permanent
+//! APIC window publication, calibration and baseline audit
+//! with IF clear, permanent timer/spurious/syscall gates and
+//! descriptors, one arming, one live phase, exactly-once
+//! controlled stop, and the clean terminal state. There is no
+//! second phase and no timer-gate swap.
+//!
+//! Two scenario classes share this model (ADR-098).
+//! Validation (`demo`) keeps the NV-01b geometry: the four
+//! schedpol kernel test workers and embedded init (pid 1)
+//! concurrent in a single FIFO queue (Q=4), exact script
+//! counters, and the bounded 1024-tick watchdog. Operational
+//! (`serial` production, `shutdown`/`reboot` diagnostic) runs
+//! no kernel test workers at all: init is entity 1, there is
+//! no tick or dispatch cap, idle is indefinite `sti; hlt`
+//! waiting for a late operator command, and the only watchdog
+//! is progress-based ([`OperationalWatchdog`]): no dispatch
+//! progress for a bounded window while the node is not
+//! legitimately waiting on external input is a classed
+//! failure, however long legitimate idle lasts.
+//!
+//! Every illegal transition, double arm, double stop,
+//! validation tick past the cap, or accounting mismatch moves
+//! the model to `Fail`, which is terminal and retained:
+//! post-commit there is no rollback, no unpublish and no
+//! baseline restore. Init fault (`terminal=kill`, no
+//! restart), non-zero exit (`terminal=fail`) and watchdog
+//! expiry (`terminal=watchdog`) are recorded terminal states
+//! the checker rejects; only `terminal=clean` finishes clean
+//! here. The guest adapter owns all hardware access; this
+//! core only decides legality and exact accounting so it is
+//! host-testable without pointers.
 //!
 //! Timing evidence is count-based only (the UM-02b lesson):
 //! tick/EOI/ISR-evidence identities, classification sums,
-//! floors and sleep lower bounds. No elapsed-time bound exists
-//! here; the tick cap is a watchdog only.
+//! floors and sleep lower bounds. No elapsed-time bound
+//! exists here.
 
 /// Periodic tick vector installed permanently in production.
 pub const TIMER_VECTOR: u64 = 0x40;
@@ -39,17 +49,105 @@ pub const SPURIOUS_VECTOR: u64 = 0xff;
 pub const SYSCALL_VECTOR: u64 = 0x80;
 /// Unified quantum in ticks for every entity kind (Q=4).
 pub const QUANTUM_TICKS: u64 = 4;
-/// Kernel compute workers in the schedpol script.
+/// Kernel test workers in the validation (`demo`) script.
+/// Operational scenarios run none (ADR-098).
 pub const WORKERS: u64 = 4;
-/// User processes in production: embedded init only.
+/// Kernel test workers in operational scenarios: zero. The
+/// schedpol compute script is validation evidence, never
+/// production load.
+pub const OPERATIONAL_WORKERS: u64 = 0;
+/// User processes initially present: embedded init only.
 pub const USERS: u64 = 1;
-/// Total unified entities (workers first, then init id 5).
+/// Initial unified entities in validation (workers first,
+/// then init id 5).
 pub const ENTITIES: u64 = WORKERS + USERS;
-/// Tick-cap watchdog for the single live phase (the UM-02b
-/// process cap; the two GATE-02 phase caps 512+1024 collapse
-/// into this one bound, which the concurrent script meets
-/// with the same count-based evidence).
+/// Initial unified entities operationally: init alone, id 1.
+pub const OPERATIONAL_ENTITIES: u64 = OPERATIONAL_WORKERS + USERS;
+/// Bounded tick-cap watchdog for the validation live phase
+/// only (the UM-02b process cap). Operational scenarios
+/// report `tick_cap=0` (no cap) and use the progress
+/// watchdog instead.
 pub const TICK_CAP: u64 = 1024;
+/// Operational progress-watchdog window in ticks (~8 s at
+/// the 1 ms periodic tick): no dispatch progress for this
+/// long while not waiting on external input is a wedge.
+/// Legitimate operator idle never trips it, at any length.
+pub const PROGRESS_WINDOW_TICKS: u64 = 8192;
+
+/// Kernel test workers for a scenario class.
+pub const fn workers_for(validation: bool) -> u64 {
+    if validation {
+        WORKERS
+    } else {
+        OPERATIONAL_WORKERS
+    }
+}
+
+/// Reported tick cap for a scenario class: the bounded
+/// validation cap, or 0 for "no cap" operationally.
+pub const fn tick_cap_for(validation: bool) -> u64 {
+    if validation {
+        TICK_CAP
+    } else {
+        0
+    }
+}
+
+/// Guard pages in the worker-stack window for a scenario
+/// class: one below each validation worker stack plus the
+/// trailing guard; operationally the retained window carries
+/// only its trailing guard and no stack leaves.
+pub const fn guard_pages_for(validation: bool) -> u64 {
+    workers_for(validation) + 1
+}
+
+/// Progress-based operational watchdog (ADR-098). The guest
+/// dispatcher observes it once per loop pass (at least once
+/// per idle tick) with a monotone progress counter
+/// (dispatches) and whether every live entity is blocked
+/// solely on external input (operator console with its
+/// service alive, no overdue sleeper/deadline). Progress or
+/// legitimate external idle re-arms the window; anything
+/// else ageing past the window is a wedge. This bounds
+/// wedged states, never uptime or idle time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OperationalWatchdog {
+    window: u64,
+    last_progress_tick: u64,
+    last_progress: u64,
+    armed: bool,
+}
+
+impl Default for OperationalWatchdog {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OperationalWatchdog {
+    pub const fn new() -> Self {
+        Self {
+            window: PROGRESS_WINDOW_TICKS,
+            last_progress_tick: 0,
+            last_progress: 0,
+            armed: false,
+        }
+    }
+
+    /// Observe one dispatcher pass. Returns `false` exactly
+    /// when the node has made no progress for the full
+    /// window without legitimately waiting on external
+    /// input.
+    pub fn observe(&mut self, now: u64, progress: u64, external_idle: bool) -> bool {
+        if !self.armed || progress != self.last_progress || external_idle {
+            self.armed = true;
+            self.last_progress = progress;
+            self.last_progress_tick = now;
+            return true;
+        }
+        now.saturating_sub(self.last_progress_tick) < self.window
+    }
+}
 /// Embedded init process identity in production (GATE-02b).
 pub const INIT_PID: u64 = 1;
 /// Init GATE-02b sleep request in ticks.
@@ -82,38 +180,59 @@ pub const DMA_FRAMES: u64 = 5;
 /// model's `DMA_FRAMES`, duplicated standalone). An absent
 /// NIC claims none and the Node v0 demo still passes.
 pub const NET_DMA_FRAMES: u64 = 16;
-/// Baseline Buddy frame delta of the whole runtime construction
-/// with the NIC present: arena, stacks, tables, init, the
-/// NV-07 DMA frames and the NW-02 net DMA frames (116).
+/// Validation Buddy frame delta of the whole runtime
+/// construction with the NIC present: arena, worker stacks,
+/// tables, init, the NV-07 DMA frames and the NW-02 net DMA
+/// frames (116).
 pub const BUDDY_DELTA_FRAMES: u64 = ARENA_FRAMES
     + WORKERS * STACK_FRAMES_PER_WORKER
     + TABLE_FRAMES
     + INIT_FRAMES
     + DMA_FRAMES
     + NET_DMA_FRAMES;
-/// Baseline Buddy delta with the NIC absent (100, the NV-08
-/// total): no net frames are claimed.
+/// Validation Buddy delta with the NIC absent (100, the
+/// NV-08 total): no net frames are claimed.
 pub const BUDDY_DELTA_ABSENT_FRAMES: u64 = BUDDY_DELTA_FRAMES - NET_DMA_FRAMES;
-/// Only the audited block queue geometries may contribute to this total.
+/// Operational Buddy delta with the NIC present: no worker
+/// stacks are claimed (100); the arena, retained stack
+/// window tables, init and device DMA frames remain.
+pub const OPERATIONAL_BUDDY_DELTA_FRAMES: u64 =
+    BUDDY_DELTA_FRAMES - WORKERS * STACK_FRAMES_PER_WORKER;
+/// Operational Buddy delta with the NIC absent (84).
+pub const OPERATIONAL_BUDDY_DELTA_ABSENT_FRAMES: u64 =
+    OPERATIONAL_BUDDY_DELTA_FRAMES - NET_DMA_FRAMES;
+/// Only the audited block queue geometries may contribute to
+/// this total. `workers` is the scenario geometry (4
+/// validation, 0 operational); any other count is rejected.
 pub const fn expected_buddy_delta(
+    workers: u64,
     store_frames: u64,
     net_present: u64,
     net_frames: u64,
 ) -> Option<u64> {
+    if workers != WORKERS && workers != OPERATIONAL_WORKERS {
+        return None;
+    }
     if !matches!(store_frames, DMA_FRAMES | 9) {
         return None;
     }
     // Eight packet-buffer frames plus two independently sized queues.
     match (net_present, net_frames) {
-        (0, 0) | (1, NET_DMA_FRAMES | 20 | 24) => {
-            Some(BUDDY_DELTA_ABSENT_FRAMES - DMA_FRAMES + store_frames + net_frames)
-        }
+        (0, 0) | (1, NET_DMA_FRAMES | 20 | 24) => Some(
+            ARENA_FRAMES
+                + workers * STACK_FRAMES_PER_WORKER
+                + TABLE_FRAMES
+                + INIT_FRAMES
+                + store_frames
+                + net_frames,
+        ),
         _ => None,
     }
 }
 
-/// Guard pages in the worker-stack window (one below each stack
-/// plus one trailing guard), all non-present.
+/// Guard pages in the validation worker-stack window (one
+/// below each stack plus one trailing guard), all
+/// non-present. Operationally see [`guard_pages_for`].
 pub const GUARD_PAGES: u64 = WORKERS + 1;
 /// Exact script totals (schedpol workers + GATE-02b init).
 pub const YIELDS_TOTAL: u64 = 33;
@@ -213,6 +332,11 @@ pub enum TickClass {
 /// Final evidence audited exactly once at controlled stop.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RuntimeEvidence {
+    /// Scenario geometry: kernel test workers (4 validation,
+    /// 0 operational) and whether the bounded validation
+    /// watchdog applied.
+    pub workers: u64,
+    pub validation: bool,
     pub ticks: u64,
     pub eois: u64,
     pub isr_evidence: u64,
@@ -316,10 +440,16 @@ pub enum PowerAction {
     Reboot,
 }
 impl RuntimeEvidence {
-    /// Structural evidence shared by interactive, shutdown, reboot and demo sessions.
+    /// Structural evidence shared by production, diagnostic
+    /// and validation sessions. The tick cap, kernel-worker
+    /// tick class and worker geometry are scenario-aware:
+    /// operational evidence must show zero workers, zero
+    /// kernel-worker ticks and may exceed the validation cap
+    /// without bound; validation evidence stays under it.
     pub const fn consistent(self) -> bool {
-        self.ticks > 0
-            && self.ticks < TICK_CAP
+        (self.workers == workers_for(self.validation))
+            && self.ticks > 0
+            && (!self.validation || self.ticks < TICK_CAP)
             && self.eois == self.ticks
             && self.isr_evidence == self.ticks
             && self.spurious == 0
@@ -331,7 +461,11 @@ impl RuntimeEvidence {
                     + self.user_quantum_ticks
                     + self.user_preempt_ticks
                     + self.idle_ticks
-            && self.kernel_worker_ticks > 0
+            && (if self.validation {
+                self.kernel_worker_ticks > 0
+            } else {
+                self.kernel_worker_ticks == 0
+            })
             && self.user_quantum_ticks > 0
             && self.user_preempt_ticks == self.init_preemptions + self.child_preemptions
             && self.preempt_min >= MIN_PREEMPTIONS_PER_ENTITY
@@ -351,7 +485,7 @@ impl RuntimeEvidence {
             && self.spawn_ok == self.reaps
             && self.wait_ok == self.reaps
             && self.child_exits + self.child_kills == self.reaps
-            && self.exits == WORKERS + 1 + self.reaps
+            && self.exits == self.workers + 1 + self.reaps
             && self.init_exit_code == 0
             && self.init_faults == 0
             && self.init_dispatches == self.init_preemptions + self.init_syscalls
@@ -362,7 +496,7 @@ impl RuntimeEvidence {
             && self.store_seq >= self.store_boot_count
             && self.store_flushes == self.store_writes + 2
             && self.store_requests == 19 + self.store_writes * 2
-            && matches!(expected_buddy_delta(self.store_dma_frames, self.net_present, self.net_dma_frames),
+            && matches!(expected_buddy_delta(self.workers, self.store_dma_frames, self.net_present, self.net_dma_frames),
                 Some(delta) if delta == self.buddy_delta_frames)
             && self.node_id_present == 1
             && (self.net_present == 1
@@ -386,7 +520,8 @@ impl RuntimeEvidence {
     /// unified model: concurrency does not force an
     /// all-blocked window).
     pub const fn is_clean(self) -> bool {
-        self.consistent()
+        self.validation
+            && self.consistent()
             && self.yields == YIELDS_TOTAL
             && self.sleeps == SLEEPS_TOTAL
             && self.wakes == SLEEPS_TOTAL
@@ -486,6 +621,7 @@ pub struct RuntimeModel {
     state: RuntimeState,
     ticks: u64,
     stops: u64,
+    validation: bool,
 }
 
 impl Default for RuntimeModel {
@@ -495,12 +631,30 @@ impl Default for RuntimeModel {
 }
 
 impl RuntimeModel {
+    /// Validation geometry (bounded demo): the historical
+    /// default, kept for the exact-counter script.
     pub const fn new() -> Self {
+        Self::for_scenario(true)
+    }
+
+    /// Scenario geometry: validation is bounded by
+    /// [`TICK_CAP`]; operational ticks are unbounded (the
+    /// progress watchdog, not a tick count, bounds wedges).
+    pub const fn for_scenario(validation: bool) -> Self {
         Self {
             state: RuntimeState::Constructed,
             ticks: 0,
             stops: 0,
+            validation,
         }
+    }
+
+    pub const fn validation(self) -> bool {
+        self.validation
+    }
+
+    pub const fn workers(self) -> u64 {
+        workers_for(self.validation)
     }
 
     pub const fn state(self) -> RuntimeState {
@@ -562,7 +716,32 @@ impl RuntimeModel {
         match self.state {
             RuntimeState::Live => {
                 self.ticks += 1;
-                if self.ticks >= TICK_CAP {
+                if self.validation && self.ticks >= TICK_CAP {
+                    self.state = RuntimeState::Fail;
+                    return Err(RuntimeError::TickCap);
+                }
+                Ok(())
+            }
+            _ => {
+                self.state = RuntimeState::Fail;
+                Err(RuntimeError::IllegalTransition)
+            }
+        }
+    }
+
+    /// Replay `count` classified ticks at once (the guest
+    /// audits totals after controlled stop; operational
+    /// uptime must not turn the audit into a per-tick loop).
+    /// Validation cap semantics are identical to [`Self::tick`].
+    pub fn tick_batch(&mut self, class: TickClass, count: u64) -> Result<(), RuntimeError> {
+        if class == TickClass::Kernel {
+            self.state = RuntimeState::Fail;
+            return Err(RuntimeError::KernelTick);
+        }
+        match self.state {
+            RuntimeState::Live => {
+                self.ticks = self.ticks.saturating_add(count);
+                if self.validation && self.ticks >= TICK_CAP {
                     self.state = RuntimeState::Fail;
                     return Err(RuntimeError::TickCap);
                 }
@@ -607,8 +786,9 @@ impl RuntimeModel {
             return Err(RuntimeError::IllegalTransition);
         }
         if evidence.ticks != self.ticks
+            || evidence.validation != self.validation
             || !evidence.consistent()
-            || (cfg!(zyros_demo) && !evidence.is_clean())
+            || (self.validation && !evidence.is_clean())
         {
             self.state = RuntimeState::Fail;
             return Err(RuntimeError::Accounting);
@@ -634,11 +814,12 @@ impl RuntimeModel {
         Ok(())
     }
 
-    /// Record the tick-cap watchdog terminal (NV-05): the
-    /// bounded supervised phase did not finish inside the cap,
-    /// so the boot records `terminal=watchdog`, which the
-    /// checker treats as failure for the demo script. Never
-    /// clean; retained like every post-commit terminal.
+    /// Record the watchdog terminal: the validation phase
+    /// did not finish inside its tick cap, or the operational
+    /// progress watchdog found a wedge. The boot records
+    /// `terminal=watchdog`, which the checker treats as
+    /// failure. Never clean; retained like every post-commit
+    /// terminal.
     pub fn finish_watchdog(&mut self) -> Result<(), RuntimeError> {
         if self.state != RuntimeState::Stopping {
             self.state = RuntimeState::Fail;
@@ -662,6 +843,8 @@ mod tests {
         // 40 preemptions (8/entity average, floor 4), init
         // preempt ticks equal init preemptions, rest quantum.
         RuntimeEvidence {
+            workers: WORKERS,
+            validation: true,
             ticks,
             eois: ticks,
             isr_evidence: ticks,
@@ -776,13 +959,13 @@ mod tests {
         assert!(!e.consistent());
         e.buddy_delta_frames = 128;
         assert!(e.is_clean());
-        assert_eq!(expected_buddy_delta(5, 1, 20), Some(120));
-        assert_eq!(expected_buddy_delta(9, 0, 16), None);
+        assert_eq!(expected_buddy_delta(WORKERS, 5, 1, 20), Some(120));
+        assert_eq!(expected_buddy_delta(WORKERS, 9, 0, 16), None);
         e.store_dma_frames = 8;
         e.buddy_delta_frames -= 1;
         assert!(!e.consistent());
-        assert_eq!(expected_buddy_delta(9, 0, 0), Some(104));
-        assert_eq!(expected_buddy_delta(5, 2, 0), None);
+        assert_eq!(expected_buddy_delta(WORKERS, 9, 0, 0), Some(104));
+        assert_eq!(expected_buddy_delta(WORKERS, 5, 2, 0), None);
     }
 
     #[test]
@@ -834,6 +1017,27 @@ mod tests {
         assert_eq!(INIT_FRAMES, 10);
         assert_eq!(INIT_PID, 1);
         assert_eq!(GUARD_PAGES, 5);
+        assert_eq!(OPERATIONAL_WORKERS, 0);
+        assert_eq!(OPERATIONAL_ENTITIES, 1);
+        assert_eq!(workers_for(true), 4);
+        assert_eq!(workers_for(false), 0);
+        assert_eq!(tick_cap_for(true), 1024);
+        assert_eq!(tick_cap_for(false), 0);
+        assert_eq!(guard_pages_for(true), 5);
+        assert_eq!(guard_pages_for(false), 1);
+        assert_eq!(OPERATIONAL_BUDDY_DELTA_FRAMES, 100);
+        assert_eq!(OPERATIONAL_BUDDY_DELTA_ABSENT_FRAMES, 84);
+        assert_eq!(
+            expected_buddy_delta(0, DMA_FRAMES, 1, NET_DMA_FRAMES),
+            Some(100)
+        );
+        assert_eq!(expected_buddy_delta(0, DMA_FRAMES, 0, 0), Some(84));
+        assert_eq!(expected_buddy_delta(0, 9, 1, 24), Some(112));
+        assert_eq!(expected_buddy_delta(2, DMA_FRAMES, 0, 0), None);
+        assert_eq!(
+            expected_buddy_delta(WORKERS, DMA_FRAMES, 1, NET_DMA_FRAMES),
+            Some(BUDDY_DELTA_FRAMES)
+        );
         assert_eq!(YIELDS_TOTAL, 4 * 8 + 1);
         assert_eq!(SLEEPS_TOTAL, 4 * 2 + INIT_SLEEPS);
         assert_eq!(
@@ -949,7 +1153,23 @@ mod tests {
             ..reboot
         }
         .consistent());
-        let mut model = live_model(100);
+        // Reboot is a diagnostic (operational) scenario: the
+        // operational model finishes it on structural
+        // accounting alone, past the validation tick cap.
+        let reboot = RuntimeEvidence {
+            power_shutdown: 0,
+            power_reboot: 1,
+            ..operational_evidence(5000)
+        };
+        assert!(reboot.consistent());
+        let mut model = RuntimeModel::for_scenario(false);
+        model.publish().unwrap();
+        model.calibrate().unwrap();
+        model.gate().unwrap();
+        model.arm().unwrap();
+        for _ in 0..5000 {
+            model.tick(TickClass::Idle).unwrap();
+        }
         model.stop().unwrap();
         model.finish(reboot).unwrap();
     }
@@ -1069,6 +1289,95 @@ mod tests {
             ..good
         };
         assert!(idle.is_clean());
+    }
+
+    fn operational_evidence(ticks: u64) -> RuntimeEvidence {
+        // Zero workers: yields/sleeps are init's alone, exits
+        // are init plus reaped children, no kernel-worker
+        // ticks, operational Buddy delta.
+        let mut evidence = clean_evidence(ticks);
+        evidence.workers = OPERATIONAL_WORKERS;
+        evidence.validation = false;
+        evidence.kernel_worker_ticks = 0;
+        evidence.idle_ticks = ticks - 30;
+        evidence.yields = INIT_YIELDS;
+        evidence.sleeps = INIT_SLEEPS;
+        evidence.wakes = INIT_SLEEPS;
+        evidence.sleep_requested = INIT_SLEEP_REQUESTED;
+        evidence.sleep_observed = INIT_SLEEP_REQUESTED;
+        evidence.exits = EXITS_TOTAL - WORKERS;
+        evidence.dispatches -= 44;
+        evidence.buddy_delta_frames = OPERATIONAL_BUDDY_DELTA_FRAMES;
+        evidence
+    }
+
+    #[test]
+    fn operational_ticks_are_unbounded() {
+        let mut model = RuntimeModel::for_scenario(false);
+        assert_eq!(model.workers(), 0);
+        model.publish().unwrap();
+        model.calibrate().unwrap();
+        model.gate().unwrap();
+        model.arm().unwrap();
+        for _ in 0..TICK_CAP * 4 {
+            model.tick(TickClass::Idle).unwrap();
+        }
+        assert_eq!(model.ticks(), TICK_CAP * 4);
+        model.stop().unwrap();
+        model.finish(operational_evidence(TICK_CAP * 4)).unwrap();
+        assert_eq!(model.state(), RuntimeState::TerminalClean);
+    }
+
+    #[test]
+    fn operational_evidence_rejects_worker_geometry() {
+        let good = operational_evidence(5000);
+        assert!(good.consistent());
+        assert!(!good.is_clean(), "exact totals are validation-only");
+        // A validation-shaped record cannot pass as operational
+        // and vice versa.
+        assert!(!RuntimeEvidence {
+            workers: WORKERS,
+            ..good
+        }
+        .consistent());
+        assert!(!RuntimeEvidence {
+            kernel_worker_ticks: 1,
+            idle_ticks: good.idle_ticks - 1,
+            ..good
+        }
+        .consistent());
+        assert!(!RuntimeEvidence {
+            buddy_delta_frames: BUDDY_DELTA_FRAMES,
+            ..good
+        }
+        .consistent());
+        let mut model = RuntimeModel::for_scenario(false);
+        model.publish().unwrap();
+        model.calibrate().unwrap();
+        model.gate().unwrap();
+        model.arm().unwrap();
+        for _ in 0..100 {
+            model.tick(TickClass::Idle).unwrap();
+        }
+        model.stop().unwrap();
+        assert!(model.finish(clean_evidence(100)).is_err());
+    }
+
+    #[test]
+    fn progress_watchdog_bounds_wedges_not_idle() {
+        let mut watchdog = OperationalWatchdog::new();
+        // Legitimate external idle for far beyond the window.
+        for now in (0..PROGRESS_WINDOW_TICKS * 10).step_by(997) {
+            assert!(watchdog.observe(now, 42, true));
+        }
+        // Progress re-arms even without external idle.
+        let base = PROGRESS_WINDOW_TICKS * 10;
+        assert!(watchdog.observe(base, 43, false));
+        assert!(watchdog.observe(base + PROGRESS_WINDOW_TICKS - 1, 43, false));
+        // No progress and no external wait: wedge at window.
+        assert!(!watchdog.observe(base + PROGRESS_WINDOW_TICKS, 43, false));
+        // A late command (progress) recovers the observation.
+        assert!(watchdog.observe(base + PROGRESS_WINDOW_TICKS + 1, 44, false));
     }
 
     #[test]

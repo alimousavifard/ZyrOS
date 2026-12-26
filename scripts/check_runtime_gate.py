@@ -1,20 +1,23 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Replay production runtime evidence (NV-01b..NW-04); enforce isolation.
+"""Replay runtime evidence (NV-01b..NW-04, AD-05/06); enforce isolation.
 
-Normal boot (ADR-086) publishes the APIC window permanently into
-the GATE-01 production root, calibrates and audits the LAPIC with
-IF clear, then runs one unified dispatcher: four schedpol kernel
-workers and embedded init (pid 1) concurrent in a single FIFO
-queue (Q=4) from the first dispatch, one permanent gate set, one
-arming, controlled stop terminal=clean. Evidence is count-based
-only: tick/EOI/ISR identities, exactly-once tick classification
-(kernel_worker/user_quantum/user_preempt/idle, dispatcher/IRQ
-zero), dispatch-end identity, root-transition/CR3 recomputation,
-preemption floors, sleep lower bounds (slack recorded, never
-capped), exact Buddy delta, and the 1024-tick watchdog cap. No
-elapsed-time bound is replayed. Idle ticks are classified but
-not floored: concurrency does not force an all-blocked window.
+Scenario classes (ADR-098): the two-boot replay below is the
+validation (`demo`) scenario and pins its geometry exactly:
+workers=4, entities=5, tick_cap=1024, mode=validation,
+watchdog=bounded, four schedpol kernel test workers and
+embedded init (pid 1) concurrent in a single FIFO queue (Q=4),
+exact script counters, exact Buddy delta. Operational
+scenarios (`serial` production, `shutdown`/`reboot`
+diagnostic) are checked by check_operational() instead:
+workers=0, entities=1, tick_cap=0, mode=production|diagnostic,
+watchdog=progress, zero kernel-worker ticks/work/heap, no
+[RT-WAKE] records, one [RT-LOAD] (init id 1), operational
+Buddy delta, and no tick/dispatch bound. Evidence is
+count-based only: tick/EOI/ISR identities, exactly-once tick
+classification, dispatch-end identity, root-transition/CR3
+recomputation, preemption floors, sleep lower bounds (slack
+recorded, never capped). No elapsed-time bound is replayed.
 
 Isolation is inverted: every isolated profile must carry zero
 [RT- records, except the four Buddy capacity-fallback profiles,
@@ -235,7 +238,8 @@ BASE = re.compile(
     r"buddy_alloc_before=(\d+) workers=(\d+) users=(\d+) "
     r"entities=(\d+) quantum=(\d+) tick_cap=(\d+) init_pid=(\d+) "
     r"init_frames=(\d+) apic_window=(0x[0-9a-f]{16}) "
-    r"stack_window=(0x[0-9a-f]{16}) if=0"
+    r"stack_window=(0x[0-9a-f]{16}) mode=validation "
+    r"watchdog=bounded if=0"
 )
 APIC = re.compile(
     r"\[RT-APIC\] window=(0x[0-9a-f]{16}) apic_phys=(0x[0-9a-f]{16}) "
@@ -262,7 +266,8 @@ LOAD_INIT = re.compile(
 LIVE = re.compile(
     r"\[RT-LIVE\] lvtt=131136 vector=64 spurious_vector=255 "
     r"syscall_vector=128 quantum=4 workers=4 users=1 entities=5 "
-    r"tick_cap=1024 masked_lvt=(\d+) svr_writes=(\d+) "
+    r"tick_cap=1024 mode=validation watchdog=bounded "
+    r"masked_lvt=(\d+) svr_writes=(\d+) "
     r"gates_permanent=1 retained=1"
 )
 WAKE = re.compile(r"\[RT-WAKE\] seq=(\d+) id=(\d+) source=wake-sequence")
@@ -394,6 +399,7 @@ RESULT_FIELDS = (
 RESULT = re.compile(
     r"\[RT-RESULT\] terminal=clean "
     + " ".join(rf"{name}=(\d+)" for name in RESULT_FIELDS)
+    + r" mode=validation watchdog=bounded"
     + r" node_id=(0x[0-9a-f]{16}) init_root=(0x[0-9a-f]{16}) retained=1 if=0"
 )
 GATE_ACTIVE = re.compile(
@@ -1163,6 +1169,108 @@ def check_runtime(serial):
         "node_generated": int(node_id_rec.group(3)),
         "net_present": net_present,
     }
+
+
+
+def check_operational(serial, mode, power):
+    """Verify one operational (production/diagnostic) record set.
+
+    ADR-098: no kernel test workers, init entity 1, no tick or
+    dispatch bound, progress watchdog. Unlike the validation
+    replay, script counters are not pinned (operator input is
+    live); geometry, identities and no-leak accounting are.
+    Returns evidence with ticks/dispatches/buddy_delta.
+    """
+    require(mode in ("production", "diagnostic"),
+            f"operational mode {mode!r} is not production/diagnostic")
+    require(power in ("shutdown", "reboot"),
+            f"operational power {power!r} is not shutdown/reboot")
+    for forbidden in ("[RT-FAIL]", "[RT-SKIP]", "[PANIC]",
+                      "[RT-INIT-KILL]", "[RT-INIT-LIVE]",
+                      "terminal=watchdog", "kind=kernel_worker",
+                      "[RT-WAKE]"):
+        require(forbidden not in serial,
+                f"operational {mode} log contains {forbidden}")
+    for record in ("[RT-BASE]", "[RT-LIVE]", "[RT-RESULT]",
+                   "[RT-LOAD]", "[RT-POWER]"):
+        require(serial.count(record) == 1,
+                f"operational {mode} log must carry exactly one "
+                f"{record}, found {serial.count(record)}")
+    base = re.search(
+        r"\[RT-BASE\] .*workers=0 users=1 entities=1 quantum=4 "
+        rf"tick_cap=0 init_pid=1 init_frames=10 .*mode={mode} "
+        r"watchdog=progress if=0", serial)
+    require(base is not None,
+            f"operational {mode} [RT-BASE] geometry mismatch")
+    live = re.search(
+        r"\[RT-LIVE\] .*quantum=4 workers=0 users=1 entities=1 "
+        rf"tick_cap=0 mode={mode} watchdog=progress .*retained=1",
+        serial)
+    require(live is not None,
+            f"operational {mode} [RT-LIVE] geometry mismatch")
+    require("[RT-LOAD] id=1 kind=user_process pid=1 " in serial,
+            f"operational {mode} init is not entity 1")
+    result = re.search(
+        r"\[RT-RESULT\] terminal=clean "
+        + " ".join(rf"{name}=(\d+)" for name in RESULT_FIELDS)
+        + rf" mode={mode} watchdog=progress"
+        + r" node_id=(0x[0-9a-f]{16}) init_root=(0x[0-9a-f]{16})"
+        + r" retained=1 if=0", serial)
+    require(result is not None,
+            f"operational {mode} [RT-RESULT] record mismatch")
+    f = {name: int(value) for name, value in
+         zip(RESULT_FIELDS, result.groups())}
+    require(f["ticks"] > 0 and f["ticks"] == f["eois"]
+            == f["isr_evidence"] and f["spurious"] == 0,
+            "operational tick/EOI/ISR identity broken")
+    require(f["kernel_worker_ticks"] == 0
+            and f["dispatcher_ticks"] == 0 and f["irq_ticks"] == 0
+            and f["user_quantum_ticks"] + f["user_preempt_ticks"]
+            + f["idle_ticks"] == f["ticks"],
+            "operational tick classification broken")
+    require(f["worker_preempt_min"] == 0 and f["work_total"] == 0
+            and f["lock_acquisitions"] == 0
+            and f["lock_releases"] == 0
+            and f["lock_max_depth"] == 0
+            and f["heap_allocs"] == 0 and f["heap_frees"] == 0
+            and f["heap_live"] == 0
+            and f["worker_heap_allocs"] == 0
+            and f["worker_heap_frees"] == 0
+            and f["max_watermark"] == 0 and f["min_headroom"] == 0
+            and f["stack_frames"] == 0 and f["guard_pages"] == 1
+            and f["arena_frames"] == 64 and f["table_frames"] == 5
+            and f["init_frames"] == 10 and f["wake_sequence"] == 0
+            and f["wakes"] == f["init_wakes"],
+            "operational zero-worker accounting broken")
+    expected_delta = (f["arena_frames"] + f["table_frames"]
+                      + f["init_frames"] + f["store_dma_frames"]
+                      + f["net_dma_frames"])
+    require(f["buddy_delta"] == expected_delta
+            and f["buddy_free_before"] - f["buddy_free_after"]
+            == expected_delta,
+            "operational Buddy delta is not the retained set "
+            f"({f['buddy_delta']} != {expected_delta})")
+    require(f["spawn_ok"] == f["reaps"]
+            and f["exits"] == 1 + f["reaps"]
+            and f["first_runs"] == 1 + f["spawn_ok"]
+            and f["buddy_child_frames"] == 10
+            and f["switches"] == 2 * f["dispatches"],
+            "operational spawn/reap no-leak identity broken")
+    require(f["init_pid"] == 1 and f["init_exit_code"] == 0
+            and f["init_faults"] == 0,
+            "operational init did not exit clean")
+    require(f[f"power_{power}"] == 1
+            and f[f"power_{'reboot' if power == 'shutdown' else 'shutdown'}"] == 0
+            and f"[RT-POWER] request={power} " in serial,
+            f"operational power action is not {power}")
+    if mode == "production":
+        require(f["console_injected_bytes"] == 0,
+                "production console input was injected, not live")
+    return {"mode": mode, "ticks": f["ticks"],
+            "dispatches": f["dispatches"],
+            "buddy_delta": f["buddy_delta"],
+            "idle_ticks": f["idle_ticks"],
+            "fields": f}
 
 
 def replay(directory, require_runtime):

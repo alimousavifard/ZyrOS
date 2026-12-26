@@ -256,10 +256,16 @@ struct UnifiedContext {
     child_kills: u64,
     reap_cr3_loads: u64,
     kernel_root: u64,
-    /// Production mode (NV-01b): init syscall script,
-    /// [RT-INIT-*] records, kill/fail terminals. Isolated
-    /// mode keeps the NV-01a exact-exit script.
+    /// Normal-boot mode: init syscall script, [RT-INIT-*]
+    /// records, kill/fail terminals. Isolated mode keeps the
+    /// NV-01a exact-exit script.
     production: bool,
+    /// AD-05/06 scenario class (ADR-098): validation (`demo`)
+    /// runs the kernel test workers under the bounded
+    /// watchdog; operational normal boot runs none, uncapped,
+    /// under the progress watchdog. Isolated mode is bounded
+    /// by its own profile contract.
+    validation: bool,
     hhdm_offset: u64,
     getpid: u64,
     syscalls: u64,
@@ -544,7 +550,7 @@ fn sleep_now(id: u64, duration: u64) {
     if with_context(|c| c.lock.check_switch()).is_err() {
         fail("lock", id);
     }
-    let now = u64::from(exceptions::userpreempt::tick_cell());
+    let now = exceptions::userpreempt::tick_cell();
     if with_context(|c| c.table.sleep_current(id, now, duration)).is_err() {
         fail("sleep", id);
     }
@@ -805,7 +811,7 @@ fn record_svc_exit(context: &mut UnifiedContext, pid: u64, status: u64, killed: 
     if !context.production {
         return;
     }
-    let now = u64::from(exceptions::userpreempt::tick_cell());
+    let now = exceptions::userpreempt::tick_cell();
     let Some((def, action, restarts, ready_tick)) =
         context.supervisor.terminate(pid, status, killed, now)
     else {
@@ -1066,7 +1072,7 @@ fn poll_net_input(context: &mut UnifiedContext) {
     }
     let mut buffer = [0u8; crate::net::MAX_FRAME_BYTES];
     let delivered = net_rx(&mut context.net_dev, &mut buffer).ok();
-    let now = u64::from(exceptions::userpreempt::tick_cell());
+    let now = exceptions::userpreempt::tick_cell();
     if delivered.is_none() && now < context.net_recv_deadline {
         return;
     }
@@ -1131,11 +1137,12 @@ pub(super) fn on_timer(event: UserEvent, now: u64, stop: bool) -> bool {
     exceptions::userpreempt::clear_need_resched();
     if stop {
         ABORT.store(1, Ordering::SeqCst);
-        if with_context(|c| c.production) {
-            // NV-05 watchdog: the bounded supervised phase
-            // did not finish inside the tick cap. Recorded
-            // as terminal=watchdog, a checker failure for
-            // the demo script, never clean.
+        if with_context(|c| c.production && c.validation) {
+            // Validation watchdog: the bounded demo phase did
+            // not finish inside the tick cap. Recorded as
+            // terminal=watchdog, a checker failure for the
+            // demo script, never clean. Operational scenarios
+            // never reach `stop` (uncapped gate, ADR-098).
             serial::write_str("[RT-RESULT] terminal=watchdog ticks=");
             serial::write_dec_u64(now);
             serial::write_str(" tick_cap=1024 class=tick-cap retained=1\r\n");
@@ -1223,6 +1230,15 @@ fn dispatch_loop(
     user_ss: u16,
     service: &mut dyn FnMut() -> bool,
 ) {
+    // AD-05/06 progress watchdog (operational normal boot
+    // only): bounds wedges, never uptime or operator idle.
+    // Scenario geometry is immutable for the loop; resolve it
+    // once so validation pays no per-dispatch watchdog cost
+    // against its bounded tick cap.
+    #[cfg(zyros_runtime)]
+    let mut watchdog = crate::runtime::OperationalWatchdog::new();
+    let operational = with_context(|c| c.production && !c.validation);
+    let bounded = !operational;
     loop {
         // NV-02 dispatcher service: execute a pending
         // spawn/reap (Buddy claim/free + root construction)
@@ -1234,7 +1250,11 @@ fn dispatch_loop(
         with_context(poll_console_input);
         with_context(poll_net_input);
         if ABORT.load(Ordering::Relaxed) != 0 {
-            fail("tick-cap", u64::from(exceptions::userpreempt::tick_cell()));
+            fail("tick-cap", exceptions::userpreempt::tick_cell());
+        }
+        #[cfg(zyros_runtime)]
+        if operational {
+            progress_watchdog_check(&mut watchdog);
         }
         if with_context(|c| c.table.all_exited()) {
             break;
@@ -1271,7 +1291,10 @@ fn dispatch_loop(
             }
             Some(dispatch) => {
                 check_queue();
-                if with_context(|c| c.table.dispatches()) > 1024 {
+                // Dispatch bound is validation/isolated only;
+                // operational dispatch counts are unbounded
+                // (ADR-098).
+                if bounded && with_context(|c| c.table.dispatches()) > 1024 {
                     fail("dispatch-bound", with_context(|c| c.table.dispatches()));
                 }
                 let root = match dispatch.kind {
@@ -2001,6 +2024,7 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
             reap_cr3_loads: 0,
             kernel_root: candidate_root,
             production: false,
+            validation: false,
             hhdm_offset,
             getpid: 0,
             syscalls: 0,
@@ -2055,7 +2079,7 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
     }
 
     // --- Exact outcome audit -------------------------------------
-    let ticks = u64::from(exceptions::userpreempt::tick_cell());
+    let ticks = exceptions::userpreempt::tick_cell();
     with_context(|context| {
         if !context.table.is_clean(ticks)
             || context.getpid != um::GETPID_TOTAL
@@ -2383,9 +2407,12 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
     unsafe { *CONTEXT.0.get() = None };
     snapshot
 }
-/// NV-01b production engine: four schedpol workers and
-/// embedded init (pid 1) concurrent in one FIFO queue on
-/// the GATE-01 production root from the first dispatch.
+/// Normal-boot engine (ADR-086, AD-05/06 ADR-098):
+/// validation runs the four schedpol kernel test workers
+/// plus embedded init (pid 1, entity 5); operational runs
+/// no test workers (init is entity 1). Both share one FIFO
+/// queue on the GATE-01 production root from the first
+/// dispatch.
 /// Ownership is retained throughout: heap arena and init
 /// frames were claimed by the caller, worker stacks are
 /// claimed here and forgotten, the guarded stack window
@@ -2431,13 +2458,19 @@ pub(super) fn run_production<S: MemoryRegionSource>(
     // SAFETY: see SyncCell note.
     unsafe { *HEAP.0.get() = Some(KernelHeap::new(arena)) };
 
-    // Worker stacks: order-2 Buddy claims, painted via HHDM,
-    // published into the guarded window by the caller in one
-    // audited atomic step before any TCB names a window VA.
+    // Scenario class resolved once in build.rs (ADR-098).
+    let validation = cfg!(zyros_validation);
+    let workers = if validation { um::PROD_WORKERS } else { 0 };
+    // Worker stacks (validation only): order-2 Buddy claims,
+    // painted via HHDM, published into the guarded window by
+    // the caller in one audited atomic step before any TCB
+    // names a window VA. Operationally no stack frames are
+    // claimed and the retained window carries no stack
+    // leaves, only its guard.
     let mut stack_allocations: [Option<_>; 4] = [const { None }; 4];
     let mut stack_physical = [0u64; 4];
     let mut stack_kernel_bases = [0u64; 4];
-    for slot in 0..4usize {
+    for slot in 0..workers as usize {
         let allocation = match manager.allocate(STACK_ORDER, None) {
             Ok(Some(allocation)) => allocation,
             _ => fail("stack-claim", slot as u64),
@@ -2456,7 +2489,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
     if !publish_stacks(&stack_physical) {
         fail("stack-publish", stack_window_base);
     }
-    for id in 1..=um::PROD_WORKERS {
+    for id in 1..=workers {
         let tcb = worker_tcb(id);
         let (saved_rsp, words) = initial_frame(
             stack_base(id),
@@ -2654,13 +2687,25 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         entry_stack_top - PAGE_BYTES,
         blob_start,
         APIC_MMIO_WINDOW_BASE,
-        stack_base(1),
-        stack_base(4),
         arena_virtual,
     ] {
         match walk_leaf(hhdm_offset, root, va) {
             Some(entry) if entry & 1 != 0 && entry & 0x4 == 0 => {}
             _ => fail("init-kernel-audit", va),
+        }
+    }
+    // Worker stack leaves are supervisor-only in validation;
+    // operationally the window must carry no stack leaf at
+    // all (production isolation, ADR-098).
+    for id in 1..=um::PROD_WORKERS {
+        let leaf = walk_leaf(hhdm_offset, root, stack_base(id));
+        let ok = if id <= workers {
+            matches!(leaf, Some(entry) if entry & 1 != 0 && entry & 0x4 == 0)
+        } else {
+            leaf.is_none()
+        };
+        if !ok {
+            fail("init-kernel-audit", stack_base(id));
         }
     }
 
@@ -2955,11 +3000,11 @@ pub(super) fn run_production<S: MemoryRegionSource>(
     };
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_NET_BASE\r\n");
 
-    // One queue: workers 1-4 then init id 5, all Ready
-    // before the single arming, so init is concurrent from
-    // the first dispatch cycle.
-    let mut table = um::UnifiedTable::production();
-    for _ in 0..um::PROD_WORKERS {
+    // One queue: validation workers 1-4 then init id 5, or
+    // operational init alone as id 1, Ready before the
+    // single arming.
+    let mut table = um::UnifiedTable::for_scenario(validation);
+    for _ in 0..workers {
         if table.create(um::EntityKind::KernelWorker).is_err() {
             fail("capacity", table.created() as u64);
         }
@@ -2968,7 +3013,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         || table.create(um::EntityKind::KernelWorker).is_ok()
         || !table.validate()
     {
-        fail("capacity", 5);
+        fail("capacity", workers + 1);
     }
     // SAFETY: see SyncCell note; installed before the first
     // dispatch and retained after controlled stop.
@@ -3049,6 +3094,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             reap_cr3_loads: 0,
             kernel_root: production_root,
             production: true,
+            validation,
             hhdm_offset,
             getpid: 0,
             syscalls: 0,
@@ -3067,14 +3113,16 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         (*boot_tcb()).state = ThreadState::Running.as_u32();
     }
     BSP.current.store(boot_tcb() as u64, Ordering::Relaxed);
-    for id in 1..=um::PROD_WORKERS {
+    for id in 1..=workers {
         serial::write_str("[RT-LOAD] id=");
         serial::write_dec_u64(id);
         serial::write_str(" kind=kernel_worker stack=");
         serial::write_hex_u64(stack_base(id));
         serial::write_str(" guard=1 frames=4 heap_blocks=16\r\n");
     }
-    serial::write_str("[RT-LOAD] id=5 kind=user_process pid=1 root=");
+    serial::write_str("[RT-LOAD] id=");
+    serial::write_dec_u64(workers + 1);
+    serial::write_str(" kind=user_process pid=1 root=");
     serial::write_hex_u64(root);
     serial::write_str(" user_leaves=6 guard=1 frames=10 kernel_half_equal=1\r\n");
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_LOAD\r\n");
@@ -3284,7 +3332,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                         Ok(entity) => entity,
                         Err(_) => return false,
                     };
-                    if entity != um::PROD_WORKERS + 1 + slot as u64 {
+                    if entity != context.table.workers() + 1 + slot as u64 {
                         return false;
                     }
                     child_allocations[slot - 1] = Some(allocations);
@@ -3327,7 +3375,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                         // that the child pid exists; policy,
                         // budget and backoff were checked at the
                         // spawn syscall before any frame claim.
-                        let now = u64::from(exceptions::userpreempt::tick_cell());
+                        let now = exceptions::userpreempt::tick_cell();
                         let restarts = match context.supervisor.commit_start(service, pid, now) {
                             Ok(restarts) => restarts,
                             Err(_) => return false,
@@ -3411,7 +3459,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                             return false;
                         }
                     }
-                    let entity = um::PROD_WORKERS + 1 + slot as u64;
+                    let entity = context.table.workers() + 1 + slot as u64;
                     if context.table.remove_exited(entity).is_err() {
                         return false;
                     }
@@ -3468,11 +3516,11 @@ pub(super) fn run_production<S: MemoryRegionSource>(
     }
 
     // --- Exact outcome audit ---------------------------------
-    let ticks = u64::from(exceptions::userpreempt::tick_cell());
+    let ticks = exceptions::userpreempt::tick_cell();
     let terminal = with_context(|c| c.terminal);
     with_context(|context| {
         let table = &context.table;
-        let workers_exact = (1..=um::PROD_WORKERS).all(|id| {
+        let workers_exact = (1..=context.table.workers()).all(|id| {
             table.entity_yields(id) == um::PROD_WORKER_YIELDS
                 && table.entity_sleeps(id) == um::PROD_WORKER_SLEEPS
                 && table.entity_wakes(id) == um::PROD_WORKER_SLEEPS
@@ -3487,7 +3535,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             && table.validate()
             && workers_exact
             && ticks > 0
-            && ticks < um::TICK_CAP
+            && (!context.validation || ticks < um::TICK_CAP)
             && ticks
                 == table.kernel_worker_ticks()
                     + table.user_quantum_ticks()
@@ -3496,11 +3544,11 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             && table.dispatcher_ticks() == 0
             && table.irq_ticks() == 0
             && table.user_preempt_ticks() == table.user_preemptions_total()
-            && context.worker_heap_allocs == um::PROD_WORKERS * um::PROD_WORKER_HEAP_BLOCKS
-            && context.worker_heap_frees == um::PROD_WORKERS * um::PROD_WORKER_HEAP_BLOCKS
+            && context.worker_heap_allocs == context.table.workers() * um::PROD_WORKER_HEAP_BLOCKS
+            && context.worker_heap_frees == context.table.workers() * um::PROD_WORKER_HEAP_BLOCKS
             && context.lock.depth() == 0
             && context.lock.acquisitions() == context.lock.releases()
-            && context.lock.max_depth() == 1
+            && context.lock.max_depth() == u32::from(context.table.workers() > 0)
             && context.actual_cr3_loads
                 == table.cr3_loads()
                     + table.idle_cr3_loads()
@@ -3515,7 +3563,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         }
         match terminal {
             0 => {
-                if !table.closed_runtime(ticks)
+                if !table.closed_runtime(ticks, context.validation)
                     || !context.supervisor.quiescent()
                     || !context.ipc.all_queues_empty()
                     || context.waiting_for != 0
@@ -3542,9 +3590,11 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         }
     });
     let mut max_watermark = 0u64;
-    let mut min_headroom = STACK_BYTES as u64;
+    // Operationally there are no worker stacks: watermark and
+    // headroom report 0, never a fabricated stack geometry.
+    let mut min_headroom = if workers > 0 { STACK_BYTES as u64 } else { 0 };
     let mut work_total = 0u64;
-    for id in 1..=um::PROD_WORKERS {
+    for id in 1..=workers {
         let tcb = worker_tcb(id);
         // SAFETY: exited worker TCB, not running, IF clear.
         unsafe {
@@ -3613,8 +3663,8 @@ pub(super) fn run_production<S: MemoryRegionSource>(
     let heap_accounting = with_heap(|h| h.accounting());
     if heap_accounting.live_blocks != 0
         || heap_accounting.live_bytes != 0
-        || heap_accounting.allocations != um::PROD_WORKERS * um::PROD_WORKER_HEAP_BLOCKS
-        || heap_accounting.frees != um::PROD_WORKERS * um::PROD_WORKER_HEAP_BLOCKS
+        || heap_accounting.allocations != workers * um::PROD_WORKER_HEAP_BLOCKS
+        || heap_accounting.frees != workers * um::PROD_WORKER_HEAP_BLOCKS
     {
         fail("accounting", heap_accounting.live_blocks);
     }
@@ -3637,27 +3687,37 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         for (index, slot) in preempts.iter_mut().enumerate() {
             *slot = table.entity_preemptions(index as u64 + 1);
         }
+        let init_id = table.init_entity();
+        let initial = (workers + 1) as usize;
         um::ProdSnapshot {
+            workers,
+            validation,
             terminal,
             dispatches: table.dispatches(),
             switches: 2 * table.dispatches(),
             preemptions: table.preemptions(),
             deferred_preemptions: table.deferred_preemptions(),
             preempts,
-            preempt_min: preempts[..5].iter().copied().min().unwrap_or(0),
-            preempt_max: preempts[..5].iter().copied().max().unwrap_or(0),
-            worker_preempt_min: preempts[..4].iter().copied().min().unwrap_or(0),
+            preempt_min: preempts[..initial].iter().copied().min().unwrap_or(0),
+            preempt_max: preempts[..initial].iter().copied().max().unwrap_or(0),
+            worker_preempt_min: preempts[..workers as usize]
+                .iter()
+                .copied()
+                .min()
+                .unwrap_or(0),
             yields: table.yields(),
             sleeps: table.sleeps_total(),
             wakes: table.wakes_total(),
             wake_sequence: table.wake_sequence(),
             sleep_requested: table.sleep_requested_total(),
             sleep_observed: table.sleep_observed_total(),
-            sleep_min_slack: (1..=um::PROD_WORKERS)
+            // Validation slack is the workers'; operational
+            // slack is init's (the only initial entity).
+            sleep_min_slack: (1..=workers.max(1))
                 .map(|id| table.entity_sleep_slack_min(id))
                 .min()
                 .unwrap_or(0),
-            sleep_max_slack: (1..=um::PROD_WORKERS)
+            sleep_max_slack: (1..=workers.max(1))
                 .map(|id| table.entity_sleep_slack_max(id))
                 .max()
                 .unwrap_or(0),
@@ -3690,15 +3750,15 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             max_watermark,
             min_headroom,
             init_root: root,
-            init_exit_code: table.entity_exit_code(5),
+            init_exit_code: table.entity_exit_code(init_id),
             init_faults: context.init_faults,
-            init_dispatches: table.entity_dispatches(5),
+            init_dispatches: table.entity_dispatches(init_id),
             init_syscalls: context.init_syscalls,
-            init_yields: table.entity_yields(5),
-            init_sleeps: table.entity_sleeps(5),
-            init_wakes: table.entity_wakes(5),
-            init_sleep_observed: table.entity_sleep_observed(5),
-            init_sleep_slack_max: table.entity_sleep_slack_max(5),
+            init_yields: table.entity_yields(init_id),
+            init_sleeps: table.entity_sleeps(init_id),
+            init_wakes: table.entity_wakes(init_id),
+            init_sleep_observed: table.entity_sleep_observed(init_id),
+            init_sleep_slack_max: table.entity_sleep_slack_max(init_id),
             init_write_ok: context.write_ok,
             init_write_efault: context.write_efault,
             init_write_einval: context.write_einval,
@@ -3715,7 +3775,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             reaps: context.reaps,
             child_exits: context.child_exits,
             child_kills: context.child_kills,
-            child_preemptions: table.user_preemptions_total() - table.entity_preemptions(5),
+            child_preemptions: table.user_preemptions_total() - table.entity_preemptions(init_id),
             cr3_user_user_loads: table.user_user_loads(),
             buddy_child_frames: 10,
             ipc_blocks: table.ipc_switches(),
@@ -3778,4 +3838,43 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             net_dma_frames,
         }
     })
+}
+
+/// AD-05/06 progress watchdog check (operational normal boot
+/// only; `#[inline(never)]` keeps the validation dispatch
+/// loop free of watchdog code against its bounded tick cap).
+#[cfg(zyros_runtime)]
+#[inline(never)]
+fn progress_watchdog_check(watchdog: &mut crate::runtime::OperationalWatchdog) {
+    // Progress = dispatches. Legitimate external idle
+    // is exactly: init parked in opcmd for an operator
+    // line, console service alive with an empty output
+    // queue, nothing runnable, no pending spawn/reap,
+    // store I/O, kill or net-frame wait. That state may
+    // last indefinitely (long sti;hlt idle, late
+    // command); any other no-progress window is a
+    // wedge and fails classed.
+    let (progress, external_idle) = with_context(|c| {
+        (
+            c.table.dispatches(),
+            c.opcmd_ptr != 0
+                && c.table.queue_len() == 0
+                && c.pending.is_none()
+                && c.io.is_none()
+                && c.kill_pending == 0
+                && c.net_recv_pid == 0
+                && c.ipc.receiver_live(CHAN_CONSOLE_OUT)
+                && c.ipc.queue_len(CHAN_CONSOLE_OUT) == 0,
+        )
+    });
+    if !watchdog.observe(
+        exceptions::userpreempt::tick_cell(),
+        progress,
+        external_idle,
+    ) {
+        serial::write_str("[RT-RESULT] terminal=watchdog ticks=");
+        serial::write_dec_u64(exceptions::userpreempt::tick_cell());
+        serial::write_str(" watchdog=progress window=8192 class=no-progress retained=1\r\n");
+        fail("progress-watchdog", exceptions::userpreempt::tick_cell());
+    }
 }

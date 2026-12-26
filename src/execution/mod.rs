@@ -475,7 +475,7 @@ pub(crate) fn dispatch_user_event(event: UserEvent) {
                     }
                 } else {
                     frame.rax = 0;
-                    let now = u64::from(crate::arch::x86_64::exceptions::userpreempt::tick_cell());
+                    let now = crate::arch::x86_64::exceptions::userpreempt::tick_cell();
                     if ctx.table.syscall_sleep(pid, frame, now, ticks).is_err() {
                         fail("state", pid);
                     }

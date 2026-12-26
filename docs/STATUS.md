@@ -1,11 +1,62 @@
-## NW-04 — UDP echo and Node v0.1 demo gate candidate pending CI
+## AD-05+06 — persistent runtime and production isolation candidate pending CI
+
+NW-04 accepted: PR #36, exact-commit CI green,
+merged to `main` as `2a8cd1f`, version `0.2.0`.
+
+[ADR-098](decisions/ADR-098-persistent-runtime-production-isolation.md)
+documents AD-05+06: scenario classes resolved once
+in `build.rs`. Production (`serial`, default) runs
+no kernel test workers (init is entity 1), no
+1024-tick or dispatch cap, indefinite `sti; hlt`
+idle with a late operator command, and a
+progress-based watchdog (8192-tick no-progress
+window; legitimate operator idle re-arms it) that
+bounds wedges, never uptime. Diagnostic
+(`shutdown`/`reboot`) is the same operational
+geometry with an injected power command.
+Validation (`demo`) is unchanged: four kernel test
+workers, init entity 5, bounded 1024-tick watchdog,
+exact counters, and the two-boot replay pins
+`workers=4 entities=5 tick_cap=1024`. Records carry
+`mode=production|diagnostic|validation` and
+`watchdog=progress|bounded`. Operational retained
+memory drops the 16 worker-stack frames (stack
+window published guard-only, guard_pages=1); exact
+Buddy delta is 84 no-NIC / 100 with NIC at baseline
+queue sizes, against 100 / 116 validation, with
+worker heap/work/lock accounting exactly zero and
+every child reaped before clean shutdown. Tick
+counters are `u64`. The serial CI control idles
+3 s past the old bound, answers a late `health`,
+absorbs an 80-`help` burst, and asserts ticks and
+dispatches both exceed 1024 before clean shutdown
+with zero injected bytes
+(`ZYROS_SERIAL_IDLE_SECONDS` extends the idle for
+long-runs). Local QEMU 8.2.2 evidence: serial
+ticks=4161 dispatches=1694 buddy_delta=84, plus a
+180 s idle long-run ticks=174572 dispatches=1690
+buddy_delta=84 with late `health` and clean
+shutdown;
+diagnostic shutdown ticks=501 buddy_delta=100,
+reboot ticks=471 buddy_delta=88, both clean under
+the operational checker; storage-failure controls
+passed. No `ci.yml` change; 34 profiles; version
+stays `0.2.0`. Honest bound: still a single native
+node in QEMU, not a usable server OS; persistence
+is removal of the test bound plus late-command
+evidence, not soak/uptime proof. Require
+exact-commit CI with all 34 profiles before
+accepting AD-05+06.
+
+## NW-04 — UDP echo and Node v0.1 demo gate (accepted, PR #36)
 
 NW-03 accepted: PR #35, exact-commit CI green (all
 34 profiles), squash-merged to `main` as `25101b2`,
 version `0.1.0`.
 
 [ADR-097](decisions/ADR-097-udp-echo-node-v01.md)
-documents NW-04 (`ZYR.04.04`, in progress): operator
+documents NW-04 (`ZYR.04.04`, accepted PR #36,
+merged `2a8cd1f`, version `0.2.0`): operator
 `udp` echoes exactly 4 byte-exact 32-byte proof
 datagrams on guest port 7777 against a deterministic
 loopback host peer (`scripts/udp_echo_peer.py`,
@@ -44,8 +95,7 @@ service — no TCP/DHCP/DNS/IPv6/routing/sockets, no
 network command channel, static addressing, polling,
 ARP unauthenticated, idle netsvc answers nothing
 until a ping/udp wait, persisted address config
-deferred. Require exact-commit CI with all 34
-profiles before accepting NW-04.
+deferred.
 
 ## NW-03 — supervised ring-3 net service and ping (accepted, PR #35)
 

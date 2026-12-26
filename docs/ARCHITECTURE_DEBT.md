@@ -59,12 +59,16 @@ power-action checks. Record gaps and actual results separately from the plan.
 | AD-03 | `crates/zyros-abi`, `src/execution/` | Boot hands off to execution. Guest programs, user spans, syscall dispatch, console and demo checks have separate modules. One child termination path covers exit, kill and fault. |
 | AD-04 | `build.rs`, `src/unified.rs`, `src/execution/unified_guest/{mod,io}.rs` | Select profiles once. Scope mutable BSP access before context switches. A pending write parks init while other runnable entities can dispatch. Publish the record after flush. |
 | AD-01 | `src/runtime.rs`, `src/execution/unified_guest/{console,demo}.rs`, `scripts/check_apic_publication.py` | Structural accounting is independent of demo totals. A clean stop requires exactly one power action. APIC checks accounting, the runtime replay owns the strict command trace. |
+| AD-05+06 | `build.rs`, `src/runtime.rs`, `src/unified.rs`, `src/execution/unified_guest/mod.rs`, `scripts/check_runtime_gate.py` | Scenario classes (ADR-098): operational serial/diagnostic boots run no kernel test workers, no tick/dispatch cap and a progress watchdog; validation demo keeps the bounded exact-counter script. Operational Buddy delta drops the 16 worker-stack frames. |
 
 `ZYROS_SCENARIO` is a build input. Changing it reruns the selector. Isolated
 profiles retain their own selection. The four normal-path options are
 `serial` (default), `demo`, `shutdown` and `reboot`. Only the demo checks the
-gateway before user dispatch. All modes keep device validation and the
-1,024-tick watchdog. With no serial commands the default can time out.
+gateway before user dispatch. All modes keep device validation. Since
+AD-05+06 (ADR-098) only the demo keeps the 1,024-tick watchdog and the
+four kernel test workers; serial/shutdown/reboot are operational
+(no test workers, no tick/dispatch cap, progress-based watchdog), so
+the default boot idles indefinitely and answers a late command.
 See [build and test commands](DEVELOPMENT.md#kernel-and-qemu).
 
 ## Queue sizes and retained frames
@@ -85,6 +89,11 @@ successive boots per fresh disk. Totals include 95 other retained frames.
 |---|---:|---:|---:|---:|---:|
 | QEMU 7.2.22 | 256 | 5 | 16 | 100 | 116 |
 | QEMU 10.0.13 | 1,024 | 9 | 24 | 104 | 128 |
+
+Those totals are the validation (demo) geometry. Operational
+serial/diagnostic boots retain 16 fewer frames (no worker stacks):
+84 / 100 at baseline queue sizes, recomputed by the operational
+checker from arena + table + init + DMA frames.
 
 The serial test sent 41 bytes and observed zero injected bytes on both
 versions. It also rejected the demo ISO as a negative control. The reboot

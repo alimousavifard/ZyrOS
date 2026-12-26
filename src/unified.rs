@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! NV-01 unified kernel+user dispatcher model (ADR-086).
+//! Unified kernel+user dispatcher model (ADR-086, AD-05/06
+//! ADR-098).
 //!
 //! Pure, allocation-free host model shared by the isolated
-//! `unified-sched` profile (NV-01a, 2 workers + 2 users) and
-//! normal boot (NV-01b, 4 schedpol workers + embedded init
-//! pid 1, concurrent from the first dispatch): one FIFO run
+//! `unified-sched` profile (NV-01a, 2 workers + 2 users),
+//! validation normal boot (`demo`, 4 schedpol kernel test
+//! workers + embedded init pid 1 as entity 5) and
+//! operational normal boot (`serial`/`shutdown`/`reboot`,
+//! zero kernel test workers, init pid 1 as entity 1,
+//! unbounded ticks/dispatches): one FIFO run
 //! queue holding both
 //! kernel workers and user processes, one tick classification
 //! (every tick exactly once: `kernel_worker`, `user_quantum`,
@@ -34,7 +38,9 @@ pub const USERS: u64 = 2;
 pub const ENTITIES: usize = (WORKERS + USERS) as usize;
 /// Quantum in ticks for every entity kind, reset on dispatch.
 pub const QUANTUM_TICKS: u64 = 4;
-/// Tick-cap watchdog: a wedged script fails instead of hanging.
+/// Bounded tick-cap watchdog for the isolated and validation
+/// scripts only: a wedged script fails instead of hanging.
+/// Operational scenarios have no tick cap (ADR-098).
 pub const TICK_CAP: u64 = 1024;
 /// Minimum preemptions per entity (floor, not exact). Workers
 /// spin until reached; user compute is sized for it (UM-02b).
@@ -90,9 +96,12 @@ pub const GETPID_TOTAL: u64 = USERS;
 /// Total user syscalls: getpid + yields + sleep + exit per user.
 pub const USER_SYSCALLS_TOTAL: u64 = USERS * (1 + USER_YIELDS + USER_SLEEPS + 1);
 
-/// NV-01b production geometry: the four GATE-02a schedpol
-/// workers plus embedded init (pid 1) in the same queue.
+/// Validation geometry: the four GATE-02a schedpol kernel
+/// test workers plus embedded init (pid 1) in the same
+/// queue. Operational scenarios run zero test workers.
 pub const PROD_WORKERS: u64 = 4;
+/// Operational kernel test workers: none (ADR-098).
+pub const OPERATIONAL_WORKERS: u64 = 0;
 /// Production user-process cap (NV-02): init plus up to seven
 /// spawned children live/zombie at once. Initially only init is
 /// created; children are created by spawn and their entity slots
@@ -364,6 +373,10 @@ pub struct UnifiedTable {
     entities: [Option<Entity>; MAX_ENTITIES],
     workers: u64,
     users: u64,
+    /// Entities created before first dispatch (isolated 4,
+    /// validation 5, operational 1): `all_exited` may only
+    /// close once at least these existed.
+    initial_entities: u64,
     created: usize,
     created_total: u64,
     workers_created: u64,
@@ -422,19 +435,45 @@ impl Default for UnifiedTable {
 impl UnifiedTable {
     /// Isolated NV-01a geometry: 2 workers + 2 users.
     pub const fn new() -> Self {
-        Self::with_counts(WORKERS, USERS)
+        Self::with_counts(WORKERS, USERS, WORKERS + USERS)
     }
 
-    /// Production NV-01b geometry: 4 workers + init.
+    /// Validation geometry: 4 kernel test workers + init
+    /// (entity 5) + spawned children.
     pub const fn production() -> Self {
-        Self::with_counts(PROD_WORKERS, PROD_USERS)
+        Self::with_counts(PROD_WORKERS, PROD_USERS, PROD_WORKERS + 1)
     }
 
-    const fn with_counts(workers: u64, users: u64) -> Self {
+    /// Operational geometry (ADR-098): no kernel test
+    /// workers; init is entity 1, children take entities
+    /// 2..=8 under the same user cap.
+    #[allow(dead_code)]
+    pub const fn operational() -> Self {
+        Self::with_counts(OPERATIONAL_WORKERS, PROD_USERS, 1)
+    }
+
+    /// Normal-boot geometry for a scenario class.
+    #[allow(dead_code)]
+    pub const fn for_scenario(validation: bool) -> Self {
+        if validation {
+            Self::production()
+        } else {
+            Self::operational()
+        }
+    }
+
+    /// Entity id of embedded init (pid 1) in this geometry.
+    #[allow(dead_code)]
+    pub fn init_entity(&self) -> u64 {
+        self.workers + 1
+    }
+
+    const fn with_counts(workers: u64, users: u64, initial_entities: u64) -> Self {
         Self {
             entities: [None; MAX_ENTITIES],
             workers,
             users,
+            initial_entities,
             created: 0,
             created_total: 0,
             workers_created: 0,
@@ -856,7 +895,7 @@ impl UnifiedTable {
     }
 
     pub fn all_exited(&self) -> bool {
-        self.created_total >= self.capacity() as u64
+        self.created_total >= self.initial_entities
             && self.queue_len == 0
             && self.current.is_none()
             && self
@@ -1460,10 +1499,20 @@ impl UnifiedTable {
                     + self.transitions[2][1]
     }
 
-    /// Workload-independent terminal identities. No command, image or probe totals.
-    pub fn closed_runtime(&self, ticks: u64) -> bool {
-        let init = PROD_WORKERS + 1;
-        if self.workers() != PROD_WORKERS
+    /// Workload-independent terminal identities. No command,
+    /// image or probe totals. Scenario-aware (ADR-098):
+    /// validation requires the 4-worker geometry under the
+    /// tick cap with kernel-worker ticks present; operational
+    /// requires zero workers, zero kernel-worker ticks and
+    /// accepts any tick count, however long the node idled.
+    pub fn closed_runtime(&self, ticks: u64, validation: bool) -> bool {
+        let workers = if validation {
+            PROD_WORKERS
+        } else {
+            OPERATIONAL_WORKERS
+        };
+        let init = workers + 1;
+        if self.workers() != workers
             || self.users() != PROD_USERS
             || self.exits < self.killed_nonrunning
         {
@@ -1472,7 +1521,7 @@ impl UnifiedTable {
         self.all_exited()
             && self.validate()
             && ticks > 0
-            && ticks < TICK_CAP
+            && (!validation || ticks < TICK_CAP)
             && ticks
                 == self.kernel_worker_ticks
                     + self.user_quantum_ticks
@@ -1480,7 +1529,11 @@ impl UnifiedTable {
                     + self.idle_ticks
             && self.dispatcher_ticks == 0
             && self.irq_ticks == 0
-            && self.kernel_worker_ticks > 0
+            && (if validation {
+                self.kernel_worker_ticks > 0
+            } else {
+                self.kernel_worker_ticks == 0
+            })
             && self.user_quantum_ticks > 0
             && self.idle_dispatches <= self.idle_entries
             && self.user_preempt_ticks == self.user_preemptions_total
@@ -1545,7 +1598,7 @@ impl UnifiedTable {
                 && self.entity_dispatches(id)
                     == self.entity_preemptions(id) + PROD_WORKER_YIELDS + PROD_WORKER_SLEEPS + 1
         });
-        self.closed_runtime(ticks) && workers_exact && preempt_min>=MIN_PREEMPTIONS
+        self.closed_runtime(ticks, true) && workers_exact && preempt_min>=MIN_PREEMPTIONS
             && self.killed_nonrunning == 3
             && self.yields == PROD_YIELDS_TOTAL
             && PROD_WORKER_HEAP_BLOCKS * PROD_WORKERS == 64
@@ -1774,6 +1827,10 @@ pub struct UnifiedSnapshot {
 /// non-zero exit); the checker accepts only clean.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ProdSnapshot {
+    /// Scenario geometry actually run (ADR-098): kernel test
+    /// workers (4 validation, 0 operational) and class.
+    pub workers: u64,
+    pub validation: bool,
     pub terminal: u64,
     pub dispatches: u64,
     pub switches: u64,
@@ -2447,6 +2504,77 @@ mod tests {
             assert_eq!(sequence.matches(&id.to_string()).count(), 2);
         }
     }
+    #[test]
+    fn operational_geometry_init_is_entity_one() {
+        let mut table = UnifiedTable::operational();
+        assert_eq!(table.workers(), 0);
+        assert_eq!(table.init_entity(), 1);
+        // No kernel worker may be created operationally.
+        assert_eq!(
+            table.create(EntityKind::KernelWorker),
+            Err(UnifiedError::IllegalTransition)
+        );
+        assert_eq!(table.create(EntityKind::UserProcess), Ok(1));
+        let dispatch = table.dispatch_next().unwrap().unwrap();
+        assert_eq!(dispatch.id, 1);
+        assert_eq!(dispatch.root, RootClass::User1);
+        assert!(dispatch.cr3_load);
+        // Child takes entity 2; user cap is init + 7 children.
+        assert_eq!(table.create(EntityKind::UserProcess), Ok(2));
+        table.wait_current(1).unwrap();
+        let dispatch = table.dispatch_next().unwrap().unwrap();
+        assert_eq!(dispatch.id, 2);
+        assert_eq!(dispatch.root, RootClass::User2);
+        table.exit_current(2, 7).unwrap();
+        table.wake_waiter(1).unwrap();
+        table.remove_exited(2).unwrap();
+        assert!(table.validate());
+    }
+
+    #[test]
+    fn operational_closed_runtime_is_unbounded() {
+        // Init alone: quantum preemptions past the validation
+        // cap, a yield, a sleep/wake, then exit. Ticks and
+        // dispatches both exceed 1024 and the operational
+        // audit still closes; the validation audit rejects
+        // the geometry outright.
+        let mut table = UnifiedTable::operational();
+        assert_eq!(table.create(EntityKind::UserProcess), Ok(1));
+        let mut now = 0u64;
+        // 300 quanta = 1200 ticks, 300 preemptions.
+        for _ in 0..300 {
+            assert_eq!(table.dispatch_next().unwrap().unwrap().id, 1);
+            for _ in 0..QUANTUM_TICKS {
+                now += 1;
+                table.on_tick(now);
+            }
+        }
+        assert!(now > TICK_CAP);
+        assert_eq!(table.dispatch_next().unwrap().unwrap().id, 1);
+        table.yield_current(1).unwrap();
+        assert_eq!(table.dispatch_next().unwrap().unwrap().id, 1);
+        table.sleep_current(1, now, 32).unwrap();
+        table.begin_idle().unwrap();
+        loop {
+            now += 1;
+            if matches!(table.on_tick(now), TickAction::Idle { woke: 1 }) {
+                break;
+            }
+        }
+        table.end_idle().unwrap();
+        // Resumes push dispatches past 1024 as well.
+        for _ in 0..800 {
+            assert_eq!(table.dispatch_next().unwrap().unwrap().id, 1);
+            table.syscall_resume(1).unwrap();
+        }
+        assert!(table.dispatches() > 1024);
+        assert_eq!(table.dispatch_next().unwrap().unwrap().id, 1);
+        table.exit_current(1, 0).unwrap();
+        assert!(table.closed_runtime(now, false), "ticks={now}");
+        assert!(!table.closed_runtime(now, true));
+        assert_eq!(table.kernel_worker_ticks(), 0);
+    }
+
     #[test]
     fn slow_disk_allows_other_dispatch_and_only_one_resume() {
         let mut t = UnifiedTable::production();

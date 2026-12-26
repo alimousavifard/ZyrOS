@@ -109,8 +109,14 @@ python3 scripts/test_serial_runtime.py
 bash scripts/test-runtime-actions.sh
 ```
 
-The serial test waits for service startup, writes and reads a note, then
-requests shutdown. Send input promptly within the 1,024-tick watchdog.
+The serial test waits for service startup, writes and reads a note,
+idles past the old 1,024-tick validation bound, answers a late
+`health`, absorbs a command burst past 1,024 dispatches, then
+requests shutdown (ADR-098: production has no tick/dispatch cap;
+only the demo validation scenario is bounded). Set
+`ZYROS_SERIAL_IDLE_SECONDS` for a longer idle long-run. Interactive
+serial input may be sent at any time; the boot idles until a
+`shutdown` or `reboot` command.
 The power controls build separate shutdown and reboot images. Rebuild the
 desired scenario before making another ISO from the shared Cargo target.
 Only the demo requires a gateway exchange when a supported NIC is present.

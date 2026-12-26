@@ -96,7 +96,9 @@ AD-01 through AD-04 are accepted (PR #34, merged `9b7e299`): the runtime is sepa
 
 NW-03 (ADR-096) is accepted (PR #35, exact-commit CI green, merged `25101b2`): the supervised ring-3 `netsvc` runs ARP/ICMP over the frame pipe (ABI v0.9 `net_mac`, blocking `net_recv`), with `net status`, `ping 10.0.2.2` 4/4, `kill net` supervisor restart and ping 4/4 again in the scripted demo and over live serial input, and classed `present=0` / `0/4` behaviour with the Node v0 demo intact when the NIC is absent.
 
-NW-04 (ADR-097) is a candidate pending exact-commit CI, at kernel package version `0.2.0`: UDP echo on guest port 7777 against a deterministic loopback host peer through QEMU `hostfwd` (byte-exact 32-byte proof payload, one malformed datagram classed as a drop before each valid one), the operator `udp` command proven before and after a `kill net` supervisor restart in both demo boots, ABI v0.10 versioned 64-bit `net_status` counters and a bounded `net_recv` deadline, a TX reap budget per poll, and the Node v0.1 two-boot demo gate (`scripts/check_node_v01.py`). There is no TCP, DHCP, DNS, IPv6 or socket API.
+NW-04 (ADR-097) is accepted (PR #36, exact-commit CI green, merged `2a8cd1f`), at kernel package version `0.2.0`: UDP echo on guest port 7777 against a deterministic loopback host peer through QEMU `hostfwd` (byte-exact 32-byte proof payload, one malformed datagram classed as a drop before each valid one), the operator `udp` command proven before and after a `kill net` supervisor restart in both demo boots, ABI v0.10 versioned 64-bit `net_status` counters and a bounded `net_recv` deadline, a TX reap budget per poll, and the Node v0.1 two-boot demo gate (`scripts/check_node_v01.py`). There is no TCP, DHCP, DNS, IPv6 or socket API.
+
+AD-05+06 (ADR-098) is a candidate pending exact-commit CI: production isolation and a persistent runtime. The default `serial` boot runs no kernel test workers (init is entity 1), has no 1024-tick or dispatch cap, idles indefinitely in `sti; hlt` and answers a late operator command, guarded by a progress-based watchdog that bounds wedges rather than uptime; `shutdown`/`reboot` are diagnostic controls with the same operational geometry, and the `demo` scenario remains the bounded validation script (four kernel test workers, init entity 5, exact counters, 1024-tick watchdog) that the two-boot replay pins. Operational retained memory drops the 16 worker-stack frames (Buddy delta 84 no-NIC / 100 with NIC, against 100 / 116 validation).
 
 **What this does not mean:** ZyrOS is not yet a generally usable OS. A general filesystem, general networking beyond the QEMU user-net ARP/ICMP/UDP-echo proof, drivers beyond the legacy virtio-blk node disk and virtio-net interface, essential platform services, the Intelligence Core runtime, Device Fabric runtime, and the production user experience remain significant work. QEMU validation is not broad physical-hardware compatibility.
 
@@ -148,8 +150,11 @@ bash scripts/test-qemu.sh
 ```
 
 The default build reads only serial input and skips the gateway probe.
-It retains a 1,024-tick watchdog. Use the [serial smoke test](docs/DEVELOPMENT.md#kernel-and-qemu)
-to supply commands promptly. See the [architecture migration](docs/ARCHITECTURE_DEBT.md).
+It is the operational production runtime: no kernel test workers, no
+tick/dispatch cap, indefinite idle and late operator commands under a
+progress watchdog (ADR-098); only the `demo` validation scenario keeps
+the 1,024-tick watchdog. Use the [serial smoke test](docs/DEVELOPMENT.md#kernel-and-qemu).
+See the [architecture migration](docs/ARCHITECTURE_DEBT.md).
 
 Run the host-side memory-core tests:
 

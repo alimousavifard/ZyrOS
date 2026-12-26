@@ -1,3 +1,43 @@
+## AD-05+06 — Persistent runtime and production isolation
+
+- `feat(runtime): persistent production runtime, demo as validation (AD-05+06)`
+- Based on `2a8cd1f` on `main`. NW-04 accepted:
+  PR #36, exact-commit CI green (all 34 profiles),
+  merged `2a8cd1f`, version `0.2.0`. Acceptance
+  recorded in STATUS, README, PROJECT_COMPLETION,
+  WBS, ADR-097 and the decisions index.
+- AD-05+06 (ADR-098, no new profile; count stays
+  34; version stays `0.2.0`; no `ci.yml` change):
+  scenario classes resolved in `build.rs`.
+  Production (`serial` default) and diagnostic
+  (`shutdown`/`reboot`) run no kernel test workers
+  (init entity 1), no 1024-tick/dispatch cap,
+  indefinite idle with late operator command, and
+  a progress-based watchdog (8192-tick
+  no-progress window, legitimate operator idle
+  re-arms). Validation (`demo`) unchanged: four
+  kernel test workers, init entity 5, bounded
+  1024-tick watchdog, exact counters; the two-boot
+  replay pins workers=4 entities=5 tick_cap=1024.
+  Records carry mode/watchdog; operational Buddy
+  delta 84 no-NIC / 100 NIC (validation 100/116),
+  worker heap/work/lock exactly zero, tick
+  counters u64. Serial CI control idles 3 s,
+  late `health`, 80-`help` burst, asserts
+  ticks>1024 and dispatches>1024, clean shutdown,
+  zero injected bytes; operational checker also
+  runs on both diagnostic controls.
+- Local evidence (QEMU 8.2.2): serial ticks=4161
+  dispatches=1694 buddy_delta=84 and 180 s idle
+  long-run ticks=174572 dispatches=1690
+  buddy_delta=84; diagnostic
+  shutdown ticks=501 buddy_delta=100, reboot
+  ticks=471 buddy_delta=88; storage-failure
+  controls passed; standalone runtime/unified
+  model tests and Python suite recorded in the
+  PR description. Exact-commit CI with all 34
+  profiles required before acceptance.
+
 ## NW-04 — UDP echo and Node v0.1 demo gate
 
 - `feat(net): add UDP echo and Node v0.1 demo gate (NW-04)`

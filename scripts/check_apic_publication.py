@@ -876,6 +876,13 @@ def replay_directory(directory, require_lapic=False, require_ioapic=False, requi
             and "[RT-FAIL]" not in normal and "[RT-SKIP]" not in normal
             and "[RT-INIT-KILL]" not in normal
             and "[RT-INIT-LIVE]" not in normal
+            # ADR-098: this normal log is the validation
+            # (demo) scenario, pinned as such; production
+            # isolation is checked on serial/diagnostic logs.
+            and "workers=4 users=1 entities=5" in one_line(normal, "[RT-BASE]")
+            and "tick_cap=1024" in one_line(normal, "[RT-BASE]")
+            and "mode=validation watchdog=bounded" in one_line(normal, "[RT-BASE]")
+            and "mode=validation watchdog=bounded" in one_line(normal, "[RT-RESULT]")
             and "terminal=clean" in one_line(normal, "[RT-RESULT]")
             and "spurious=0" in one_line(normal, "[RT-RESULT]")
             and "dispatcher_ticks=0" in one_line(normal, "[RT-RESULT]")

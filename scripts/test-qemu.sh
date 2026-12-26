@@ -1778,7 +1778,15 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
     echo "BOOT DIAGNOSIS: NV-01b failure, skip, init-kill, watchdog or stale init-live record present in normal boot." >&2
     exit 1
   fi
-  if ! grep -Eq '\[RT-RESULT\] terminal=clean ticks=[1-9][0-9]* .*spurious=0 .*dispatcher_ticks=0 irq_ticks=0 .*buddy_delta=(100|116) .*retained=1 if=0' "$SERIAL_LOG" 2>/dev/null; then
+  # ADR-098: the normal two-boot profile is the validation
+  # (demo) scenario; production isolation is proven by the
+  # serial and diagnostic controls, not here.
+  if ! grep -Fq 'workers=4 users=1 entities=5 quantum=4 tick_cap=1024' "$SERIAL_LOG" 2>/dev/null \
+      || ! grep -Fq 'mode=validation watchdog=bounded' "$SERIAL_LOG" 2>/dev/null; then
+    echo "BOOT DIAGNOSIS: validation scenario geometry is missing in normal boot." >&2
+    exit 1
+  fi
+  if ! grep -Eq '\[RT-RESULT\] terminal=clean ticks=[1-9][0-9]* .*spurious=0 .*dispatcher_ticks=0 irq_ticks=0 .*buddy_delta=(100|116) .*mode=validation watchdog=bounded .*retained=1 if=0' "$SERIAL_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: NV-01b clean terminal evidence is missing or inconsistent." >&2
     exit 1
   fi

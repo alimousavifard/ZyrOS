@@ -92,6 +92,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [094](ADR-094-net-protocol-model.md) | Net protocol model, host-only (Ethernet/ARP/IPv4/ICMP/UDP) | NW-01 accepted Run #457 (PR #32, merged `488d217`, 34 profiles, version 0.1.0) |
 | [095](ADR-095-virtio-net-frame-pipe.md) | virtio-net device and frame pipe in normal boot (ABI v0.8) | NW-02 accepted Run #459 (PR #33, merged `349136f`, 34 profiles, version 0.1.0) |
 | [096](ADR-096-net-service-ping.md) | Supervised ring-3 net service and ping (ABI v0.9) | NW-03 accepted (PR #35, CI green, merged `25101b2`, 34 profiles, version 0.1.0) |
-| [097](ADR-097-udp-echo-node-v01.md) | UDP echo and Node v0.1 demo gate (ABI v0.10) | NW-04 candidate pending CI (34 profiles, version 0.2.0) |
+| [097](ADR-097-udp-echo-node-v01.md) | UDP echo and Node v0.1 demo gate (ABI v0.10) | NW-04 accepted (PR #36, CI green, merged `2a8cd1f`, 34 profiles, version 0.2.0) |
+| [098](ADR-098-persistent-runtime-production-isolation.md) | Persistent runtime and production isolation | AD-05+06 candidate pending CI (34 profiles, version 0.2.0) |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.
