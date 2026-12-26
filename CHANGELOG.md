@@ -12,8 +12,18 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- PERF-08+09 memory/ELF efficiency and batch network RX
+  (ADR-104, candidate): spawn pre-zeroing covers only
+  frames not overwritten in full (root clone, stack fill
+  and exact-cover ELF pages skip it), halving validation
+  spawn zeroing locally; ELF page accounting is cached
+  and one-pass; user copies are per page-chunk; frame
+  reuse is measured in `[RT-PERF]`. RX completions
+  batch-harvest into held DMA buffers in one drain and
+  deliver directly to the receiver; TX reap polls skip
+  when nothing is outstanding.
 - PERF-06+07 console/IPC batching and scheduler efficiency
-  (ADR-103, candidate): console echo coalesces per input
+  (ADR-103, merged `1266df5`): console echo coalesces per input
   burst into one bounded IPC message (byte stream identical,
   lone byte still echoes immediately), IPC wake notifications
   coalesce for already-runnable receivers, and the scheduler

@@ -40,14 +40,19 @@ fn copy_in<const N: usize>(
         let physical = entry & ADDR_MASK;
         let page_offset = if page == first_page { ptr - page } else { 0 };
         let chunk = core::cmp::min(PAGE_BYTES - page_offset, len - copied);
-        for index in 0..chunk {
-            // SAFETY: leaf audited present/U/S/writable;
-            // byte read through HHDM from the leaf frame.
-            buffer[(copied + index) as usize] = unsafe {
-                core::ptr::read_volatile(
-                    (context.hhdm_offset + physical + page_offset + index) as *const u8,
-                )
-            };
+        // SAFETY: leaf audited present/U/S/writable; the
+        // HHDM names ordinary RAM, so one chunk copy
+        // replaces the byte-at-a-time volatile loop
+        // (PERF-08, ADR-104). The leaf audit above is the
+        // access check; volatility was never load-bearing
+        // for a RAM frame the user cannot unmap mid-copy
+        // (single BSP, IF clear in the dispatcher).
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                (context.hhdm_offset + physical + page_offset) as *const u8,
+                buffer.as_mut_ptr().add(copied as usize),
+                chunk as usize,
+            );
         }
         copied += chunk;
         if page == last_page {
@@ -96,14 +101,14 @@ pub(super) fn copyout(context: &UnifiedContext, root: u64, ptr: u64, bytes: &[u8
         let physical = entry & ADDR_MASK;
         let page_offset = if page == first_page { ptr - page } else { 0 };
         let chunk = core::cmp::min(PAGE_BYTES - page_offset, bytes.len() as u64 - copied);
-        for index in 0..chunk {
-            // SAFETY: leaf audited above; write via HHDM.
-            unsafe {
-                core::ptr::write_volatile(
-                    (context.hhdm_offset + physical + page_offset + index) as *mut u8,
-                    bytes[(copied + index) as usize],
-                );
-            }
+        // SAFETY: leaf audited above; HHDM RAM chunk copy
+        // (PERF-08, as copy_in).
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                bytes.as_ptr().add(copied as usize),
+                (context.hhdm_offset + physical + page_offset) as *mut u8,
+                chunk as usize,
+            );
         }
         copied += chunk;
         page += PAGE_BYTES;

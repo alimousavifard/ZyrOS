@@ -922,6 +922,23 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (" console_echo_bytes=", snapshot.perf_echo_bytes),
         (" ipc_wake_coalesced=", snapshot.perf_ipc_coalesced),
         (" sched_wake_scan_skips=", snapshot.perf_wake_scan_skips),
+        // PERF-08/09 (ADR-104): frame reuse, spawn
+        // zeroing written vs skipped, batch RX harvest.
+        (" spawn_frames=", snapshot.perf_spawn_frames),
+        (" spawn_zero_bytes=", snapshot.perf_spawn_zero_bytes),
+        (
+            " spawn_zero_skipped_bytes=",
+            snapshot.perf_spawn_zero_skipped_bytes,
+        ),
+        (" frames_freed=", snapshot.perf_frames_freed),
+        (" child_frames_max=", snapshot.perf_child_frames_max),
+        (" net_rx_polls=", snapshot.perf_net_rx_polls),
+        (" net_rx_harvested=", snapshot.perf_net_rx_harvested),
+        (" net_rx_batches=", snapshot.perf_net_rx_batches),
+        (" net_rx_held_max=", snapshot.perf_net_rx_held_max),
+        (" net_rx_isr_reads=", snapshot.perf_net_rx_isr_reads),
+        (" net_rx_notifies=", snapshot.perf_net_rx_notifies),
+        (" tx_reap_skips=", snapshot.perf_tx_reap_skips),
     ] {
         serial::write_str(key);
         serial::write_dec_u64(value);
