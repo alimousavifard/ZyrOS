@@ -167,10 +167,13 @@ tick/dispatch cap and a progress watchdog in the
 default serial boot, with the demo kept as the
 bounded exact-counter validation scenario — is
 accepted: PR #37, merged as `a09df2d`.
-AD-07 (ADR-099), the first independent Rust
-userspace program with a multi-page ELF loader,
-per-process quota and proportional allocation, is
-the next candidate and awaits exact-commit CI.
+AD-07 (ADR-099), the first independent Rust userspace
+program with a multi-page ELF loader, per-process quota
+and proportional allocation, is accepted at exact commit
+`94b9e65` by CI Run #474 (`51980094239`), which passed
+the complete workflow including the QEMU runtime replay.
+The package version remains `0.2.0`; no new release tag
+is required for this milestone.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.
