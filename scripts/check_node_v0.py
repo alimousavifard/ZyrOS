@@ -152,9 +152,13 @@ def check_boot(serial, boot_count, generated, first_read):
         (result.start(), "terminal clean"),
     ]
     positions = [index for index, _label in steps]
+    inverted = [(steps[i][1], steps[i + 1][1])
+                for i in range(len(steps) - 1)
+                if positions[i] > positions[i + 1]]
     require(positions == sorted(positions),
             "demo steps out of order: "
-            + ", ".join(label for _i, label in steps))
+            + "; ".join(f"{later} before {earlier}"
+                        for earlier, later in inverted))
     require("terminal=watchdog" not in serial
             and "[RT-FAIL]" not in serial,
             "demo boot carries a failure terminal")

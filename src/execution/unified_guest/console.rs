@@ -55,6 +55,20 @@ pub(super) fn poll_console_input(context: &mut UnifiedContext) {
     if context.ipc.queue_len(CHAN_CONSOLE_OUT) != 0 {
         return;
     }
+    // PERF-06 ordering (ADR-103): an empty queue is not
+    // drained -- the console service may hold a received
+    // reply it has not written yet. Batched input now
+    // consumes a whole line in one pass, so without this
+    // gate the next [RT-OP-CMD] could be recorded before
+    // the previous reply reaches the serial stream (CI
+    // #494 demo replay). Consume input only once the
+    // console receiver is parked in recv again, i.e.
+    // echo and reply are fully output; this restores the
+    // ordering byte-wise echo used to pace implicitly.
+    let console_pid = context.ipc.receiver(CHAN_CONSOLE_OUT);
+    if console_pid != 0 && context.ipc.blocked_receiver(CHAN_CONSOLE_OUT) != console_pid {
+        return;
+    }
     // PERF-06: consume the whole available burst,
     // coalescing echo into one bounded batch flushed
     // at safe points only (line completion, full
