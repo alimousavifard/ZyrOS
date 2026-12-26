@@ -70,7 +70,9 @@ this baseline (not yet achieved unless stated):
 - Operational trace volume: −80% — achieved by
   PERF-03 locally (−89% diagnostic trace, −93%
   production console trace; candidate pending CI).
-- Dispatches per operator command: −25% — PERF-06/07.
+- Dispatches per operator command: −25% — achieved
+  by PERF-06/07 locally (diagnostic shutdown
+  dispatches 45 -> 29, -36%; candidate ADR-103).
 - I/O wait: bounded deadline per request — PERF-04
   (done, candidate ADR-102).
 - Spawn/reap: 1,000 cycles, no retained-frame growth.
@@ -102,3 +104,26 @@ why: `last_phase=console-ready net_wait_ticks=0
 kernel_ticks=1024` — host TCG speed, not network
 wait; CI passes at ~680 ticks. The cap is not
 widened.
+
+## After PERF-06+07 (ADR-103, candidate)
+
+Console echo batches per input burst, IPC wake
+coalescing, ring queue + ready bitmap + incremental
+counts + next-wake sleeper-scan skip. Same local
+method, before = `84e8d6d`:
+
+| Boot | Before | After | Change |
+|---|---:|---:|---:|
+| Diagnostic shutdown dispatches | 45 | 29 | -36% |
+| Diagnostic reboot dispatches | 40 | 28 | -30% |
+| Diagnostic shutdown trace bytes | 14,067 | 13,605 | -3% |
+| Validation console-out messages | 175 | 39 | -78% |
+| Validation transitions (present) | 772 | 500 | -35% |
+
+Serial production: 556 dispatches for 87 commands,
+87 echo batches / 567 bytes, 172 coalesced wakes.
+No-NIC validation demo completes locally (529
+ticks, 587 dispatches); present-NIC still reaches
+the local cap at the net phase (`kernel_ticks`
+~510, remainder net wait), so no present-NIC local
+total is claimed.

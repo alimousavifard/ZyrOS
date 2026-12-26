@@ -97,6 +97,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [099](ADR-099-userspace-rust-elf-quota.md) | Independent Rust userspace program, multi-page ELF loader and per-process quota | AD-07 accepted (exact commit `94b9e65`, CI Run #474, 34-profile baseline, version 0.2.0) |
 | [100](ADR-100-perf-baseline-production-separation.md) | Performance baseline and full Production/Validation separation | PERF-01+02 accepted (merged `3c08cc5`, 34 profiles, version 0.2.0) |
 | [101](ADR-101-perf-logging-levels-ring-buffer.md) | Leveled logging and bounded ring buffer | PERF-03 accepted (merged `f2f25ad`, 34 profiles, version 0.2.0) |
-| [102](ADR-102-perf-io-deadlines-test-stabilization.md) | I/O deadlines, per-service progress, phase accounting | PERF-04+05 candidate pending exact-commit CI |
+| [102](ADR-102-perf-io-deadlines-test-stabilization.md) | I/O deadlines, per-service progress, phase accounting | PERF-04+05 accepted (merged `84e8d6d`, 34 profiles, version 0.2.0) |
+| [103](ADR-103-perf-console-ipc-scheduler.md) | Console/IPC batching and scheduler efficiency | PERF-06+07 candidate pending exact-commit CI |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.

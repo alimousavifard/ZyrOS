@@ -1,4 +1,45 @@
-## PERF-04+05 — I/O deadlines, phase accounting (candidate)
+## PERF-06+07 — console/IPC batching, scheduler efficiency (candidate)
+
+PERF-04+05 accepted: merged to `main` as `84e8d6d`,
+version `0.2.0`.
+
+[ADR-103](decisions/ADR-103-perf-console-ipc-scheduler.md)
+documents PERF-06+07. Console echo coalesces per
+available input burst into one bounded console-out
+IPC message (flush at line completion, full batch,
+burst bound or input exhausted; a lone byte still
+echoes immediately; byte stream identical). IPC
+sends to an already-runnable/notified receiver
+coalesce into the pending wake instead of waking
+again, counted in `[RT-PERF]` with echo
+batches/bytes and sleeper-scan skips. The scheduler
+queue is a ring (O(1) dequeue) with a ready bitmap
+(linear `validate`), incremental Blocked/Exited
+counts (O(1) `blocked_count`/`all_exited`) and a
+next-wake deadline so ticks with no due sleeper skip
+the entity scan; FIFO/quantum/wake semantics are
+unchanged. Validation exact counts move with the
+removed echo messages: console-out 175 -> 39,
+kernel sends 154 -> 18, transitions 772 -> 500
+(726 -> 454 absent), `[RT-` records 988 -> 580
+(942 -> 534 absent). Local QEMU 8.2.2 evidence:
+diagnostic shutdown dispatches 45 -> 29, reboot
+40 -> 28, trace 14,067 -> 13,605 bytes; serial
+production passes with 556 dispatches for 87
+commands (87 echo batches, 172 coalesced wakes);
+no-NIC validation demo completes locally (529
+ticks, 587 dispatches, transitions exactly 454)
+where the base hit the 1024-tick watchdog;
+present-NIC demo still reaches the cap locally but
+at `last_phase=net-first-rx` with kernel_ticks
+~510, the remainder network wait -- cap not
+widened. Inventory context 8,528 -> 8,728 B (25
+objects, BSS coverage 99.67%); final stack headroom
+47,808 B. Exact-commit CI is the acceptance gate.
+No `ci.yml` change; 34 profiles; version stays
+`0.2.0`.
+
+## PERF-04+05 — I/O deadlines, phase accounting (accepted)
 
 PERF-03 accepted: merged to `main` as `f2f25ad`,
 version `0.2.0`.

@@ -49,8 +49,8 @@ MIN_PREEMPTIONS = 4
 YIELDS_TOTAL = 33
 SLEEPS_TOTAL = 14
 SLEEP_REQUESTED_TOTAL = 126
-RESUMES_PLUS_WAIT_BLOCKS = 772
-RESUMES_PLUS_WAIT_BLOCKS_ABSENT = 726
+RESUMES_PLUS_WAIT_BLOCKS = 500
+RESUMES_PLUS_WAIT_BLOCKS_ABSENT = 454
 CHILDREN = 32
 EXITS_TOTAL = 37
 HEAP_BLOCKS_PER_WORKER = 16
@@ -63,15 +63,15 @@ INIT_SPIN = 24_000_000
 INIT_WRITE_CHECKSUM = "0x4dcbdaaefdc849ad"
 CONSOLE_OK = b"ZYROS-CONSOLE-OK\n"
 BANNER = b"ZYROS-INIT\n"
-ECHO_CHUNKS = [bytes([b]) for b in b"statux"] + [b"\x08 \x08", b"s", b"\r\n"]
+# PERF-06 (ADR-103): echo coalesces per line burst.
+ECHO_CHUNKS = [b"statux\x08 \x08s\r\n"]
 # NV-06/NV-07 operator lines after the NV-03 first line, each
-# echoed byte-wise plus CRLF through the console service.
+# echoed as one batched line+CRLF message (PERF-06).
 OP_LINES = [b"bogus", b"help", b"health", b"status", b"spawn", b"kill",
             b"net status", b"ping 10.0.2.2", b"udp", b"kill net",
             b"ping 10.0.2.2", b"udp", b"read note",
             b"write note hello-zyros", b"read note", b"shutdown"]
-OP_ECHO_CHUNKS = [chunk for line in OP_LINES
-                  for chunk in [bytes([b]) for b in line] + [b"\r\n"]]
+OP_ECHO_CHUNKS = [line + b"\r\n" for line in OP_LINES]
 UNKNOWN_MSG = b"unknown command\n"
 HELP_MSG = b"commands: help health status spawn kill net ping udp read write reboot shutdown\n"
 STATUS_MSG = b"status: faultsvc=failed oksvc=stopped oncesvc=stopped netsvc=running killsvc=idle\n"
@@ -158,9 +158,8 @@ def expected_ipc(note_at_boot, health_msg, net_present):
         [(1, "write", NOTE_MSG)],
         [],
     ]
-    for line, replies in zip(OP_LINES, op_replies):
-        for chunk in [bytes([b]) for b in line] + [b"\r\n"]:
-            sends[0].append((0, "input", chunk))
+    for chunk, replies in zip(OP_ECHO_CHUNKS, op_replies):
+        sends[0].append((0, "input", chunk))
         sends[0].extend(replies)
     sends[0].append((1, "write", CONSOLE_OK))
     sends[0].append((1, "send", b"\xff"))
@@ -442,9 +441,9 @@ def check_runtime(serial):
         require(serial.count(prefix) == 1, f"wrong {prefix} count")
     require(serial.count("[RT-INIT-WRITE]") == 19,
             "wrong [RT-INIT-WRITE] count")
-    require(serial.count("[RT-IPC-SEND]") == 271, "wrong ipc send count")
-    require(serial.count("[RT-IPC-RECV]") == 271, "wrong ipc recv count")
-    require(serial.count("[RT-CONSOLE-OUT]") == 175,
+    require(serial.count("[RT-IPC-SEND]") == 135, "wrong ipc send count")
+    require(serial.count("[RT-IPC-RECV]") == 135, "wrong ipc recv count")
+    require(serial.count("[RT-CONSOLE-OUT]") == 39,
             "wrong console out count")
     require(serial.count("[RT-CONSOLE-LINE]") == 17,
             "wrong console line count")
@@ -471,7 +470,7 @@ def check_runtime(serial):
     require(serial.count("[RT-STORE-READ]") == 2,
             "wrong store-read count")
     require(serial.count("[RT-KILL]") == 3, "wrong kill count")
-    require(serial.count("[RT-") in (942, 988),
+    require(serial.count("[RT-") in (534, 580),
             "unexpected extra [RT- records")
 
     base = BASE.search(serial)
@@ -664,7 +663,7 @@ def check_runtime(serial):
                 else RESUMES_PLUS_WAIT_BLOCKS_ABSENT)
             and v["net_blocks"] == (26 if v["net_present"] else 0)
             and serial.count("[RT-")
-            == (988 if v["net_present"] else 942)
+            == (580 if v["net_present"] else 534)
             and v["first_runs"] == EXITS_TOTAL
             and ENTITIES <= v["queue_max_len"] <= 12,
             "exit/resume/first-run/queue totals wrong")
@@ -730,7 +729,7 @@ def check_runtime(serial):
             + v["init_yields"] + v["init_sleeps"] + 161 + 1
             and int(init_exit.group(1)) == v["init_dispatches"]
             and int(init_exit.group(2))
-            == (805 if v["net_present"] else 759)
+            == (533 if v["net_present"] else 487)
             and int(init_exit.group(3)) == v["init_yields"],
             "init dispatch identity or exit record mismatch")
     require(v["init_syscalls"] == 169 and v["init_yields"] == 1
@@ -838,8 +837,8 @@ def check_runtime(serial):
             (pid, sender, len(payload), fnv1a64(payload))
             for pid, sender, payload in exp_recvs[chan]],
             f"ipc recv sequence wrong on channel {chan}")
-    require(v["ipc_send_ok"] == 95 and v["ipc_recv_ok"] == 271
-            and v["ipc_kernel_sends"] == 154
+    require(v["ipc_send_ok"] == 95 and v["ipc_recv_ok"] == 135
+            and v["ipc_kernel_sends"] == 18
             and v["ipc_send_eagain"] == 1
             and v["ipc_send_epipe"] == 1
             and v["ipc_send_eperm"] == 1
@@ -857,7 +856,7 @@ def check_runtime(serial):
             == [(CONSOLE_PID, len(payload), fnv1a64(payload))
                 for payload in exp_out],
             "console out sequence wrong")
-    require(v["console_out_msgs"] == 175
+    require(v["console_out_msgs"] == 39
             and v["console_out_bytes"] == sum(len(p) for p in exp_out)
             and v["console_out_bytes"] == (893 if note_at_boot else 887)
             and v["console_line_len"] == 8
@@ -1211,7 +1210,9 @@ PERF = re.compile(
     r"trace_bytes=(\d+) dispatches=(\d+) ticks=(\d+) "
     r"log_suppressed_records=(\d+) log_suppressed_bytes=(\d+) "
     r"log_ring_drains=(\d+) io_timeouts=(\d+) "
-    r"io_last_success_tick=(\d+)")
+    r"io_last_success_tick=(\d+) "
+    r"console_echo_batches=(\d+) console_echo_bytes=(\d+) "
+    r"ipc_wake_coalesced=(\d+) sched_wake_scan_skips=(\d+)")
 
 PHASE = re.compile(
     r"\[RT-PHASE\] mode=(\w+) console_tick=(\d+) "
@@ -1323,7 +1324,8 @@ def check_perf(serial, mode, fields):
     console_tick, console_dispatches, console_trace, \
         trace, dispatches, ticks, suppressed_records, \
         suppressed_bytes, ring_drains, io_timeouts, \
-        io_last_success = \
+        io_last_success, echo_batches, echo_bytes, \
+        ipc_coalesced, wake_scan_skips = \
         (int(x) for x in match.groups()[1:])
     require(perf_mode == mode, f"[RT-PERF] mode {perf_mode} != {mode}")
     require(0 < console_dispatches <= dispatches
@@ -1356,6 +1358,21 @@ def check_perf(serial, mode, fields):
     require("[RT-IO-TIMEOUT]" not in serial
             and "[RT-SVC-STALLED]" not in serial,
             f"{mode} log carries a stall timeout record")
+    # PERF-06/07 (ADR-103): echo batches are bounded
+    # messages carrying at least one byte each; the
+    # validation script echoes exactly 17 line batches
+    # (172 bytes). Sleeper-scan skips must be positive
+    # (most ticks have no due sleeper); coalesced IPC
+    # wakes are counted, not floored, operationally.
+    require(0 < echo_batches <= echo_bytes,
+            f"{mode} [RT-PERF] echo batch accounting broken")
+    if mode == "validation":
+        require(echo_batches == 17 and echo_bytes == 172,
+                "validation echo batches must be 17 lines / 172 bytes")
+    require(wake_scan_skips > 0,
+            f"{mode} [RT-PERF] sleeper scan never skipped")
+    require(ipc_coalesced >= 0,
+            f"{mode} [RT-PERF] coalesced count broken")
     return {"console_tick": console_tick,
             "console_dispatches": console_dispatches,
             "console_trace_bytes": console_trace,
@@ -1365,6 +1382,10 @@ def check_perf(serial, mode, fields):
             "log_ring_drains": ring_drains,
             "io_timeouts": io_timeouts,
             "io_last_success_tick": io_last_success,
+            "console_echo_batches": echo_batches,
+            "console_echo_bytes": echo_bytes,
+            "ipc_wake_coalesced": ipc_coalesced,
+            "sched_wake_scan_skips": wake_scan_skips,
             "phase": check_phase(serial, mode, fields, console_tick)}
 
 
