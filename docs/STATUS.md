@@ -9,6 +9,8 @@ CI also exercises serial I/O, offline shutdown and a no-NIC reset.
 Legacy queues now accept powers of two from 8 through 1,024. The kernel
 sizes each ring independently before publishing it. Local two-boot replay
 passed with and without a NIC on QEMU 7.2.22 and 10.0.13.
+CI injects separate note-write and flush failures on disposable disks.
+A failed flush has unknown persistence until remount.
 No new release, network service or SMP milestone is claimed.
 
 ## Historical NW-02 baseline at 349136f

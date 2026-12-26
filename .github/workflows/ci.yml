@@ -411,6 +411,9 @@ jobs:
           QEMU_EXPECT_ACPI_PLATFORM_TABLES: "1"
         run: bash ./scripts/test-qemu.sh
 
+      - name: Reject failed disk writes and uncertain flushes
+        run: python3 scripts/test_storage_failures.py build/zyros-normal-telemetry-test.iso
+
       - name: Exercise local shutdown with an offline NIC and reboot without a NIC
         run: bash scripts/test-runtime-actions.sh
 

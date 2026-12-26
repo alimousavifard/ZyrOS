@@ -57,7 +57,16 @@ pub(super) fn service(context: &mut UnifiedContext) {
     }
     match poll(&mut context.store_dev, &mut context.store_queue, None) {
         Ok(false) => return,
-        Err(()) => fail("store-completion", context.store.record.seq),
+        Err(()) => {
+            // A failed flush leaves persistence uncertain. Do not advance
+            // last-good, acknowledge the write or recycle the DMA owner.
+            let (class, seq) = match context.io.as_ref().expect("pending I/O") {
+                Operation::Writing(record) => ("store-write-failed", record.seq),
+                Operation::Flushing(record) => ("store-flush-uncertain", record.seq),
+                Operation::Stopping => ("store-stop-flush-failed", context.store.record.seq),
+            };
+            fail(class, seq)
+        }
         Ok(true) => {}
     }
     let outcome = match context.io.take().expect("pending I/O") {

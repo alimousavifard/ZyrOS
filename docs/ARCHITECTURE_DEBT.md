@@ -96,3 +96,19 @@ profiles and QMP tests.
 Remaining bounds include a single BSP, one outstanding init store request,
 bounded synchronous bootstrap I/O and polling. DMA reclamation would require
 device quiescence. These tests cover the QEMU legacy I/O interface.
+
+## Failed disk operations
+
+The dispatcher reports the phase and sequence of a failed operation. A
+failed note write reports `store-write-failed`. If the write completed
+but its flush failed, `store-flush-uncertain` means a later mount might
+see the record. The retained failure path neither advances in-memory
+last-good state nor acknowledges the note. On remount the existing journal
+chooses the highest complete CRC-valid record. A failed final power-stop
+flush reports `store-stop-flush-failed` and prevents a clean stop.
+
+The [fault test](../scripts/test_storage_failures.py) uses QEMU blkdebug
+with disposable disks. It injects an error on the note sector and another
+on the flush following that write, in separate boots. Each must produce
+the specific failure and no successful write or clean terminal record.
+The final power-stop failure is outside these two injection cases.

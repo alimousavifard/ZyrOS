@@ -96,6 +96,7 @@ expressions fail closed and require manual review. The report is written to
 ZYROS_SCENARIO=demo bash scripts/build.sh
 bash scripts/make-iso.sh
 bash scripts/test-qemu.sh
+python3 scripts/test_storage_failures.py build/zyros.iso
 ```
 
 The above sequence selects the fixed Node v0 replay at compile time. To
