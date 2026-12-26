@@ -12,3 +12,10 @@ version = "0.1.0"
 dependencies = [
  "zyros-abi",
 ]
+
+[[package]]
+name = "zyros-oksvc"
+version = "0.1.0"
+dependencies = [
+ "zyros-abi",
+]

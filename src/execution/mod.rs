@@ -74,14 +74,15 @@ use crate::process::{
     IpcTable, LineDiscipline, LineEvent, OperatorState, PreemptSnapshot, ProcessState,
     ProcessTable, ServiceAction, ServiceError, SpawnError, SpawnState, SpawnTable, Supervisor,
     UserEvent, UserFrame, WriteRangeError, BLOB_CHILD_FRAMES, CHAN_CONSOLE_IN, CHAN_CONSOLE_OUT,
-    CODE_VA, CONSOLE_INJECTED, DATA_VA, EAGAIN, EBUSY, ECHILD, EFAULT, EINVAL, ENOENT, ENOSYS,
-    EPERM, EPIPE, ESRCH, EXPECTED_BLOCKER_MASK, EXPECTED_EXIT_CODE, EXTRA_VA, GRANT_NET, GUARD_VA,
-    IMAGE_CONSOLE, IMAGE_HELLO, IMAGE_NET, IMAGE_PING, IMAGE_PONG, IMAGE_WAITER, IPC_MSG_BYTES,
-    KILL_SIGNAL, POWER_REBOOT, POWER_SHUTDOWN, PREEMPT_MIN, PROCESS_FRAME_QUOTA, QUANTUM_TICKS,
-    SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP, STORE_READ_NOTE, STORE_WRITE_NOTE, SYS_EXIT,
-    SYS_GETPID, SYS_KILL, SYS_NET_MAC, SYS_NET_RECV, SYS_NET_SEND, SYS_NET_STATUS, SYS_NODE,
-    SYS_OPCMD, SYS_POWER, SYS_RECV, SYS_SEND, SYS_SLEEP, SYS_SPAWN, SYS_STORE, SYS_SVC_STATUS,
-    SYS_WAIT, SYS_WRITE, SYS_YIELD, WAIT_KILL_BASE, WINDOW_BASE, WINDOW_END,
+    CODE_VA, CONSOLE_INJECTED, DATA_VA, EAGAIN, EBUSY, ECHILD, EFAULT, EINVAL, ENOENT, ENOMEM,
+    ENOSYS, EPERM, EPIPE, ESRCH, EXPECTED_BLOCKER_MASK, EXPECTED_EXIT_CODE, EXTRA_VA, GRANT_NET,
+    GUARD_VA, IMAGE_CONSOLE, IMAGE_HELLO, IMAGE_NET, IMAGE_PING, IMAGE_PONG, IMAGE_SVC_OK,
+    IMAGE_WAITER, IPC_MSG_BYTES, KILL_SIGNAL, POWER_REBOOT, POWER_SHUTDOWN, PREEMPT_MIN,
+    PROCESS_FRAME_QUOTA, QUANTUM_TICKS, SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP, STORE_READ_NOTE,
+    STORE_WRITE_NOTE, SYS_EXIT, SYS_GETPID, SYS_KILL, SYS_NET_MAC, SYS_NET_RECV, SYS_NET_SEND,
+    SYS_NET_STATUS, SYS_NODE, SYS_OPCMD, SYS_POWER, SYS_RECV, SYS_SEND, SYS_SLEEP, SYS_SPAWN,
+    SYS_STORE, SYS_SVC_STATUS, SYS_WAIT, SYS_WRITE, SYS_YIELD, WAIT_KILL_BASE, WINDOW_BASE,
+    WINDOW_END,
 };
 
 const PAGE_BYTES: u64 = 4096;
@@ -93,12 +94,21 @@ const PAGE_BYTES: u64 = 4096;
 #[cfg(zyros_runtime)]
 static HELLO_ELF: &[u8] = include_bytes!(env!("ZYROS_HELLO_ELF"));
 
+/// PERF-10 (ADR-105): oksvc migrated from a hand-laid blob
+/// to the Rust `userspace/oksvc` program. Image id 8, the
+/// supervisor entry, grants and heartbeat wire format are
+/// unchanged; only the image bytes are now a compiled ELF
+/// resolved through the same loader path as hello.
+#[cfg(zyros_runtime)]
+static OKSVC_ELF: &[u8] = include_bytes!(env!("ZYROS_OKSVC_ELF"));
+
 /// ELF bytes for an image id: the built Rust program plus
 /// the process model's embedded fixtures.
 #[cfg(zyros_runtime)]
 pub(super) fn image_elf_bytes(image: u64) -> Option<&'static [u8]> {
     match image {
         IMAGE_HELLO => Some(HELLO_ELF),
+        IMAGE_SVC_OK => Some(OKSVC_ELF),
         _ => elf_image_bytes(image),
     }
 }

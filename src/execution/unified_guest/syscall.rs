@@ -232,6 +232,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 context.supervisor.note_reject();
                 let errno = match error {
                     ServiceError::NoEnt => EINVAL,
+                    ServiceError::Quota => ENOMEM,
                     ServiceError::Policy => EPERM,
                     ServiceError::Budget
                     | ServiceError::Backoff
@@ -332,10 +333,22 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 let _ = context.ipc.send(pid, grants, channel, b"");
                 frame.rax = (-EINVAL) as u64;
             } else if let Some(buffer) = copyin128(context, root, frame.rsi, len) {
-                match context
-                    .ipc
-                    .send(pid, grants, channel, &buffer[..len as usize])
-                {
+                // PERF-11 (ADR-105): a supervised service
+                // sends under its per-service IPC quota;
+                // unsupervised processes keep the channel
+                // depth as their bound.
+                let ipc_quota = context
+                    .supervisor
+                    .service_of_pid(pid)
+                    .and_then(Supervisor::def)
+                    .map_or(u64::MAX, |def| def.ipc_quota);
+                match context.ipc.send_with_quota(
+                    pid,
+                    grants,
+                    channel,
+                    &buffer[..len as usize],
+                    ipc_quota,
+                ) {
                     Ok(wake) => {
                         record_ipc_send(pid, channel, &buffer[..len as usize], "send");
                         if channel == CHAN_CONSOLE_IN && buffer[0] == 0xb0 {
