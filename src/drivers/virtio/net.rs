@@ -280,11 +280,18 @@ pub(crate) fn virtio_net_init(
 }
 
 /// Reap completed TX buffers from the used ring
-/// (non-blocking); returns how many completed.
+/// (non-blocking); returns how many completed. NW-04
+/// budgets one poll to NET_TX_REAP_BUDGET completions
+/// (one full TX ring): a corrupt or flooded used ring
+/// cannot make a dispatcher poll unbounded, and any
+/// remaining completions reap on later polls, so the
+/// exact tx_frames total is unchanged.
 pub(crate) fn net_reap_tx(dev: &mut VirtioNet) -> u64 {
     let mut reaped = 0u64;
+    let mut budget = crate::net::TX_BUFFERS as u64;
     let used = dev.tx_queue_phys + used_offset(dev.tx_queue_size);
-    while dma_read16(dev.hhdm_offset, used + 2) != dev.tx_used_idx {
+    while budget > 0 && dma_read16(dev.hhdm_offset, used + 2) != dev.tx_used_idx {
+        budget -= 1;
         let slot = u64::from(dev.tx_used_idx % dev.tx_queue_size);
         // SAFETY: used ring in the retained queue frame.
         let used_id = unsafe {

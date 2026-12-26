@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""NW-02/NW-03 network checker tests (ADR-095/096).
+"""NW-02/NW-03/NW-04 network checker tests (ADR-095/096/097).
 
 GOOD is the present-NIC runtime fixture; the absent
 variant rewrites exactly the net records, result net
@@ -35,22 +35,22 @@ def absent_variant(serial):
         "arp_reply=0 drops=0",
         serial)
     serial = serial.replace(
-        "status_word=0x0000000000010101",
-        "status_word=0x0000000000000000")
+        "status_word=0x0200000000000001 version=2 tx=1 rx=1",
+        "status_word=0x0200000000000000 version=2 tx=0 rx=0")
     serial = serial.replace(
         "buddy_free_after=64783 buddy_delta=116",
         "buddy_free_after=64799 buddy_delta=100")
     serial = serial.replace(
-        "net_present=1 net_tx=13 net_rx=11 net_drops=0 "
-        "net_eperm=2 net_status=1 net_mac=2 net_dma_frames=16",
+        "net_present=1 net_tx=21 net_rx=27 net_drops=0 "
+        "net_eperm=2 net_status=4 net_mac=2 net_dma_frames=16",
         "net_present=0 net_tx=0 net_rx=0 net_drops=0 "
-        "net_eperm=2 net_status=1 net_mac=2 net_dma_frames=0")
-    # NW-03 absent class: no frame records, classed 0/4
-    # ping and zero-MAC net status replies (same lengths,
-    # checksums recomputed), health inventory net0, and
-    # the exact absent transition totals (net_blocks 0,
-    # resumes/dispatches/switches/trans_cc reduced by the
-    # 10 frame waits and 12 fewer resumes).
+        "net_eperm=2 net_status=4 net_mac=2 net_dma_frames=0")
+    # NW-03/NW-04 absent class: no frame records, classed
+    # 0/4 ping/udp and zero-MAC net status replies (same
+    # lengths, checksums recomputed), health inventory
+    # net0, and the exact absent transition totals
+    # (net_blocks 0, resumes/dispatches/switches/trans_cc
+    # reduced by the 26 frame waits and 20 fewer resumes).
     serial = "".join(
         line for line in serial.splitlines(True)
         if not line.startswith("[RT-NET-FRAME]"))
@@ -61,11 +61,14 @@ def absent_variant(serial):
          b"gw=10.0.2.2 present=0\n"),
         (b"ping: replies=4/4 arp=ok drops=0\n",
          b"ping: replies=0/4 arp=no drops=0\n"),
+        (b"udp: echoes=4/4 drops=4\n",
+         b"udp: echoes=0/4 drops=0\n"),
         (msg(0xD0, 28, bytes([1])), msg(0xD0, 28, bytes([0]))),
         (msg(0xD0, 32, bytes([1])), msg(0xD0, 32, bytes([0]))),
         (bytes([0xE1, 1]) + bytes([0x52, 0x54, 0, 0x12, 0x34, 0x56]),
          bytes([0xE1, 0]) + bytes(6)),
         (msg(0xE2, 4, bytes([1, 0])), msg(0xE2, 0, bytes([0, 0]))),
+        (msg(0xE3, 4, bytes([1, 4])), msg(0xE3, 0, bytes([0, 0]))),
     ]
     for present_payload, absent_payload in payload_pairs:
         serial = serial.replace(fnv1a64(present_payload),
@@ -81,12 +84,12 @@ def absent_variant(serial):
     serial = serial.replace("dev=blk,com1,lapic,net1",
                             "dev=blk,com1,lapic,net0")
     for old_total, new_total in [
-            ("net_blocks=10", "net_blocks=0"),
-            ("resumes=579", "resumes=567"),
-            ("dispatches=836", "dispatches=814"),
-            ("switches=1672", "switches=1628"),
-            ("trans_cc=484", "trans_cc=462"),
-            ("syscalls=729", "syscalls=707")]:
+            ("net_blocks=26", "net_blocks=0"),
+            ("resumes=622", "resumes=602"),
+            ("dispatches=904", "dispatches=858"),
+            ("switches=1808", "switches=1716"),
+            ("trans_cc=526", "trans_cc=480"),
+            ("syscalls=797", "syscalls=751")]:
         assert old_total in serial, old_total
         serial = serial.replace(old_total, new_total)
     lines = []
@@ -149,16 +152,19 @@ class NetworkCheckerTests(unittest.TestCase):
             ("arp_reply=1", "arp_reply=0"),
             ("gateway=10.0.2.2", "gateway=10.0.2.3"),
             ("rx_len=64", "rx_len=65"),
-            ("status_word=0x0000000000010101",
-             "status_word=0x0000000000010100"),
+            ("status_word=0x0200000000000001",
+             "status_word=0x0200000000000000"),
+            ("version=2 tx=1 rx=1", "version=2 tx=2 rx=1"),
             ("net_send_eperm=1", "net_send_eperm=0"),
-            ("net_tx=13", "net_tx=12"),
+            ("net_tx=21", "net_tx=20"),
             ("net_dma_frames=16", "net_dma_frames=0"),
             ("buddy_delta=116", "buddy_delta=110"),
             ("net_mac=2", "net_mac=1"),
             ("[RT-NET-FRAME] pid=32 dir=rx len=74",
              "[RT-NET-FRAME] pid=32 dir=rx len=73"),
             ("ping: replies=4/4", "ping: replies=3/4"),
+            ("udp: echoes=4/4 drops=4", "udp: echoes=4/4 drops=3"),
+            ("udp: waiting port=7777", "udp: waiting port=7778"),
         ]
         for old, new in mutations:
             with self.subTest(old=old):

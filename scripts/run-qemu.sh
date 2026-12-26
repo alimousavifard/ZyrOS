@@ -16,9 +16,13 @@ if [[ ! -f "$DISK_IMAGE" ]]; then
 fi
 
 # NW-02: legacy virtio-net on user-net (slirp), fixed
-# MAC, matching the test harness. QEMU_NO_NIC=1 boots
-# the absent-NIC path (Node v0 demo still passes).
-NET_ARGS=(-netdev user,id=nw02net -device virtio-net-pci,netdev=nw02net,disable-modern=on,mac=52:54:00:12:34:56)
+# MAC, matching the test harness. NW-04 forwards
+# loopback UDP 127.0.0.1:17777 to guest port 7777 so
+# the operator `udp` command can be exercised with a
+# host peer (scripts/udp_echo_peer.py). QEMU_NO_NIC=1
+# boots the absent-NIC path (Node v0 demo still passes).
+UDP_PORT="${QEMU_UDP_PORT:-17777}"
+NET_ARGS=(-netdev "user,id=nw02net,hostfwd=udp:127.0.0.1:${UDP_PORT}-:7777" -device virtio-net-pci,netdev=nw02net,disable-modern=on,mac=52:54:00:12:34:56)
 if [[ "${QEMU_NO_NIC:-0}" == "1" ]]; then
   NET_ARGS=(-nic none)
 fi

@@ -143,12 +143,13 @@ pub const PROD_RESUMES_TOTAL: u64 = 4;
 /// reply writes), NV-08 health, and the NW-02 net
 /// probes (net_status + net_send/net_recv -EPERM), the
 /// NW-03 netsvc start/status queries and the operator
-/// `net status`/`ping`/`kill net`/`ping` sequence plus the
+/// `net status`/`ping`/`udp`/`kill net`/`ping`/`udp`
+/// sequence, the NW-04 versioned net_status probes, plus the
 /// clean netsvc stop at shutdown. The boot is
 /// non-terminating until the shutdown command (or the
-/// tick-cap watchdog). 152 init syscalls.
+/// tick-cap watchdog). 166 init syscalls.
 #[allow(dead_code)]
-pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 152;
+pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 166;
 /// Children spawned in the production script (through NW-03).
 pub const PROD_CHILDREN: u64 = 31;
 /// Spawn attempts (28 ok + unknown + at-cap + malformed ELF
@@ -170,20 +171,27 @@ pub const PROD_WAIT_CALLS: u64 = 30;
 /// NW-03 adds 165 with a NIC (init 24, console recv/write
 /// for 52 extra echo/reply messages, netsvc 37 including
 /// 10 blocking net_recv frame waits) and 143 without one
-/// (netsvc makes no frame syscalls when absent).
-pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 697;
+/// (netsvc makes no frame syscalls when absent). NW-04
+/// adds 68 with a NIC (init 12: four extra net_status
+/// probes and two udp commands; console recv/write for
+/// 12 extra echo/ready/result messages; netsvc 32:
+/// two deadline probes and two UDP echo sessions of
+/// 8 net_recv blocks, 4 net_send resumes, request
+/// block and reply resume) and 44 without one (netsvc
+/// makes no frame syscalls when absent).
+pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 765;
 /// Same total with the NIC absent (Node v0 demo still
 /// passes; the net service reports the absent class).
-pub const PROD_RESUMES_PLUS_WAIT_BLOCKS_ABSENT: u64 = 675;
+pub const PROD_RESUMES_PLUS_WAIT_BLOCKS_ABSENT: u64 = 719;
 /// Total user syscalls in the production script through
-/// NW-03 with a NIC (init 152 + children 578, including
+/// NW-04 with a NIC (init 166 + children 631, including
 /// the console service's recv/write pair per output
 /// message and netsvc frame syscalls).
 #[allow(dead_code)]
-pub const PROD_SYSCALLS_TOTAL: u64 = 729;
+pub const PROD_SYSCALLS_TOTAL: u64 = 797;
 /// Total user syscalls with the NIC absent.
 #[allow(dead_code)]
-pub const PROD_SYSCALLS_TOTAL_ABSENT: u64 = 707;
+pub const PROD_SYSCALLS_TOTAL_ABSENT: u64 = 751;
 /// Entity exits: 4 workers + init + 31 children (fault kills
 /// and the operator kills count as exit transitions; the
 /// operator kills terminate non-running entities, so the
@@ -1552,7 +1560,7 @@ impl UnifiedTable {
                 } else {
                     PROD_RESUMES_PLUS_WAIT_BLOCKS_ABSENT
                 }
-            && self.net_switches == if net_present { 10 } else { 0 }
+            && self.net_switches == if net_present { 26 } else { 0 }
             && self.net_wakes == self.net_switches
             && self.wait_wakes == self.wait_switches
             // The operator-killed waiters and netsvc were
@@ -1641,7 +1649,7 @@ impl UnifiedTable {
                 } else {
                     PROD_RESUMES_PLUS_WAIT_BLOCKS_ABSENT
                 },
-            self.net_switches == if net_present { 10 } else { 0 }
+            self.net_switches == if net_present { 26 } else { 0 }
                 && self.net_wakes == self.net_switches,
             self.wait_wakes == self.wait_switches
                 && self.ipc_wakes + self.killed_nonrunning == self.ipc_switches,
@@ -2364,16 +2372,16 @@ mod tests {
                     exited += 1;
                 }
             } else if id > PROD_WORKERS + 1 {
-                // Children share 540 resumes, 10 blocking
-                // net_recv frame waits (NW-03, present NIC)
+                // Children share 578 resumes, 26 blocking
+                // net_recv frame waits (NW-03/NW-04, present NIC)
                 // and 3 IPC blocks (the operator-killed
                 // waiters and netsvc), then exit; slot is
                 // reaped (removed) for reuse.
-                if child_net_blocks < 10 {
+                if child_net_blocks < 26 {
                     child_net_blocks += 1;
                     table.net_current(id).unwrap();
                     table.wake_net(id).unwrap();
-                } else if child_resumes < 540 {
+                } else if child_resumes < 578 {
                     child_resumes += 1;
                     table.syscall_resume(id).unwrap();
                 } else if table.killed_nonrunning() < 3 {
@@ -2391,9 +2399,9 @@ mod tests {
                     children_live -= 1;
                     exited += 1;
                 }
-            } else if init_resumes < 144 {
-                // Init resumes/blocks 144 + child transitions
-                // 553 = 697 resumes/wait/ipc/net blocks
+            } else if init_resumes < 158 {
+                // Init resumes/blocks 158 + child transitions
+                // 607 = 765 resumes/wait/ipc/net blocks
                 // (present NIC); init resumes create the 31
                 // children as slots free up.
                 if spawned < PROD_CHILDREN && children_live < 7 {

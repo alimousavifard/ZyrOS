@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.9.
+//! Append-only user/kernel ABI v0.10. NW-04 appends no
+//! syscall number: it versions the `net_status`
+//! arguments (rdi = version, rsi = selector; version 2
+//! returns full 64-bit counters) and gives blocking
+//! `net_recv` a bounded deadline argument in rdx
+//! (0 = 64-tick default, 1..=512 explicit).
 pub const SYSCALL_VECTOR: u64 = 0x80;
 pub const SYS_EXIT: u64 = 0;
 pub const SYS_WRITE: u64 = 1;

@@ -21,15 +21,15 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
         && context.child_exits == 24
         && context.child_kills == 7
         && context.enosys == 1
-        && context.write_ok == 15
+        && context.write_ok == 19
         && context.write_efault == 1
         && context.write_einval == 0
         && context.write_epipe == 1
         && context.sleep_einval == 0
         && context.init_faults == 0
-        && context.ipc.send_ok() == 91
-        && context.ipc.recv_ok() == 254
-        && context.ipc.kernel_sends() == 146
+        && context.ipc.send_ok() == 95
+        && context.ipc.recv_ok() == 270
+        && context.ipc.kernel_sends() == 154
         && context.ipc.send_eagain() == 1
         && context.ipc.send_epipe() == 1
         && context.ipc.send_eperm() == 1
@@ -38,15 +38,15 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
         && context.ipc_recv_efault == 1
         && context.ipc_recv_einval == 1
         && context.ipc.all_queues_empty()
-        && context.console_out_msgs == 162
-        && ((context.store.note_at_boot && context.console_out_bytes == 759)
-            || (!context.store.note_at_boot && context.console_out_bytes == 753))
+        && context.console_out_msgs == 174
+        && ((context.store.note_at_boot && context.console_out_bytes == 885)
+            || (!context.store.note_at_boot && context.console_out_bytes == 879))
         && context.console_line_len == 8
-        && context.console_lines == 15
+        && context.console_lines == 17
         && context.injected_bytes == CONSOLE_INJECTED.len() as u64
         && context.serial_bytes == 0
         && context.console_polls > 0
-        && context.operator.commands() == 14
+        && context.operator.commands() == 16
         && context.operator.unknown() == 1
         && context.operator.kills() == 3
         && context.operator.power() == Some(POWER_SHUTDOWN)
@@ -82,13 +82,13 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
         && context.net_dev.send_eperm == 1
         && context.net_dev.recv_eperm == 1
         && context.net_dev.mac_eperm == 0
-        && context.net_dev.status_queries == 1
+        && context.net_dev.status_queries == 4
         && context.net_dev.mac_queries == 2
         && context.net_dev.drops == 0
         && context.net_recv_pid == 0
         && ((context.net_dev.present()
-            && context.net_dev.tx_frames == 13
-            && context.net_dev.rx_frames == 11)
+            && context.net_dev.tx_frames == 21
+            && context.net_dev.rx_frames == 27)
             || (!context.net_dev.present()
                 && context.net_dev.tx_frames == 0
                 && context.net_dev.rx_frames == 0))
@@ -102,7 +102,7 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
                 1u64,
             ),
             (
-                table.net_switches() == if context.net_dev.present() { 10 } else { 0 },
+                table.net_switches() == if context.net_dev.present() { 26 } else { 0 },
                 25,
             ),
             (table.net_wakes() == table.net_switches(), 26),
@@ -136,23 +136,23 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
                 5,
             ),
             (context.child_exits == 24 && context.child_kills == 7, 6),
-            (context.write_ok == 15, 7),
+            (context.write_ok == 19, 7),
             (
-                context.ipc.send_ok() == 91 && context.ipc.recv_ok() == 254,
+                context.ipc.send_ok() == 95 && context.ipc.recv_ok() == 270,
                 8,
             ),
-            (context.ipc.kernel_sends() == 146, 9),
+            (context.ipc.kernel_sends() == 154, 9),
             (
-                context.console_out_msgs == 162
-                    && (context.console_out_bytes == 753 || context.console_out_bytes == 759),
+                context.console_out_msgs == 174
+                    && (context.console_out_bytes == 879 || context.console_out_bytes == 885),
                 10,
             ),
             (
-                context.console_lines == 15 && context.console_line_len == 8,
+                context.console_lines == 17 && context.console_line_len == 8,
                 11,
             ),
             (
-                context.operator.commands() == 14 && context.operator.kills() == 3,
+                context.operator.commands() == 16 && context.operator.kills() == 3,
                 12,
             ),
             (context.elf_loads == 2 && context.elf_rejects == 1, 13),
@@ -205,12 +205,12 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
                 context.net_dev.send_eperm == 1
                     && context.net_dev.recv_eperm == 1
                     && context.net_dev.mac_eperm == 0
-                    && context.net_dev.status_queries == 1
+                    && context.net_dev.status_queries == 4
                     && context.net_dev.mac_queries == 2
                     && context.net_dev.drops == 0
                     && ((context.net_dev.present()
-                        && context.net_dev.tx_frames == 13
-                        && context.net_dev.rx_frames == 11)
+                        && context.net_dev.tx_frames == 21
+                        && context.net_dev.rx_frames == 27)
                         || (!context.net_dev.present()
                             && context.net_dev.tx_frames == 0
                             && context.net_dev.rx_frames == 0)),

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Replay production runtime evidence (NV-01b..NW-03); enforce isolation.
+"""Replay production runtime evidence (NV-01b..NW-04); enforce isolation.
 
 Normal boot (ADR-086) publishes the APIC window permanently into
 the GATE-01 production root, calibrates and audits the LAPIC with
@@ -46,8 +46,8 @@ MIN_PREEMPTIONS = 4
 YIELDS_TOTAL = 33
 SLEEPS_TOTAL = 14
 SLEEP_REQUESTED_TOTAL = 126
-RESUMES_PLUS_WAIT_BLOCKS = 697
-RESUMES_PLUS_WAIT_BLOCKS_ABSENT = 675
+RESUMES_PLUS_WAIT_BLOCKS = 765
+RESUMES_PLUS_WAIT_BLOCKS_ABSENT = 719
 CHILDREN = 31
 EXITS_TOTAL = 36
 HEAP_BLOCKS_PER_WORKER = 16
@@ -64,19 +64,22 @@ ECHO_CHUNKS = [bytes([b]) for b in b"statux"] + [b"\x08 \x08", b"s", b"\r\n"]
 # NV-06/NV-07 operator lines after the NV-03 first line, each
 # echoed byte-wise plus CRLF through the console service.
 OP_LINES = [b"bogus", b"help", b"health", b"status", b"spawn", b"kill",
-            b"net status", b"ping 10.0.2.2", b"kill net",
-            b"ping 10.0.2.2", b"read note",
+            b"net status", b"ping 10.0.2.2", b"udp", b"kill net",
+            b"ping 10.0.2.2", b"udp", b"read note",
             b"write note hello-zyros", b"read note", b"shutdown"]
 OP_ECHO_CHUNKS = [chunk for line in OP_LINES
                   for chunk in [bytes([b]) for b in line] + [b"\r\n"]]
 UNKNOWN_MSG = b"unknown command\n"
-HELP_MSG = b"commands: help health status spawn kill net ping read write reboot shutdown\n"
+HELP_MSG = b"commands: help health status spawn kill net ping udp read write reboot shutdown\n"
 STATUS_MSG = b"status: faultsvc=failed oksvc=stopped oncesvc=stopped netsvc=running killsvc=idle\n"
 SPAWN_MSG = b"spawn: exit=42\n"
 KILL_MSG = b"kill: status=265 restarted=1\n"
 KILL_NET_MSG = b"kill net: status=265 restarted=1\n"
 PING_OK_MSG = b"ping: replies=4/4 arp=ok drops=0\n"
 PING_ABSENT_MSG = b"ping: replies=0/4 arp=no drops=0\n"
+UDP_READY_MSG = b"udp: waiting port=7777 echoes=4\n"
+UDP_OK_MSG = b"udp: echoes=4/4 drops=4\n"
+UDP_ABSENT_MSG = b"udp: echoes=0/4 drops=0\n"
 NET_STATUS_PRESENT_MSG = (b"net: mac=52:54:00:12:34:56 "
                           b"ip=10.0.2.15 gw=10.0.2.2 present=1\n")
 NET_STATUS_ABSENT_MSG = (b"net: mac=00:00:00:00:00:00 "
@@ -127,6 +130,7 @@ def expected_ipc(note_at_boot, health_msg, net_present):
     net_status_msg = (NET_STATUS_PRESENT_MSG if net_present
                       else NET_STATUS_ABSENT_MSG)
     ping_msg = PING_OK_MSG if net_present else PING_ABSENT_MSG
+    udp_msg = UDP_OK_MSG if net_present else UDP_ABSENT_MSG
     op_replies = [
         [(1, "write", UNKNOWN_MSG)],
         [(1, "write", HELP_MSG)],
@@ -136,8 +140,10 @@ def expected_ipc(note_at_boot, health_msg, net_present):
         [(1, "write", KILL_MSG)],
         [(1, "write", net_status_msg)],
         [(1, "write", ping_msg)],
+        [(1, "write", UDP_READY_MSG), (1, "write", udp_msg)],
         [(1, "write", KILL_NET_MSG)],
         [(1, "write", ping_msg)],
+        [(1, "write", UDP_READY_MSG), (1, "write", udp_msg)],
         [(1, "write", first_read)],
         [(1, "write", NOTE_STORED_MSG)],
         [(1, "write", NOTE_MSG)],
@@ -160,17 +166,25 @@ def expected_ipc(note_at_boot, health_msg, net_present):
     # NV-06/NV-08 killsvc acks on channel 1 (two runs).
     sends[1].append((WAITER_PID, "send", msg(0xC0, WAITER_PID)))
     sends[1].append((WAITER2_PID, "send", msg(0xC0, WAITER2_PID)))
-    # NW-03 net status + ping replies, restart ack, ping.
+    # NW-03/NW-04 net status + ping/udp replies,
+    # restart ack, ping/udp again.
     mac = HARNESS_MAC_BYTES if net_present else bytes(6)
     sends[1].append((NET_PID, "send",
                      bytes([0xE1, net_present]) + mac))
     replies = 4 if net_present else 0
+    udp_drops = 4 if net_present else 0
     sends[1].append((NET_PID, "send",
                      msg(0xE2, replies, bytes([net_present, 0]))))
+    sends[1].append((NET_PID, "send",
+                     msg(0xE3, replies,
+                         bytes([net_present, udp_drops]))))
     sends[1].append((NET2_PID, "send",
                      msg(0xD0, NET2_PID, bytes([net_present]))))
     sends[1].append((NET2_PID, "send",
                      msg(0xE2, replies, bytes([net_present, 0]))))
+    sends[1].append((NET2_PID, "send",
+                     msg(0xE3, replies,
+                         bytes([net_present, udp_drops]))))
     for seq in range(4):
         sends[2].append((1, "send", msg(0xF0, seq)))
     for seq in range(16):
@@ -189,10 +203,13 @@ def expected_ipc(note_at_boot, health_msg, net_present):
         total = sum((batch * 4 + j + 1) ** 2 for j in range(4))
         sends[3].append((PONG_PID, "send",
                          msg(0x61, batch, total.to_bytes(2, "little"))))
-    # NW-03 operator requests to netsvc on channel 3
-    # (status, ping, ping after restart, clean stop).
+    # NW-03/NW-04 operator requests to netsvc on
+    # channel 3 (status, ping, udp, ping/udp after
+    # restart, clean stop).
     ping_req = msg(0xE0, 2, bytes([10, 0, 2, 2]))
-    net_requests = [msg(0xE0, 1), ping_req, ping_req, msg(0xE0, 3)]
+    udp_req = msg(0xE0, 4)
+    net_requests = [msg(0xE0, 1), ping_req, udp_req,
+                    ping_req, udp_req, msg(0xE0, 3)]
     for payload in net_requests:
         sends[3].append((1, "send", payload))
     receivers = {0: CONSOLE_PID, 1: 1, 2: PONG_PID, 3: PING_PID}
@@ -202,9 +219,11 @@ def expected_ipc(note_at_boot, health_msg, net_present):
         for chan, items in sends.items()
     }
     # Channel 3 receiver changes: ping service first, then
-    # netsvc runs (28 for status/ping, 32 for ping/stop).
-    net_receivers = [NET_PID, NET_PID, NET2_PID, NET2_PID]
-    recvs[3] = recvs[3][:-4] + [
+    # netsvc runs (28 for status/ping/udp, 32 for
+    # ping/udp/stop).
+    net_receivers = [NET_PID, NET_PID, NET_PID,
+                     NET2_PID, NET2_PID, NET2_PID]
+    recvs[3] = recvs[3][:-6] + [
         (receiver, 1, payload)
         for receiver, payload in zip(net_receivers, net_requests)]
     return sends, recvs
@@ -408,15 +427,15 @@ def check_runtime(serial):
                    "[RT-RESULT]", "[RT-POWER]",
                    "[RT-STORE-WRITE]", "[RT-STORE-FLUSH]"):
         require(serial.count(prefix) == 1, f"wrong {prefix} count")
-    require(serial.count("[RT-INIT-WRITE]") == 15,
+    require(serial.count("[RT-INIT-WRITE]") == 19,
             "wrong [RT-INIT-WRITE] count")
-    require(serial.count("[RT-IPC-SEND]") == 254, "wrong ipc send count")
-    require(serial.count("[RT-IPC-RECV]") == 254, "wrong ipc recv count")
-    require(serial.count("[RT-CONSOLE-OUT]") == 162,
+    require(serial.count("[RT-IPC-SEND]") == 270, "wrong ipc send count")
+    require(serial.count("[RT-IPC-RECV]") == 270, "wrong ipc recv count")
+    require(serial.count("[RT-CONSOLE-OUT]") == 174,
             "wrong console out count")
-    require(serial.count("[RT-CONSOLE-LINE]") == 15,
+    require(serial.count("[RT-CONSOLE-LINE]") == 17,
             "wrong console line count")
-    require(serial.count("[RT-OP-CMD]") == 14, "wrong op-cmd count")
+    require(serial.count("[RT-OP-CMD]") == 16, "wrong op-cmd count")
     require(serial.count("[RT-POWER-STOP]") == 6,
             "wrong power-stop count")
     require(serial.count("[RT-LOAD]") == ENTITIES,
@@ -439,7 +458,7 @@ def check_runtime(serial):
     require(serial.count("[RT-STORE-READ]") == 2,
             "wrong store-read count")
     require(serial.count("[RT-KILL]") == 3, "wrong kill count")
-    require(serial.count("[RT-") in (880, 902),
+    require(serial.count("[RT-") in (932, 978),
             "unexpected extra [RT- records")
 
     base = BASE.search(serial)
@@ -517,10 +536,13 @@ def check_runtime(serial):
     net_status_msg = (NET_STATUS_PRESENT_MSG if net_present_health
                       else NET_STATUS_ABSENT_MSG)
     ping_msg = PING_OK_MSG if net_present_health else PING_ABSENT_MSG
+    udp_msg = UDP_OK_MSG if net_present_health else UDP_ABSENT_MSG
     exp_init_writes = [BANNER, UNKNOWN_MSG, HELP_MSG, health_msg,
                        STATUS_MSG,
                        SPAWN_MSG, KILL_MSG, net_status_msg, ping_msg,
-                       KILL_NET_MSG, ping_msg, first_read,
+                       UDP_READY_MSG, udp_msg,
+                       KILL_NET_MSG, ping_msg,
+                       UDP_READY_MSG, udp_msg, first_read,
                        NOTE_STORED_MSG, NOTE_MSG, CONSOLE_OK]
     require(len(init_writes) == len(exp_init_writes)
             and [(int(m.group(1)), m.group(2)) for m in init_writes]
@@ -627,9 +649,9 @@ def check_runtime(serial):
             + v["net_blocks"]
             == (RESUMES_PLUS_WAIT_BLOCKS if v["net_present"]
                 else RESUMES_PLUS_WAIT_BLOCKS_ABSENT)
-            and v["net_blocks"] == (10 if v["net_present"] else 0)
+            and v["net_blocks"] == (26 if v["net_present"] else 0)
             and serial.count("[RT-")
-            == (902 if v["net_present"] else 880)
+            == (978 if v["net_present"] else 932)
             and v["first_runs"] == EXITS_TOTAL
             and ENTITIES <= v["queue_max_len"] <= 12,
             "exit/resume/first-run/queue totals wrong")
@@ -692,17 +714,17 @@ def check_runtime(serial):
     require(v["init_preemptions"] >= MIN_PREEMPTIONS,
             "init preemption floor not met")
     require(v["init_dispatches"] == v["init_preemptions"]
-            + v["init_yields"] + v["init_sleeps"] + 144 + 1
+            + v["init_yields"] + v["init_sleeps"] + 158 + 1
             and int(init_exit.group(1)) == v["init_dispatches"]
             and int(init_exit.group(2))
-            == (729 if v["net_present"] else 707)
+            == (797 if v["net_present"] else 751)
             and int(init_exit.group(3)) == v["init_yields"],
             "init dispatch identity or exit record mismatch")
-    require(v["init_syscalls"] == 152 and v["init_yields"] == 1
+    require(v["init_syscalls"] == 166 and v["init_yields"] == 1
             and v["init_sleeps"] == 6 and v["init_wakes"] == 6
             and v["init_sleep_observed"] >= INIT_SLEEP_REQUESTED,
             "init sleep/yield evidence wrong")
-    require(v["init_write_ok"] == 15 and v["init_write_efault"] == 1
+    require(v["init_write_ok"] == 19 and v["init_write_efault"] == 1
             and v["init_write_epipe"] == 1
             and v["init_write_einval"] == 0 and v["init_enosys"] == 1
             and v["init_getpid"] == 1 and v["init_spin"] == INIT_SPIN
@@ -797,8 +819,8 @@ def check_runtime(serial):
             (pid, sender, len(payload), fnv1a64(payload))
             for pid, sender, payload in exp_recvs[chan]],
             f"ipc recv sequence wrong on channel {chan}")
-    require(v["ipc_send_ok"] == 91 and v["ipc_recv_ok"] == 254
-            and v["ipc_kernel_sends"] == 146
+    require(v["ipc_send_ok"] == 95 and v["ipc_recv_ok"] == 270
+            and v["ipc_kernel_sends"] == 154
             and v["ipc_send_eagain"] == 1
             and v["ipc_send_epipe"] == 1
             and v["ipc_send_eperm"] == 1
@@ -816,19 +838,19 @@ def check_runtime(serial):
             == [(CONSOLE_PID, len(payload), fnv1a64(payload))
                 for payload in exp_out],
             "console out sequence wrong")
-    require(v["console_out_msgs"] == 162
+    require(v["console_out_msgs"] == 174
             and v["console_out_bytes"] == sum(len(p) for p in exp_out)
-            and v["console_out_bytes"] == (759 if note_at_boot else 753)
+            and v["console_out_bytes"] == (885 if note_at_boot else 879)
             and v["console_line_len"] == 8
-            and v["console_lines"] == 15
-            and v["console_injected_bytes"] == 145
+            and v["console_lines"] == 17
+            and v["console_injected_bytes"] == 153
             and v["console_serial_bytes"] == 0
             and v["console_polls"] > 0,
             "console totals wrong")
     lines = list(CONSOLE_LINE.finditer(serial))
     exp_lines = [b"status"] + OP_LINES
-    exp_injected = [9, 15, 20, 27, 34, 40, 45, 56, 70, 79, 93,
-                    103, 126, 136, 145]
+    exp_injected = [9, 15, 20, 27, 34, 40, 45, 56, 70, 74, 83,
+                    97, 101, 111, 134, 144, 153]
     require([(int(m.group(1)), int(m.group(2)), m.group(3),
               m.group(4), int(m.group(5)), int(m.group(6)))
              for m in lines]
@@ -847,6 +869,8 @@ def check_runtime(serial):
             and KILL_MSG.decode() in serial
             and KILL_NET_MSG.decode() in serial
             and ping_msg.decode() in serial
+            and UDP_READY_MSG.decode() in serial
+            and udp_msg.decode() in serial
             and net_status_msg.decode() in serial
             and health_msg.decode() in serial
             and NOTE_STORED_MSG.decode() in serial
@@ -990,13 +1014,15 @@ def check_runtime(serial):
                 (6, "kill", 4, fnv1a64(b"kill"), "4"),
                 (7, "net-status", 10, fnv1a64(b"net status"), "10"),
                 (8, "ping", 13, fnv1a64(b"ping 10.0.2.2"), "11"),
-                (9, "kill-net", 8, fnv1a64(b"kill net"), "12"),
-                (10, "ping", 13, fnv1a64(b"ping 10.0.2.2"), "11"),
-                (11, "read-note", 9, fnv1a64(b"read note"), "8"),
-                (12, "write-note", 22,
-                 fnv1a64(b"write note hello-zyros"), "7"),
+                (9, "udp", 3, fnv1a64(b"udp"), "13"),
+                (10, "kill-net", 8, fnv1a64(b"kill net"), "12"),
+                (11, "ping", 13, fnv1a64(b"ping 10.0.2.2"), "11"),
+                (12, "udp", 3, fnv1a64(b"udp"), "13"),
                 (13, "read-note", 9, fnv1a64(b"read note"), "8"),
-                (14, "shutdown", 8, fnv1a64(b"shutdown"), "6")],
+                (14, "write-note", 22,
+                 fnv1a64(b"write note hello-zyros"), "7"),
+                (15, "read-note", 9, fnv1a64(b"read note"), "8"),
+                (16, "shutdown", 8, fnv1a64(b"shutdown"), "6")],
             "operator command sequence wrong")
     require(f"[RT-KILL] pid={WAITER_PID} parent=1 signal=9 "
             "status=265 mode=" in serial
@@ -1023,13 +1049,13 @@ def check_runtime(serial):
                 (5, 1, "faultsvc", "already-terminal"),
                 (7, 0, "console", "stop-next")],
             "power stop order wrong")
-    require(v["op_cmds"] == 14 and v["op_unknown"] == 1
+    require(v["op_cmds"] == 16 and v["op_unknown"] == 1
             and v["op_kills"] == 3 and v["kill_esrch"] == 1
             and v["kill_eperm"] == 1
             and v["power_shutdown"] == 1
             and v["power_reboot"] == 0,
             "operator result totals wrong")
-    require(serial.index("[RT-OP-CMD] seq=14")
+    require(serial.index("[RT-OP-CMD] seq=16")
             < serial.index("[RT-POWER]")
             < serial.index("[RT-POWER-STOP] step=7")
             < serial.index(f"[RT-REAP] pid={CONSOLE_PID}")
@@ -1186,6 +1212,20 @@ def replay(directory, require_runtime):
                 print("node-v0 demo gate OK: identity/health -> "
                       "status -> spawn -> kill/restart -> write "
                       "-> reboot same id/note -> shutdown clean")
+                # NW-04 Node v0.1 demo gate, same replay
+                # step (no ci.yml change).
+                import check_node_v01
+                try:
+                    check_node_v01.check_demo(
+                        (directory / BOOT1_LOG).read_text(
+                            encoding="utf-8", errors="replace"),
+                        serial)
+                except check_node_v01.CheckError as error:
+                    raise CheckError(f"node-v0.1 demo: {error}")
+                print("node-v0.1 demo gate OK: net status -> "
+                      "ping 4/4 -> udp 4/4 drops=4 -> "
+                      "kill/restart -> ping 4/4 -> udp 4/4 "
+                      "both boots")
                 print("runtime-gate two-boot persistence OK: "
                       "boot1 seq=2 note_at_boot=0 -> boot2 "
                       "boot_count=2 seq=4 note_at_boot=1")

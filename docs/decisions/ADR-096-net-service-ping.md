@@ -1,7 +1,9 @@
 # ADR-096: Supervised ring-3 net service and ping (NW-03)
 
-Status: NW-03 candidate pending exact-commit CI (34
-profiles, version `0.1.0`), rebuilt on the AD-01..04
+Status: NW-03 accepted: PR #35, exact-commit CI
+green (all 34 profiles), squash-merged to `main` as
+`25101b2` (34 profiles, version `0.1.0`), rebuilt on
+the AD-01..04
 architecture. NW-02 is accepted: PR #33, exact-commit
 CI Run #459 green (all 34 profiles), squash-merged to
 `main` as `349136f`, version `0.1.0`. AD-01 through

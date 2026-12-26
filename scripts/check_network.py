@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""NW-02/NW-03 virtio-net device, frame pipe and
-ring-3 net service replay (ADR-095/096).
+"""NW-02/NW-03/NW-04 virtio-net device, frame pipe
+and ring-3 net service replay (ADR-095/096/097).
 
 Replays the three net records of one normal boot and
 cross-checks them against the [RT-RESULT] net counters
@@ -16,19 +16,24 @@ and the exact Buddy delta:
   present=0, no frames claimed, self-test absent, and
   the Node v0 demo still clean; no additional DMA claim.
 
-Either way init's ABI v0.8 probes are exact: one
-net_status query packing present|tx<<8|rx<<16|drops<<24
-(at probe time the counters are still the self-test's)
-and net_send/net_recv without GRANT_NET refused -EPERM
-([RT-NET-PROBE]).
+Either way init's ABI v0.10 probes are exact: the
+versioned net_status form (version 2 header, then full
+64-bit tx/rx/drops selectors, plus one unknown-version
+-EINVAL probe; at probe time the counters are still the
+self-test's) and net_send/net_recv without GRANT_NET
+refused -EPERM ([RT-NET-PROBE]). Successful net_status
+queries total 4.
 
-NW-03 adds the supervised ring-3 netsvc proof: exactly
-22 mechanism-only [RT-NET-FRAME] records when present
-(gratuitous ARP, ARP resolve, 4 ICMP echoes, kill/
-restart with a clean cache, ARP resolve, 4 echoes),
+NW-03/NW-04 add the supervised ring-3 netsvc proof:
+exactly 46 mechanism-only [RT-NET-FRAME] records when
+present (per run: gratuitous ARP, ARP resolve, 4 ICMP
+echoes, 4 malformed + 4 valid UDP datagrams with 4
+byte-exact echoes; kill/restart repeats the sequence),
 zero when absent, net_mac=2 (one per netsvc run) and
-final counters tx=13 rx=11 present / tx=0 rx=0 absent.
-The service itself validates ARP/ICMP semantics; the
+final counters tx=21 rx=27 present / tx=0 rx=0 absent.
+Kernel drops stay 0: malformed UDP is classed by the
+service and reported as the udp drops delta. The
+service itself validates ARP/ICMP/UDP semantics; the
 kernel records frame mechanism only.
 
 Wired into CI through check_runtime_gate.py's existing
@@ -61,6 +66,7 @@ NET_SELFTEST_ABSENT = (
     "[RT-NET-SELFTEST] result=absent tx=0 rx=0 arp_reply=0 drops=0")
 NET_PROBE = re.compile(
     r"\[RT-NET-PROBE\] status_word=(0x[0-9a-f]{16}) "
+    r"version=2 tx=(\d+) rx=(\d+) drops=(\d+) "
     r"net_send_eperm=1 net_recv_eperm=1 grant=none")
 RESULT_NET = re.compile(
     r"\[RT-RESULT\] terminal=clean .* buddy_delta=(\d+) .* "
@@ -113,7 +119,7 @@ def check_network(serial, buddy_free_before=None):
     require(result is not None, "missing [RT-RESULT] net fields")
     (buddy_delta, present, tx, rx, drops, eperm, status,
      mac_queries, dma_frames) = (int(v) for v in result.groups())
-    require(eperm == 2 and status == 1 and drops == 0
+    require(eperm == 2 and status == 4 and drops == 0
             and mac_queries == 2,
             "net probe/status/drop/mac counters wrong")
     frames = [(int(pid), direction, int(length))
@@ -121,12 +127,14 @@ def check_network(serial, buddy_free_before=None):
     probe = NET_PROBE.search(serial)
     require(probe is not None, "malformed [RT-NET-PROBE] record")
     status_word = int(probe.group(1), 16)
+    probe_tx, probe_rx, probe_drops = (
+        int(v) for v in probe.groups()[1:])
     # Probe ran before netsvc: counters were the kernel
     # self-test's (present tx=1 rx=1, absent tx=0 rx=0).
-    expected_word = (present | ((1 if present else 0) << 8)
-                     | ((1 if present else 0) << 16))
-    require(status_word == expected_word,
-            "net_status word differs from result counters")
+    require(status_word == ((2 << 56) | present)
+            and probe_tx == present and probe_rx == present
+            and probe_drops == 0,
+            "versioned net_status probe differs from counters")
     # Order: base + self-test before first dispatch records,
     # probe during init's early script, all before RESULT.
     require(serial.index("[RT-NET-BASE]")
@@ -169,19 +177,23 @@ def check_network(serial, buddy_free_before=None):
         # versions, so the exact class is bounded, not pinned.
         require(42 <= int(selftest.group(2)) <= 64,
                 "ARP reply length outside the padded class")
-        require(tx == 13 and rx == 11 and dma_frames == expected_frames
+        require(tx == 21 and rx == 27 and dma_frames == expected_frames
                 and buddy_delta == (disk_delta + expected_frames),
                 "present-NIC result counters/delta wrong")
-        # Exact netsvc frame sequence: gratuitous ARP,
-        # ARP resolve, 4 echoes (pid 28), kill/restart
-        # gratuitous ARP, ARP resolve, 4 echoes (pid 32).
-        # ARP replies are the bounded padded class.
+        # Exact netsvc frame sequence per run (pid 28,
+        # then pid 32 after kill/restart): gratuitous
+        # ARP, ARP resolve, 4 ICMP echoes, then 4 UDP
+        # sessions steps of malformed rx, valid rx,
+        # echo tx (all 74 B). ARP replies are the
+        # bounded padded class.
         expected = []
         for pid in (28, 32):
             expected += [(pid, "tx", 60), (pid, "tx", 60),
                          (pid, "rx", None)]
             expected += [(pid, "tx", 74), (pid, "rx", 74)] * 4
-        require(len(frames) == len(expected) == 22,
+            expected += [(pid, "rx", 74), (pid, "rx", 74),
+                         (pid, "tx", 74)] * 4
+        require(len(frames) == len(expected) == 46,
                 "present-NIC frame record count wrong")
         for frame, want in zip(frames, expected):
             require(frame[0] == want[0] and frame[1] == want[1]
@@ -189,6 +201,8 @@ def check_network(serial, buddy_free_before=None):
                          else 42 <= frame[2] <= 64),
                     f"net frame sequence wrong: {frame} != {want}")
         require(serial.count("ping: replies=4/4 arp=ok drops=0") == 2
+                and serial.count("udp: waiting port=7777 echoes=4") == 2
+                and serial.count("udp: echoes=4/4 drops=4") == 2
                 and "net: mac=" + HARNESS_MAC
                 + " ip=10.0.2.15 gw=10.0.2.2 present=1" in serial
                 and "kill net: status=265 restarted=1" in serial,
@@ -214,6 +228,8 @@ def check_network(serial, buddy_free_before=None):
         require(frames == [],
                 "absent-NIC boot carries frame records")
         require(serial.count("ping: replies=0/4 arp=no drops=0") == 2
+                and serial.count("udp: waiting port=7777 echoes=4") == 2
+                and serial.count("udp: echoes=0/4 drops=0") == 2
                 and "net: mac=00:00:00:00:00:00"
                 " ip=10.0.2.15 gw=10.0.2.2 present=0" in serial
                 and "kill net: status=265 restarted=1" in serial,

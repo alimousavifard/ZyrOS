@@ -717,8 +717,9 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             // grant-gated like TX; when no frame is
             // ready the service parks and the dispatcher
             // poll delivers one frame or wakes it with
-            // -EAGAIN at a bounded tick deadline (64
-            // ticks), so waits are exact transitions.
+            // -EAGAIN at a bounded tick deadline (rdx:
+            // 0 = 64-tick default, 1..=512 explicit,
+            // ABI v0.10), so waits are exact transitions.
             let grants = context.spawn.grants_of(pid);
             if grants & GRANT_NET == 0 {
                 context.net_dev.recv_eperm += 1;
@@ -728,18 +729,26 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     // (init net_send + net_recv without
                     // the grant): one exact record.
                     serial::write_str("[RT-NET-PROBE] status_word=");
-                    serial::write_hex_u64(net_status_word(
-                        context.net_dev.present(),
-                        context.net_dev.tx_frames,
-                        context.net_dev.rx_frames,
-                        context.net_dev.drops,
-                    ));
+                    serial::write_hex_u64(net_status_header(context.net_dev.present()));
+                    serial::write_str(" version=2 tx=");
+                    serial::write_dec_u64(context.net_dev.tx_frames);
+                    serial::write_str(" rx=");
+                    serial::write_dec_u64(context.net_dev.rx_frames);
+                    serial::write_str(" drops=");
+                    serial::write_dec_u64(context.net_dev.drops);
                     serial::write_str(" net_send_eperm=");
                     serial::write_dec_u64(context.net_dev.send_eperm);
                     serial::write_str(" net_recv_eperm=");
                     serial::write_dec_u64(context.net_dev.recv_eperm);
                     serial::write_str(" grant=none\r\n");
                 }
+            } else if net_recv_deadline_ticks(frame.rdx).is_none() {
+                // ABI v0.10: explicit deadline above the
+                // 512-tick bound is refused, never
+                // clamped. Argument validation precedes
+                // the absent class so the bound is
+                // probed identically with no NIC.
+                frame.rax = (-EINVAL) as u64;
             } else if !context.net_dev.present() {
                 frame.rax = (-ENOENT) as u64;
             } else if frame.rsi != crate::net::MAX_FRAME_BYTES as u64 {
@@ -758,7 +767,8 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 }
                 context.net_recv_ptr = frame.rdi;
                 context.net_recv_pid = pid;
-                context.net_recv_deadline = u64::from(exceptions::userpreempt::tick_cell()) + 64;
+                context.net_recv_deadline = u64::from(exceptions::userpreempt::tick_cell())
+                    + net_recv_deadline_ticks(frame.rdx).unwrap_or(64);
                 context.user_frames[slot] = frame;
                 if context.table.net_current(id).is_err() {
                     fail("state", id);
@@ -791,19 +801,30 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             resume(context, id, slot, frame);
         }
         SYS_NET_STATUS if context.production => {
-            // NW-02 status: init-only packed counters;
-            // absent NIC packs present=0, never an
-            // error, so the demo passes without a NIC.
+            // NW-02 status, NW-04 versioned form
+            // (ABI v0.10): init-only; rdi = version,
+            // rsi = selector. Version 2 returns the
+            // header or one full 64-bit counter;
+            // version 0 selector 0 is the legacy packed
+            // word. Unknown version/selector is
+            // -EINVAL and is not counted as a query.
+            // Absent NIC reports present=0 with zero
+            // counters, never an error, so the demo
+            // passes without a NIC.
             if pid != 1 {
                 frame.rax = (-EPERM) as u64;
-            } else {
+            } else if let Some(value) = net_status_query(
+                frame.rdi,
+                frame.rsi,
+                context.net_dev.present(),
+                context.net_dev.tx_frames,
+                context.net_dev.rx_frames,
+                context.net_dev.drops,
+            ) {
                 context.net_dev.status_queries += 1;
-                frame.rax = net_status_word(
-                    context.net_dev.present(),
-                    context.net_dev.tx_frames,
-                    context.net_dev.rx_frames,
-                    context.net_dev.drops,
-                );
+                frame.rax = value;
+            } else {
+                frame.rax = (-EINVAL) as u64;
             }
             resume(context, id, slot, frame);
         }

@@ -1,4 +1,53 @@
-## NW-03 — supervised ring-3 net service and ping candidate pending CI
+## NW-04 — UDP echo and Node v0.1 demo gate candidate pending CI
+
+NW-03 accepted: PR #35, exact-commit CI green (all
+34 profiles), squash-merged to `main` as `25101b2`,
+version `0.1.0`.
+
+[ADR-097](decisions/ADR-097-udp-echo-node-v01.md)
+documents NW-04 (`ZYR.04.04`, in progress): operator
+`udp` echoes exactly 4 byte-exact 32-byte proof
+datagrams on guest port 7777 against a deterministic
+loopback host peer (`scripts/udp_echo_peer.py`,
+QEMU `hostfwd=udp:127.0.0.1:17777-:7777`, ready-line
+synchronisation, one malformed datagram classed as a
+drop before each valid one, drops delta exactly 4),
+proven before `kill net` and again after the
+supervised netsvc restart in both demo boots and
+over live serial input. ABI v0.10 appends no syscall
+number: `net_status` is versioned (version 2 header
+plus full 64-bit tx/rx/drops selectors, legacy packed
+word kept at version 0, unknown version/selector
+`-EINVAL`) and blocking `net_recv` takes a bounded
+deadline argument (0 = 64 ticks, 1..=512 explicit,
+above is `-EINVAL`; ping 64, UDP wait 512). TX reap
+is budgeted to 8 completions per dispatcher poll.
+The init blob fits by subroutine extraction, not a
+wider code page (demo 3,839 B, 257 B spare; serial
+3,763 B; netsvc 2,919 B). Node v0.1 gate
+`scripts/check_node_v01.py` replays both boots
+through the existing runtime replay step; the Node
+v0 gate remains the absent-NIC regression. Demo
+totals exact, present / absent: children 31, init
+syscalls 166, total syscalls 797 / 751,
+resumes+wait+ipc+net blocks 765 / 719, net blocks
+26 / 0, console_out 174, op_cmds 16, 978 / 932
+`[RT-` records, net tx/rx 21/27 / 0/0, drops 0.
+Default (serial) ELF 634,464 B, sha256
+`da80a41ccd99b657d1d0a34209717c287b25730fb356520c300bf5b2bef3b7d6`
+(local release build). No `ci.yml` change; 34
+profiles; version bumps to `0.2.0` at this gate.
+Honest bound: Node v0 plus one legacy virtio-net
+interface in QEMU user-net with Ethernet/ARP/IPv4/
+ICMP echo and UDP echo in a supervised ring-3
+service — no TCP/DHCP/DNS/IPv6/routing/sockets, no
+network command channel, static addressing, polling,
+ARP unauthenticated, idle netsvc answers nothing
+until a ping/udp wait, persisted address config
+deferred. Require exact-commit CI with all 34
+profiles before accepting NW-04.
+
+## NW-03 — supervised ring-3 net service and ping (accepted, PR #35)
 
 NW-02 accepted: PR #33, exact-commit CI Run #459
 green (all 34 profiles), squash-merged to `main` as
@@ -2914,7 +2963,7 @@ result is claimed. Exact-commit CI remains the acceptance authority.
 # ZyrOS engineering status
 
 **Snapshot date:** 2026-12-16
-**Kernel package version:** `0.1.0`
+**Kernel package version:** `0.2.0`
 **Status:** experimental development; no stable or generally usable OS release.
 
 ## 1. Validation snapshot

@@ -150,7 +150,18 @@ record_qemu_profile_result() {
 
 # GITHUB_STEP_SUMMARY is isolated per step. Persist one compact result per
 # profile in RUNNER_TEMP; the always-run finalizer renders the combined table.
-trap 'record_qemu_profile_result "$?"' EXIT
+# NW-04: never leave a UDP peer behind on an early exit;
+# an orphan could send into a later run's hostfwd port.
+# The exit status is captured before the kill so the
+# profile summary records the script's real status.
+UDP_PEER_PID=""
+kill_udp_peer() {
+  if [[ -n "$UDP_PEER_PID" ]]; then
+    kill "$UDP_PEER_PID" 2>/dev/null || true
+    UDP_PEER_PID=""
+  fi
+}
+trap 'status=$?; kill_udp_peer; record_qemu_profile_result "$status"' EXIT
 
 for tool in qemu-system-x86_64 timeout ps python3; do
   command -v "$tool" >/dev/null 2>&1 || {
@@ -196,15 +207,64 @@ DISK_ARGS=()
 # guest MAC for record stability. The kernel ARP
 # self-test talks to the slirp gateway (10.0.2.2)
 # internally; no host network is involved.
-# QEMU_TEST_NO_NIC=1 is the absent-NIC control: no NIC
-# device at all, and the Node v0 demo must still pass.
+# NW-04 adds loopback UDP host forwarding
+# (127.0.0.1:17777 -> guest 7777) and the deterministic
+# host peer in scripts/udp_echo_peer.py: it waits for
+# each `udp: waiting` ready line in the serial log,
+# sends malformed + exact datagrams, and requires
+# byte-exact echoes. QEMU_TEST_UDP_PORT overrides the
+# loopback port. QEMU_TEST_NO_NIC=1 is the absent-NIC
+# control: no NIC device at all, no peer, and the
+# Node v0 demo must still pass.
 NET_ARGS=()
+UDP_PORT="${QEMU_TEST_UDP_PORT:-17777}"
+case "$UDP_PORT" in
+  *[!0-9]*|"") echo "Invalid QEMU_TEST_UDP_PORT: $UDP_PORT" >&2; exit 2 ;;
+esac
+start_udp_peer() {
+  local serial_log="$1" peer_log="$2"
+  UDP_PEER_PID=""
+  if [[ "$LOG_PREFIX" == "qemu-normal" \
+      && "${QEMU_TEST_NO_NIC:-0}" != "1" ]]; then
+    python3 scripts/udp_echo_peer.py \
+      --serial-log "$serial_log" --port "$UDP_PORT" \
+      --sessions 2 --timeout "$TIMEOUT_SECONDS" \
+      >"$peer_log" 2>&1 &
+    UDP_PEER_PID=$!
+    echo "[QEMU] NW-04 UDP peer pid=$UDP_PEER_PID port=$UDP_PORT log=$peer_log"
+  fi
+}
+finish_udp_peer() {
+  local peer_log="$1" status=0 waited=0
+  if [[ -z "$UDP_PEER_PID" ]]; then
+    return 0
+  fi
+  while kill -0 "$UDP_PEER_PID" 2>/dev/null && (( waited < 50 )); do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  if kill -0 "$UDP_PEER_PID" 2>/dev/null; then
+    echo "UDP peer did not finish; killing it" >&2
+    kill "$UDP_PEER_PID" 2>/dev/null || true
+    status=1
+  fi
+  set +e
+  wait "$UDP_PEER_PID"
+  local wait_status=$?
+  set -e
+  UDP_PEER_PID=""
+  cat "$peer_log" 2>/dev/null || true
+  if [[ "$status" -eq 0 && "$wait_status" -ne 0 ]]; then
+    status="$wait_status"
+  fi
+  return "$status"
+}
 if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
   if [[ "${QEMU_TEST_NO_NIC:-0}" == "1" ]]; then
     NET_ARGS=(-nic none)
   else
     NET_ARGS=(
-      -netdev user,id=nw02net
+      -netdev "user,id=nw02net,hostfwd=udp:127.0.0.1:${UDP_PORT}-:7777"
       -device virtio-net-pci,netdev=nw02net,disable-modern=on,mac=52:54:00:12:34:56
     )
   fi
@@ -216,6 +276,8 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
       build/qemu-normal-boot1-debugcon.log
     truncate -s 16M "$DISK_IMAGE"
     echo "[QEMU] NV-07 boot 1 on fresh disk $DISK_IMAGE"
+    start_udp_peer build/qemu-normal-boot1.log \
+      build/qemu-normal-udp-peer-boot1.log
     set +e
     timeout --signal=TERM --kill-after=2s "${TIMEOUT_SECONDS}s" \
       qemu-system-x86_64 \
@@ -237,7 +299,10 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
         -no-shutdown >build/qemu-normal-boot1-stdout.log 2>&1
     BOOT1_STATUS=$?
     set -e
-    if [[ "$BOOT1_STATUS" -ne 33 ]] \
+    UDP_PEER_STATUS=0
+    finish_udp_peer build/qemu-normal-udp-peer-boot1.log \
+      || UDP_PEER_STATUS=$?
+    if [[ "$BOOT1_STATUS" -ne 33 || "$UDP_PEER_STATUS" -ne 0 ]] \
         || ! grep -Fq '[RT-STORE-BASE]' build/qemu-normal-boot1.log \
         || ! grep -Eq '\[RT-STORE-BASE\] .*boot_count=1 seq=1 .*note_at_boot=0' \
             build/qemu-normal-boot1.log \
@@ -248,6 +313,8 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
         || ! grep -Fq '[RT-HEALTH]' build/qemu-normal-boot1.log \
         || ! grep -Fq '[RT-NET-BASE]' build/qemu-normal-boot1.log \
         || ! grep -Fq '[RT-NET-SELFTEST]' build/qemu-normal-boot1.log \
+        || { [[ "${QEMU_TEST_NO_NIC:-0}" != "1" ]] \
+             && [[ "$(grep -Fc 'udp: echoes=4/4 drops=4' build/qemu-normal-boot1.log)" -ne 2 ]]; } \
         || ! grep -Fq '[RT-RESULT] terminal=clean' build/qemu-normal-boot1.log; then
       echo "BOOT DIAGNOSIS: NV-07 boot 1 on the fresh disk failed (status $BOOT1_STATUS)." >&2
       cat build/qemu-normal-boot1.log 2>/dev/null || true
@@ -261,6 +328,7 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
   )
 fi
 
+start_udp_peer "$SERIAL_LOG" build/qemu-normal-udp-peer.log
 QEMU_START_SECONDS="$SECONDS"
 set +e
 timeout --signal=TERM --kill-after=2s "${TIMEOUT_SECONDS}s" \
@@ -323,6 +391,13 @@ set +e
 wait "$QEMU_PID"
 QEMU_STATUS=$?
 set -e
+UDP_PEER_STATUS=0
+finish_udp_peer build/qemu-normal-udp-peer.log \
+  || UDP_PEER_STATUS=$?
+if [[ "$UDP_PEER_STATUS" -ne 0 ]]; then
+  echo "QEMU TEST FAILED: NW-04 UDP peer failed (status $UDP_PEER_STATUS)" >&2
+  exit 1
+fi
 QEMU_ELAPSED_SECONDS=$((SECONDS - QEMU_START_SECONDS))
 rm -f "$QMP_SOCKET"
 echo "[QEMU] profile_runtime_seconds=${QEMU_ELAPSED_SECONDS}"
@@ -1654,7 +1729,7 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
   fi
   # NV-03..NV-07: IPC + console + ELF + supervision +
   # operator command + storage counts.
-  for RT_COUNT in '[RT-INIT-WRITE] 15' '[RT-IPC-SEND] 254' '[RT-IPC-RECV] 254' '[RT-CONSOLE-OUT] 162' '[RT-CONSOLE-LINE] 15' '[RT-SPAWN] 31' '[RT-REAP] 31' '[RT-ELF-LOAD] 2' '[RT-ELF-REJECT] 1' '[RT-SVC-START] 10' '[RT-SVC-EXIT] 10' '[RT-SVC-HEARTBEAT] 2' '[RT-SVC-FAILED] 2' '[RT-SVC-REJECT] 2' '[RT-SVC-STATUS] 8' '[RT-OP-CMD] 14' '[RT-POWER-STOP] 6' '[RT-STORE-READ] 2' '[RT-KILL] 3'; do
+  for RT_COUNT in '[RT-INIT-WRITE] 19' '[RT-IPC-SEND] 270' '[RT-IPC-RECV] 270' '[RT-CONSOLE-OUT] 174' '[RT-CONSOLE-LINE] 17' '[RT-SPAWN] 31' '[RT-REAP] 31' '[RT-ELF-LOAD] 2' '[RT-ELF-REJECT] 1' '[RT-SVC-START] 10' '[RT-SVC-EXIT] 10' '[RT-SVC-HEARTBEAT] 2' '[RT-SVC-FAILED] 2' '[RT-SVC-REJECT] 2' '[RT-SVC-STATUS] 8' '[RT-OP-CMD] 16' '[RT-POWER-STOP] 6' '[RT-STORE-READ] 2' '[RT-KILL] 3'; do
     RT_RECORD="${RT_COUNT% *}"
     RT_EXPECTED="${RT_COUNT##* }"
     if [[ "$(grep -Fc "$RT_RECORD" "$SERIAL_LOG" 2>/dev/null || true)" -ne "$RT_EXPECTED" ]]; then
@@ -1670,27 +1745,32 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
     echo "BOOT DIAGNOSIS: NV-04 ELF workload console output is missing." >&2
     exit 1
   fi
-  for OP_TEXT in 'unknown command' 'commands: help health status spawn kill net ping read write reboot shutdown' 'status: faultsvc=failed oksvc=stopped oncesvc=stopped netsvc=running killsvc=idle' 'kill net: status=265 restarted=1' 'spawn: exit=42' 'kill: status=265 restarted=1' 'health: id=' 'node: id=' 'note: stored' 'note: hello-zyros' '[RT-POWER] request=shutdown mechanism=debug-exit port=0x501 deferred=finalize'; do
+  for OP_TEXT in 'unknown command' 'commands: help health status spawn kill net ping udp read write reboot shutdown' 'status: faultsvc=failed oksvc=stopped oncesvc=stopped netsvc=running killsvc=idle' 'kill net: status=265 restarted=1' 'spawn: exit=42' 'kill: status=265 restarted=1' 'health: id=' 'node: id=' 'note: stored' 'note: hello-zyros' '[RT-POWER] request=shutdown mechanism=debug-exit port=0x501 deferred=finalize'; do
     if ! grep -Fq "$OP_TEXT" "$SERIAL_LOG" 2>/dev/null; then
       echo "BOOT DIAGNOSIS: NV-07 operator output missing: $OP_TEXT" >&2
       exit 1
     fi
   done
-  # NW-03: present NIC proves 22 frame records and two
-  # 4/4 pings; the no-NIC control proves zero frames and
-  # two classed 0/4 pings with the demo intact.
+  # NW-03/NW-04: present NIC proves 46 frame records,
+  # two 4/4 pings and two 4/4 UDP echo sessions (the
+  # host peer already verified byte-exact echoes); the
+  # no-NIC control proves zero frames, two classed
+  # 0/4 pings and two 0/4 udp results with the demo
+  # intact.
   if [[ "${QEMU_TEST_NO_NIC:-0}" == "1" ]]; then
     if [[ "$(grep -Fc '[RT-NET-FRAME]' "$SERIAL_LOG" 2>/dev/null || true)" -ne 0 ]] \
         || [[ "$(grep -Fc 'ping: replies=0/4 arp=no drops=0' "$SERIAL_LOG" 2>/dev/null || true)" -ne 2 ]] \
+        || [[ "$(grep -Fc 'udp: echoes=0/4 drops=0' "$SERIAL_LOG" 2>/dev/null || true)" -ne 2 ]] \
         || ! grep -Fq 'net: mac=00:00:00:00:00:00 ip=10.0.2.15 gw=10.0.2.2 present=0' "$SERIAL_LOG" 2>/dev/null; then
-      echo "BOOT DIAGNOSIS: NW-03 absent-NIC net evidence is missing or inconsistent." >&2
+      echo "BOOT DIAGNOSIS: NW-04 absent-NIC net evidence is missing or inconsistent." >&2
       exit 1
     fi
   else
-    if [[ "$(grep -Fc '[RT-NET-FRAME]' "$SERIAL_LOG" 2>/dev/null || true)" -ne 22 ]] \
+    if [[ "$(grep -Fc '[RT-NET-FRAME]' "$SERIAL_LOG" 2>/dev/null || true)" -ne 46 ]] \
         || [[ "$(grep -Fc 'ping: replies=4/4 arp=ok drops=0' "$SERIAL_LOG" 2>/dev/null || true)" -ne 2 ]] \
+        || [[ "$(grep -Fc 'udp: echoes=4/4 drops=4' "$SERIAL_LOG" 2>/dev/null || true)" -ne 2 ]] \
         || ! grep -Fq 'net: mac=52:54:00:12:34:56 ip=10.0.2.15 gw=10.0.2.2 present=1' "$SERIAL_LOG" 2>/dev/null; then
-      echo "BOOT DIAGNOSIS: NW-03 present-NIC net evidence is missing or inconsistent." >&2
+      echo "BOOT DIAGNOSIS: NW-04 present-NIC net evidence is missing or inconsistent." >&2
       exit 1
     fi
   fi

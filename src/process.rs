@@ -228,13 +228,91 @@ pub const SYS_NET_STATUS: u64 = abi::SYS_NET_STATUS;
 /// bits are valid.
 #[allow(dead_code)]
 pub const GRANT_NET: u64 = abi::GRANT_NET;
-/// Packed `net_status` word: present | tx_frames<<8 |
-/// rx_frames<<16 | drops<<24 (each counter truncated to
-/// 8 bits in the word; exact counters live in records).
+/// Legacy packed `net_status` word (ABI v0.8, version 0
+/// selector 0): present | tx_frames<<8 | rx_frames<<16 |
+/// drops<<24, each counter truncated to 8 bits. Kept for
+/// compatibility; NW-04 callers use the versioned form.
 #[allow(dead_code)]
 pub const fn net_status_word(present: bool, tx: u64, rx: u64, drops: u64) -> u64 {
     present as u64 | ((tx & 0xff) << 8) | ((rx & 0xff) << 16) | ((drops & 0xff) << 24)
 }
+/// `net_status` interface version (ABI v0.10 append,
+/// NW-04): net_status(rdi = version, rsi = selector).
+/// Version 2 returns one full 64-bit value per selector
+/// so counters never truncate: 0 = header
+/// (version<<56 | present), 1 = tx_frames, 2 =
+/// rx_frames, 3 = drops. Version 0 selector 0 is the
+/// legacy packed word above. Any other version or
+/// selector is -EINVAL. Init-only either way.
+#[allow(dead_code)]
+pub const NET_STATUS_VERSION: u64 = 2;
+#[allow(dead_code)]
+pub const NET_STATUS_HEADER: u64 = 0;
+#[allow(dead_code)]
+pub const NET_STATUS_TX: u64 = 1;
+#[allow(dead_code)]
+pub const NET_STATUS_RX: u64 = 2;
+#[allow(dead_code)]
+pub const NET_STATUS_DROPS: u64 = 3;
+#[allow(dead_code)]
+pub const fn net_status_header(present: bool) -> u64 {
+    (NET_STATUS_VERSION << 56) | present as u64
+}
+/// Resolve one versioned `net_status` query to its
+/// 64-bit value, or `None` for an unknown version or
+/// selector (the guest maps that to -EINVAL).
+#[allow(dead_code)]
+pub const fn net_status_query(
+    version: u64,
+    selector: u64,
+    present: bool,
+    tx: u64,
+    rx: u64,
+    drops: u64,
+) -> Option<u64> {
+    match (version, selector) {
+        (0, NET_STATUS_HEADER) => Some(net_status_word(present, tx, rx, drops)),
+        (NET_STATUS_VERSION, NET_STATUS_HEADER) => Some(net_status_header(present)),
+        (NET_STATUS_VERSION, NET_STATUS_TX) => Some(tx),
+        (NET_STATUS_VERSION, NET_STATUS_RX) => Some(rx),
+        (NET_STATUS_VERSION, NET_STATUS_DROPS) => Some(drops),
+        _ => None,
+    }
+}
+/// Blocking `net_recv` deadline bounds in ticks (ABI
+/// v0.10 append, NW-04): rdx = 0 selects the NW-03
+/// default, an explicit value must lie in
+/// 1..=NET_RECV_DEADLINE_MAX_TICKS, anything above is
+/// -EINVAL for the grant holder. The UDP echo wait uses
+/// the maximum so a host peer reacting to the operator
+/// ready line is not racing a 64-tick window; the wait
+/// is still one exact net-block transition.
+#[allow(dead_code)]
+pub const NET_RECV_DEADLINE_DEFAULT_TICKS: u64 = 64;
+#[allow(dead_code)]
+pub const NET_RECV_DEADLINE_MAX_TICKS: u64 = 512;
+#[allow(dead_code)]
+pub const fn net_recv_deadline_ticks(requested: u64) -> Option<u64> {
+    if requested == 0 {
+        Some(NET_RECV_DEADLINE_DEFAULT_TICKS)
+    } else if requested <= NET_RECV_DEADLINE_MAX_TICKS {
+        Some(requested)
+    } else {
+        None
+    }
+}
+/// TX completions reaped per dispatcher poll (NW-04):
+/// one full TX buffer ring, so a corrupt or flooded
+/// used ring cannot make a poll unbounded; remaining
+/// completions reap on later polls.
+#[allow(dead_code)]
+pub const NET_TX_REAP_BUDGET: u64 = 8;
+/// UDP echo port bound by the net service (NW-04) and
+/// the exact datagram count one `udp` command echoes.
+#[allow(dead_code)]
+pub const NET_UDP_ECHO_PORT: u64 = 7777;
+#[allow(dead_code)]
+pub const NET_UDP_ECHO_COUNT: u64 = 4;
 /// Embedded image id (NV-06): waiter service for the operator
 /// `kill` command: getpid, ack on channel 1, then block in
 /// recv on channel 2 until killed.
@@ -260,6 +338,11 @@ pub const NET_REQ_STATUS: u64 = 1;
 pub const NET_REQ_PING: u64 = 2;
 #[allow(dead_code)]
 pub const NET_REQ_STOP: u64 = 3;
+/// NW-04: echo NET_UDP_ECHO_COUNT UDP datagrams
+/// addressed to NET_UDP_ECHO_PORT, reply
+/// [0xe3, echoes, present, drops_delta].
+#[allow(dead_code)]
+pub const NET_REQ_UDP: u64 = 4;
 /// No such process (kill target is not a live child).
 #[allow(dead_code)]
 pub const ESRCH: i64 = abi::ESRCH;
@@ -317,17 +400,18 @@ pub const INIT_GRANTS: u64 = grant_send(CHAN_CONSOLE_OUT)
     | grant_send(CHAN_PONG);
 /// Deterministic injected console-input script: the NV-03
 /// first line (`statux`, backspace, `s`, CR -> `status`),
-/// then the NV-06/NV-07/NV-08/NW-03 operator command
+/// then the NV-06/NV-07/NV-08/NW-03/NW-04 operator command
 /// sequence `bogus`, `help`, `health`, `status`, `spawn`,
-/// `kill`, `net status`, `ping 10.0.2.2`, `kill net`,
-/// `ping 10.0.2.2`, `read note`, `write note hello-zyros`,
+/// `kill`, `net status`, `ping 10.0.2.2`, `udp`,
+/// `kill net`, `ping 10.0.2.2`, `udp`, `read note`,
+/// `write note hello-zyros`,
 /// `read note`, `shutdown`, each
 /// CR-terminated. The first `read note` proves persistence:
 /// empty on a fresh disk, the stored note after a reboot on
 /// the same disk.
 /// Only the explicit demo consumes these bytes. Serial sessions never fall back to injected input.
 pub const CONSOLE_INJECTED: &[u8] =
-    b"statux\x7fs\rbogus\rhelp\rhealth\rstatus\rspawn\rkill\rnet status\rping 10.0.2.2\rkill net\rping 10.0.2.2\rread note\rwrite note hello-zyros\rread note\rshutdown\r";
+    b"statux\x7fs\rbogus\rhelp\rhealth\rstatus\rspawn\rkill\rnet status\rping 10.0.2.2\rudp\rkill net\rping 10.0.2.2\rudp\rread note\rwrite note hello-zyros\rread note\rshutdown\r";
 /// Line the script must produce after line discipline.
 pub const CONSOLE_EXPECTED_LINE: &[u8] = b"status";
 /// Maximum console line length in bytes.
@@ -2772,6 +2856,7 @@ pub enum OperatorCommand {
     NetStatus,
     Ping,
     KillNet,
+    Udp,
     Unknown,
     Empty,
 }
@@ -2793,6 +2878,7 @@ impl OperatorCommand {
             Self::NetStatus => 10,
             Self::Ping => 11,
             Self::KillNet => 12,
+            Self::Udp => 13,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -2811,6 +2897,7 @@ impl OperatorCommand {
             Self::NetStatus => "net-status",
             Self::Ping => "ping",
             Self::KillNet => "kill-net",
+            Self::Udp => "udp",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -2877,7 +2964,8 @@ pub fn ping_target(line: &[u8]) -> Option<[u8; 4]> {
 /// (`spawn` runs the ELF workload, `kill` runs the waiter
 /// kill demo, `write note <text>` / `read note` are the
 /// NV-07 storage commands, `net status` / `ping <ipv4>` /
-/// `kill net` are the NW-03 net commands). Anything else
+/// `kill net` are the NW-03 net commands, `udp` is
+/// the NW-04 UDP echo command). Anything else
 /// is `Unknown`.
 pub fn operator_line(line: &[u8]) -> &[u8] {
     let mut start = 0;
@@ -2905,6 +2993,7 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         b"read note" => OperatorCommand::ReadNote,
         b"net status" => OperatorCommand::NetStatus,
         b"kill net" => OperatorCommand::KillNet,
+        b"udp" => OperatorCommand::Udp,
         _ if ping_target(trimmed).is_some() => OperatorCommand::Ping,
         _ if note_text(trimmed).is_some() => OperatorCommand::WriteNote,
         _ => OperatorCommand::Unknown,
@@ -3653,6 +3742,40 @@ mod tests {
         assert_eq!(net_status_word(false, 0, 0, 0), 0);
         assert_eq!(net_status_word(true, 1, 1, 0), 0x10101);
         assert_eq!(net_status_word(true, 0x123, 0x45, 0x67), 0x67452301);
+        // NW-04 versioned net_status: full 64-bit
+        // counters, header carries version + present,
+        // unknown version/selector rejected.
+        assert_eq!(net_status_header(true), (2u64 << 56) | 1);
+        assert_eq!(net_status_header(false), 2u64 << 56);
+        let big = (1u64 << 40) + 7;
+        assert_eq!(
+            net_status_query(2, NET_STATUS_TX, true, big, 3, 4),
+            Some(big)
+        );
+        assert_eq!(
+            net_status_query(2, NET_STATUS_RX, true, 1, big, 4),
+            Some(big)
+        );
+        assert_eq!(
+            net_status_query(2, NET_STATUS_DROPS, false, 0, 0, big),
+            Some(big)
+        );
+        assert_eq!(
+            net_status_query(0, NET_STATUS_HEADER, true, 1, 1, 0),
+            Some(0x10101)
+        );
+        assert_eq!(net_status_query(1, 0, true, 1, 1, 0), None);
+        assert_eq!(net_status_query(2, 4, true, 1, 1, 0), None);
+        assert_eq!(net_status_query(0, 1, true, 1, 1, 0), None);
+        assert_eq!(net_recv_deadline_ticks(0), Some(64));
+        assert_eq!(net_recv_deadline_ticks(1), Some(1));
+        assert_eq!(net_recv_deadline_ticks(512), Some(512));
+        assert_eq!(net_recv_deadline_ticks(513), None);
+        assert_eq!(
+            (NET_TX_REAP_BUDGET, NET_UDP_ECHO_PORT, NET_UDP_ECHO_COUNT),
+            (8, 7777, 4)
+        );
+        assert_eq!(NET_REQ_UDP, 4);
         assert_eq!(validate_frame_range(DATA_VA, 1514), Ok(()));
         assert_eq!(
             validate_frame_range(DATA_VA, 1515),
@@ -3676,8 +3799,8 @@ mod tests {
         let mut line = LineDiscipline::new();
         let mut echo = [0u8; 256];
         let mut echo_len = 0usize;
-        let mut lines = [[0u8; 32]; 15];
-        let mut line_lens = [0usize; 15];
+        let mut lines = [[0u8; 32]; 17];
+        let mut line_lens = [0usize; 17];
         let mut completed = 0usize;
         for &byte in CONSOLE_INJECTED {
             match line.feed(byte) {
@@ -3696,21 +3819,23 @@ mod tests {
                 LineEvent::Ignored => {}
             }
         }
-        assert_eq!(completed, 15);
+        assert_eq!(completed, 17);
         assert_eq!(&lines[0][..line_lens[0]], CONSOLE_EXPECTED_LINE);
         assert_eq!(&lines[1][..line_lens[1]], b"bogus");
         assert_eq!(&lines[3][..line_lens[3]], b"health");
         assert_eq!(&lines[7][..line_lens[7]], b"net status");
         assert_eq!(&lines[8][..line_lens[8]], b"ping 10.0.2.2");
-        assert_eq!(&lines[9][..line_lens[9]], b"kill net");
-        assert_eq!(&lines[10][..line_lens[10]], b"ping 10.0.2.2");
-        assert_eq!(&lines[11][..line_lens[11]], b"read note");
-        assert_eq!(&lines[12][..line_lens[12]], b"write note hello-zyros");
-        assert_eq!(&lines[14][..line_lens[14]], b"shutdown");
-        assert_eq!(CONSOLE_INJECTED.len(), 145);
+        assert_eq!(&lines[9][..line_lens[9]], b"udp");
+        assert_eq!(&lines[10][..line_lens[10]], b"kill net");
+        assert_eq!(&lines[11][..line_lens[11]], b"ping 10.0.2.2");
+        assert_eq!(&lines[12][..line_lens[12]], b"udp");
+        assert_eq!(&lines[13][..line_lens[13]], b"read note");
+        assert_eq!(&lines[14][..line_lens[14]], b"write note hello-zyros");
+        assert_eq!(&lines[16][..line_lens[16]], b"shutdown");
+        assert_eq!(CONSOLE_INJECTED.len(), 153);
         assert_eq!(
             &echo[..echo_len],
-            b"statux\x08 \x08s\r\nbogus\r\nhelp\r\nhealth\r\nstatus\r\nspawn\r\nkill\r\nnet status\r\nping 10.0.2.2\r\nkill net\r\nping 10.0.2.2\r\nread note\r\nwrite note hello-zyros\r\nread note\r\nshutdown\r\n"
+            b"statux\x08 \x08s\r\nbogus\r\nhelp\r\nhealth\r\nstatus\r\nspawn\r\nkill\r\nnet status\r\nping 10.0.2.2\r\nudp\r\nkill net\r\nping 10.0.2.2\r\nudp\r\nread note\r\nwrite note hello-zyros\r\nread note\r\nshutdown\r\n"
         );
         // Backspace on empty and control bytes are ignored.
         let mut line = LineDiscipline::new();
@@ -4005,6 +4130,8 @@ mod tests {
             (b"ping 10.0.2.2".as_slice(), OperatorCommand::Ping, 11),
             (b"ping 192.168.0.1".as_slice(), OperatorCommand::Ping, 11),
             (b"kill net".as_slice(), OperatorCommand::KillNet, 12),
+            (b"udp".as_slice(), OperatorCommand::Udp, 13),
+            (b"udp 7777".as_slice(), OperatorCommand::Unknown, 0),
             (b"ping".as_slice(), OperatorCommand::Unknown, 0),
             (b"ping 10.0.2".as_slice(), OperatorCommand::Unknown, 0),
             (b"ping 10.0.2.256".as_slice(), OperatorCommand::Unknown, 0),
@@ -4033,6 +4160,7 @@ mod tests {
         assert_eq!(OperatorCommand::Shutdown.as_str(), "shutdown");
         assert_eq!(OperatorCommand::WriteNote.as_str(), "write-note");
         assert_eq!(OperatorCommand::NetStatus.as_str(), "net-status");
+        assert_eq!(OperatorCommand::Udp.as_str(), "udp");
         assert_eq!(ping_target(b"ping 10.0.2.2"), Some([10, 0, 2, 2]));
         assert_eq!(ping_target(b"ping 0.0.0.0"), Some([0, 0, 0, 0]));
         assert_eq!(ping_target(b"ping 10.0.2.2 "), None);
