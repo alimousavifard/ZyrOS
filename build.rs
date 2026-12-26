@@ -9,9 +9,75 @@
 //! (diagnostic power controls) are operational
 //! (`zyros_operational`: no kernel test workers, no tick or
 //! dispatch cap, progress-based watchdog, indefinite idle).
+//!
+//! AD-07 (ADR-099): a normal-boot kernel build first builds
+//! the independent `userspace/` workspace (the Rust hello
+//! program, a static multi-page ELF64) and embeds the
+//! resulting ELF in the image table. Building it here, in
+//! the one build script every cargo invocation runs, means
+//! every existing build path -- `scripts/build.sh`, the CI
+//! demo/serial builds, local cargo builds -- produces the
+//! userspace image with no workflow change. Isolated
+//! profiles never spawn it and skip the build.
+use std::path::PathBuf;
+use std::process::Command;
+
 fn feature(name: &str) -> bool {
     std::env::var_os(format!("CARGO_FEATURE_{name}")).is_some()
 }
+
+/// Build `userspace/hello` and export the ELF path as
+/// `ZYROS_HELLO_ELF` for `include_bytes!` in the guest.
+fn build_userspace() {
+    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    for relative in [
+        "userspace/Cargo.toml",
+        "userspace/Cargo.lock",
+        "userspace/hello/Cargo.toml",
+        "userspace/hello/build.rs",
+        "userspace/hello/linker.ld",
+        "userspace/hello/src/main.rs",
+        "crates/zyros-abi/src/lib.rs",
+        "crates/zyros-abi/src/numbers.rs",
+    ] {
+        println!("cargo:rerun-if-changed={relative}");
+    }
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    let target_dir = out_dir.join("userspace-target");
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let status = Command::new(&cargo)
+        .args([
+            "build",
+            "--locked",
+            "--offline",
+            "--release",
+            "--manifest-path",
+        ])
+        .arg(root.join("userspace/Cargo.toml"))
+        .args(["--target", "x86_64-unknown-none"])
+        .env("CARGO_TARGET_DIR", &target_dir)
+        // The repository-root .cargo/config.toml carries
+        // kernel-only rustflags (kernel linker script and
+        // code model) that cargo would merge into this
+        // build; an explicit RUSTFLAGS replaces them.
+        .env(
+            "RUSTFLAGS",
+            "-C relocation-model=static -C code-model=small \
+             -C no-redzone=yes",
+        )
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env("CARGO_TERM_COLOR", "never")
+        .status()
+        .expect("failed to run cargo for the userspace workspace");
+    assert!(
+        status.success(),
+        "userspace workspace build failed; see scripts/build-userspace.sh"
+    );
+    let elf = target_dir.join("x86_64-unknown-none/release/zyros-hello");
+    assert!(elf.is_file(), "userspace ELF missing: {}", elf.display());
+    println!("cargo:rustc-env=ZYROS_HELLO_ELF={}", elf.display());
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=ZYROS_SCENARIO");
@@ -53,4 +119,5 @@ fn main() {
         }
         _ => panic!("ZYROS_SCENARIO must be serial, demo, shutdown or reboot"),
     }
+    build_userspace();
 }

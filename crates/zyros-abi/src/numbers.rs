@@ -43,3 +43,6 @@ pub const EPERM: i64 = 1;
 pub const ENOENT: i64 = 2;
 pub const ECHILD: i64 = 10;
 pub const EAGAIN: i64 = 11;
+/// AD-07 (ADR-099): per-process memory quota exceeded at
+/// spawn; the ELF loader rejects before any frame claim.
+pub const ENOMEM: i64 = 12;

@@ -86,8 +86,16 @@ def check_boot(serial, boot_count, generated, first_read):
         f"dev=blk,com1,lapic,net{net_present}")
     require(health_line in serial, "console health line mismatch")
 
+    require("rust-ok\n" in serial
+            and "[RT-ELF-REJECT] image=12 class=quota errno=12 "
+            "frames=0" in serial,
+            "AD-07 hello/quota proof missing from demo boot")
     steps = [
         (node.start(), "boot identity"),
+        (pos(serial, "[RT-ELF-LOAD] pid=22 image=11",
+             "hello workload"), "hello workload"),
+        (pos(serial, "[RT-REAP] pid=22 parent=1 status=43",
+             "hello exit"), "hello exit status"),
         (pos(serial, "[RT-OP-CMD] seq=3 cmd=health", "health cmd"),
          "health command"),
         (health.start(), "health record"),
@@ -99,23 +107,23 @@ def check_boot(serial, boot_count, generated, first_read):
          "status reply"),
         (pos(serial, "[RT-OP-CMD] seq=5 cmd=spawn", "spawn cmd"),
          "spawn"),
-        (pos(serial, "[RT-ELF-LOAD] pid=29", "spawn workload"),
+        (pos(serial, "[RT-ELF-LOAD] pid=30", "spawn workload"),
          "spawn workload"),
-        (pos(serial, "[RT-REAP] pid=29 parent=1 status=42",
+        (pos(serial, "[RT-REAP] pid=30 parent=1 status=42",
              "spawn exit"), "spawn exit status"),
         (pos(serial, "spawn: exit=42", "spawn reply"), "spawn reply"),
         (pos(serial, "[RT-OP-CMD] seq=6 cmd=kill", "kill cmd"),
          "kill"),
         (pos(serial, "[RT-SVC-START] svc=5 name=killsvc", "killsvc start"),
          "killsvc start"),
-        (pos(serial, "[RT-KILL] pid=30", "kill killsvc"), "kill killsvc"),
-        (pos(serial, "[RT-SVC-EXIT] svc=5 name=killsvc pid=30 "
+        (pos(serial, "[RT-KILL] pid=31", "kill killsvc"), "kill killsvc"),
+        (pos(serial, "[RT-SVC-EXIT] svc=5 name=killsvc pid=31 "
                      "status=265 class=failure action=restart",
              "killsvc restart decision"), "restart decision"),
         (pos(serial, "[RT-SVC-START] svc=5 name=killsvc image=9 "
-                     "pid=31 start=2 restart=1", "killsvc restarted"),
+                     "pid=32 start=2 restart=1", "killsvc restarted"),
          "supervisor restart"),
-        (pos(serial, "[RT-KILL] pid=31", "kill restarted"), "kill restarted"),
+        (pos(serial, "[RT-KILL] pid=32", "kill restarted"), "kill restarted"),
         (pos(serial, "[RT-SVC-FAILED] svc=5 name=killsvc starts=2 "
                      "restarts=1 class=budget-exhausted node=up",
              "killsvc failed node up"), "node stays up"),

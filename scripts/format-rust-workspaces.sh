@@ -14,11 +14,15 @@ case "$MODE" in
     cargo fmt --all
     echo "[RUSTFMT] Applying canonical formatting to the Hosted Platform workspace"
     cargo fmt --manifest-path platform/Cargo.toml --all
+    echo "[RUSTFMT] Applying canonical formatting to the Userspace workspace"
+    cargo fmt --manifest-path userspace/Cargo.toml --all
 
     echo "[RUSTFMT] Verifying Kernel workspace"
     cargo fmt --all -- --check
     echo "[RUSTFMT] Verifying Hosted Platform workspace"
     cargo fmt --manifest-path platform/Cargo.toml --all -- --check
+    echo "[RUSTFMT] Verifying Userspace workspace"
+    cargo fmt --manifest-path userspace/Cargo.toml --all -- --check
 
     git diff --name-only -- '*.rs' | sort -u > build/rustfmt-changed-files.txt
     changed_count="$(wc -l < build/rustfmt-changed-files.txt | tr -d ' ')"
@@ -41,6 +45,12 @@ case "$MODE" in
       echo "[RUSTFMT] Hosted Platform workspace formatting passed"
     else
       echo "[RUSTFMT] Hosted Platform workspace formatting failed" >&2
+      format_status=1
+    fi
+    if cargo fmt --manifest-path userspace/Cargo.toml --all -- --check; then
+      echo "[RUSTFMT] Userspace workspace formatting passed"
+    else
+      echo "[RUSTFMT] Userspace workspace formatting failed" >&2
       format_status=1
     fi
     if [[ "$format_status" -ne 0 ]]; then

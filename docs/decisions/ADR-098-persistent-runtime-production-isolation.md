@@ -1,7 +1,9 @@
 # ADR-098: Persistent runtime and production isolation (AD-05+06)
 
-Status: AD-05+06 candidate pending exact-commit CI (34
-profiles, version stays `0.2.0`). NW-04 is accepted:
+Status: AD-05+06 accepted: PR #37, merged to `main`
+as `a09df2d`, version `0.2.0` (acceptance recorded by
+AD-07/ADR-099; no CI run number recorded). NW-04 is
+accepted:
 PR #36, exact-commit CI green, merged to `main` as
 `2a8cd1f`, version `0.2.0`. This package is based on
 `2a8cd1f` and bundles that acceptance record (STATUS,

@@ -3137,9 +3137,12 @@ pub(super) fn run_production<S: MemoryRegionSource>(
     // NV-02 dispatcher service: child allocation tokens live
     // here (manager lifetimes), pending requests live in the
     // context. Runs IF-clear in boot context before the next
-    // dispatch; spawn claims exactly 10 Buddy frames and
-    // builds a cloned root, reap returns exactly those 10.
-    let mut child_allocations: [Option<[Option<_>; 10]>; 7] = [const { None }; 7];
+    // dispatch; spawn claims the child's proportional
+    // Buddy frames (AD-07: 10 for a blob, tables + stack +
+    // data + segment pages for an ELF, quota-bounded) and
+    // builds a cloned root; reap returns exactly those.
+    let mut child_allocations: [Option<[Option<_>; 24]>; 7] = [const { None }; 7];
+    let mut child_frame_counts = [0u64; 7];
     let mut service = || {
         with_context(|context| {
             let Some(pending) = context.pending.take() else {
@@ -3151,35 +3154,49 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                     grants,
                     service,
                 } => {
-                    // NV-04: ELF images validate before any
-                    // frame claim; a malformed image is a
-                    // classed -EINVAL for init, never a boot
-                    // failure, and claims no Buddy frames.
-                    let elf = match elf_image_bytes(image) {
+                    // NV-04/AD-07: ELF images validate before
+                    // any frame claim; a malformed or
+                    // over-quota image is a classed rejection
+                    // for init (-EINVAL, or -ENOMEM for
+                    // quota), never a boot failure, and
+                    // claims no Buddy frames.
+                    let elf = match image_elf_bytes(image) {
                         Some(bytes) => match parse_elf(bytes) {
                             Ok(parsed) => Some((bytes, parsed)),
                             Err(error) => {
                                 context.elf_rejects += 1;
-                                context.user_frames[0].rax = (-EINVAL) as u64;
+                                context.user_frames[0].rax = (-error.errno()) as u64;
                                 serial::write_str("[RT-ELF-REJECT] image=");
                                 serial::write_dec_u64(image);
                                 serial::write_str(" class=");
                                 serial::write_str(error.as_str());
                                 serial::write_str(" errno=");
-                                serial::write_dec_u64(EINVAL as u64);
+                                serial::write_dec_u64(error.errno() as u64);
                                 serial::write_str(" frames=0\r\n");
                                 return true;
                             }
                         },
                         None => None,
                     };
+                    // AD-07 proportional allocation: tables +
+                    // stack + data page + exactly the distinct
+                    // segment pages (10 for a blob). The quota
+                    // was enforced in parse_elf; re-check the
+                    // claim here so no path can exceed it.
+                    let frames_needed = match &elf {
+                        Some((_, parsed)) => parsed.child_frames(),
+                        None => BLOB_CHILD_FRAMES,
+                    };
+                    if frames_needed > PROCESS_FRAME_QUOTA {
+                        return false;
+                    }
                     let buddy_before = match manager.audit() {
                         Ok(accounting) => accounting.free_frames(),
                         Err(_) => return false,
                     };
-                    let mut allocations: [Option<_>; 10] = [const { None }; 10];
-                    let mut frames = [0u64; 10];
-                    for index in 0..10 {
+                    let mut allocations: [Option<_>; 24] = [const { None }; 24];
+                    let mut frames = [0u64; 24];
+                    for index in 0..frames_needed as usize {
                         let allocation = match manager.allocate(0, None) {
                             Ok(Some(allocation)) => allocation,
                             _ => return false,
@@ -3207,8 +3224,63 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                     if slot == 0 || slot > 7 {
                         return false;
                     }
-                    let [croot, cpdpt, cpd, cpt, ccode, cdata, cs0, cs1, cs2, cs3] = frames;
-                    let cstacks = [cs0, cs1, cs2, cs3];
+                    let [croot, cpdpt, cpd, cpt] = [frames[0], frames[1], frames[2], frames[3]];
+                    // Leaf plan: (VA, frame, PTE flags). Blob
+                    // children keep the code/data/stack shape;
+                    // ELF children map exactly their segment
+                    // pages (W^X per segment), the data page
+                    // when no segment covers it, and the stack.
+                    let mut leaves = [(0u64, 0u64, 0u64); 20];
+                    let mut leaf_count = 0usize;
+                    let mut next_frame = 4usize;
+                    let mut data_frame = 0u64;
+                    let mut stack_frames = [0u64; 4];
+                    if let Some((_, parsed)) = &elf {
+                        let mut page_index = 0u64;
+                        while let Some((page, flags)) = parsed.page_at(page_index) {
+                            let pte = if flags & 0x1 != 0 {
+                                0x5
+                            } else if flags & 0x2 != 0 {
+                                0x7 | NX
+                            } else {
+                                0x5 | NX
+                            };
+                            leaves[leaf_count] = (page, frames[next_frame], pte);
+                            if page == DATA_VA {
+                                data_frame = frames[next_frame];
+                            }
+                            leaf_count += 1;
+                            next_frame += 1;
+                            page_index += 1;
+                        }
+                        if data_frame == 0 {
+                            data_frame = frames[next_frame];
+                            leaves[leaf_count] = (DATA_VA, data_frame, 0x7 | NX);
+                            leaf_count += 1;
+                            next_frame += 1;
+                        }
+                    } else {
+                        leaves[leaf_count] = (CODE_VA, frames[next_frame], 0x5);
+                        leaf_count += 1;
+                        next_frame += 1;
+                        data_frame = frames[next_frame];
+                        leaves[leaf_count] = (DATA_VA, data_frame, 0x7 | NX);
+                        leaf_count += 1;
+                        next_frame += 1;
+                    }
+                    for page in 0..4usize {
+                        stack_frames[page] = frames[next_frame];
+                        leaves[leaf_count] = (
+                            STACK_BASE + page as u64 * PAGE_BYTES,
+                            stack_frames[page],
+                            0x7 | NX,
+                        );
+                        leaf_count += 1;
+                        next_frame += 1;
+                    }
+                    if next_frame as u64 != frames_needed {
+                        return false;
+                    }
                     for index in 0..512u64 {
                         let value = if index >= 256 {
                             hhdm_read_u64(hhdm_offset, production_root, index * 8)
@@ -3220,36 +3292,44 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                     hhdm_write_u64(hhdm_offset, croot, 0, cpdpt | 0x7);
                     hhdm_write_u64(hhdm_offset, cpdpt, 0, cpd | 0x7);
                     hhdm_write_u64(hhdm_offset, cpd, 2 * 8, cpt | 0x7);
-                    hhdm_write_u64(hhdm_offset, cpt, 0, ccode | 0x5);
-                    hhdm_write_u64(hhdm_offset, cpt, 8, cdata | 0x7 | NX);
                     hhdm_write_u64(hhdm_offset, cpt, 2 * 8, 1 << 9);
-                    for (page, physical) in cstacks.into_iter().enumerate() {
-                        hhdm_write_u64(
-                            hhdm_offset,
-                            cpt,
-                            (3 + page) as u64 * 8,
-                            physical | 0x7 | NX,
-                        );
+                    for (va, physical, flags) in leaves[..leaf_count].iter().copied() {
+                        let index = (va - WINDOW_BASE) / PAGE_BYTES;
+                        if index >= 512 {
+                            return false;
+                        }
+                        hhdm_write_u64(hhdm_offset, cpt, index * 8, physical | flags);
                     }
-                    if let Some((bytes, parsed)) = elf {
-                        // Segment copy into the claimed code /
-                        // data frames (zeroed above, so the
-                        // memsz tail is bss). Placement was
-                        // validated by parse_elf.
+                    if let Some((bytes, parsed)) = &elf {
+                        // Segment copy page by page into the
+                        // claimed frames (zeroed above, so
+                        // the memsz tail is bss). Placement
+                        // and quota were validated by parse_elf.
                         for segment in parsed.segments.iter().filter_map(|s| *s) {
-                            let (frame, page_base) = if segment.vaddr < DATA_VA {
-                                (ccode, CODE_VA)
-                            } else {
-                                (cdata, DATA_VA)
-                            };
-                            // SAFETY: claimed frame via HHDM;
-                            // source is the embedded image table.
-                            unsafe {
-                                core::ptr::copy_nonoverlapping(
-                                    bytes.as_ptr().add(segment.offset as usize),
-                                    (hhdm_offset + frame + (segment.vaddr - page_base)) as *mut u8,
-                                    segment.filesz as usize,
-                                );
+                            let mut done = 0u64;
+                            while done < segment.filesz {
+                                let va = segment.vaddr + done;
+                                let page = va & !0xfff;
+                                let offset = va - page;
+                                let chunk =
+                                    core::cmp::min(PAGE_BYTES - offset, segment.filesz - done);
+                                let Some((_, frame, _)) = leaves[..leaf_count]
+                                    .iter()
+                                    .copied()
+                                    .find(|(leaf_va, _, _)| *leaf_va == page)
+                                else {
+                                    return false;
+                                };
+                                // SAFETY: claimed frame via HHDM;
+                                // source is the embedded image.
+                                unsafe {
+                                    core::ptr::copy_nonoverlapping(
+                                        bytes.as_ptr().add((segment.offset + done) as usize),
+                                        (hhdm_offset + frame + offset) as *mut u8,
+                                        chunk as usize,
+                                    );
+                                }
+                                done += chunk;
                             }
                         }
                     }
@@ -3300,11 +3380,11 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                         if elf.is_none() {
                             core::ptr::copy_nonoverlapping(
                                 blob_start as *const u8,
-                                (hhdm_offset + ccode) as *mut u8,
+                                (hhdm_offset + leaves[0].1) as *mut u8,
                                 blob_len,
                             );
                         }
-                        for physical in cstacks {
+                        for physical in stack_frames {
                             core::ptr::write_bytes(
                                 (hhdm_offset + physical) as *mut u8,
                                 STACK_FILL,
@@ -3312,14 +3392,10 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                             );
                         }
                     }
-                    hhdm_write_u64(hhdm_offset, cdata, 0, process_magic(pid));
-                    hhdm_write_u64(hhdm_offset, cdata, 8, pid);
-                    hhdm_write_u64(hhdm_offset, cs0, 0, CANARY);
-                    for (va, physical, flags) in [
-                        (CODE_VA, ccode, 0x5u64),
-                        (DATA_VA, cdata, 0x7 | NX),
-                        (STACK_BASE, cs0, 0x7 | NX),
-                    ] {
+                    hhdm_write_u64(hhdm_offset, data_frame, 0, process_magic(pid));
+                    hhdm_write_u64(hhdm_offset, data_frame, 8, pid);
+                    hhdm_write_u64(hhdm_offset, stack_frames[0], 0, CANARY);
+                    for (va, physical, flags) in leaves[..leaf_count].iter().copied() {
                         match walk_leaf(hhdm_offset, croot, va) {
                             Some(entry) if entry == physical | flags => {}
                             _ => return false,
@@ -3336,12 +3412,13 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                         return false;
                     }
                     child_allocations[slot - 1] = Some(allocations);
+                    child_frame_counts[slot - 1] = frames_needed;
 
                     context.slot_pid[slot] = pid;
                     context.ipc.claim_receivers(pid, grants);
                     context.user_roots[slot] = croot;
                     context.user_frames[slot] = UserFrame::first_entry_preempt(pid);
-                    if let Some((_, parsed)) = elf {
+                    if let Some((_, parsed)) = &elf {
                         // ELF entry ABI v1: rip = e_entry, the
                         // rest of first_entry_preempt (rsp, rdi
                         // pid, rsi magic) is unchanged.
@@ -3354,7 +3431,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                         Ok(accounting) => accounting.free_frames(),
                         Err(_) => return false,
                     };
-                    if buddy_before - buddy_after != 10 {
+                    if buddy_before - buddy_after != frames_needed {
                         return false;
                     }
                     serial::write_str("[RT-SPAWN] pid=");
@@ -3365,7 +3442,9 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                     serial::write_dec_u64(slot as u64);
                     serial::write_str(" root=");
                     serial::write_hex_u64(croot);
-                    serial::write_str(" frames=10 buddy_free_before=");
+                    serial::write_str(" frames=");
+                    serial::write_dec_u64(frames_needed);
+                    serial::write_str(" buddy_free_before=");
                     serial::write_dec_u64(buddy_before);
                     serial::write_str(" buddy_free_after=");
                     serial::write_dec_u64(buddy_after);
@@ -3411,7 +3490,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                         serial::write_dec_u64(now);
                         serial::write_str("\r\n");
                     }
-                    if let Some((bytes, parsed)) = elf {
+                    if let Some((bytes, parsed)) = &elf {
                         serial::write_str("[RT-ELF-LOAD] pid=");
                         serial::write_dec_u64(pid);
                         serial::write_str(" image=");
@@ -3426,7 +3505,11 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                         serial::write_dec_u64(parsed.memsz_total());
                         serial::write_str(" checksum=");
                         serial::write_hex_u64(checksum_fnv1a64(bytes));
-                        serial::write_str(" frames=10\r\n");
+                        serial::write_str(" pages=");
+                        serial::write_dec_u64(parsed.page_count());
+                        serial::write_str(" frames=");
+                        serial::write_dec_u64(frames_needed);
+                        serial::write_str("\r\n");
                     }
                     true
                 }
@@ -3451,7 +3534,12 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                     let Some(allocations) = child_allocations[slot - 1].take() else {
                         return false;
                     };
-                    for allocation in allocations {
+                    let frames_freed = child_frame_counts[slot - 1];
+                    if frames_freed == 0 || frames_freed > PROCESS_FRAME_QUOTA {
+                        return false;
+                    }
+                    child_frame_counts[slot - 1] = 0;
+                    for allocation in allocations.into_iter().take(frames_freed as usize) {
                         let Some(allocation) = allocation else {
                             return false;
                         };
@@ -3470,7 +3558,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                         Ok(accounting) => accounting.free_frames(),
                         Err(_) => return false,
                     };
-                    if buddy_after - buddy_before != 10 {
+                    if buddy_after - buddy_before != frames_freed {
                         return false;
                     }
                     serial::write_str("[RT-REAP] pid=");
@@ -3479,7 +3567,9 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                     serial::write_dec_u64(status);
                     serial::write_str(" slot=");
                     serial::write_dec_u64(slot as u64);
-                    serial::write_str(" frames=10 buddy_free_before=");
+                    serial::write_str(" frames=");
+                    serial::write_dec_u64(frames_freed);
+                    serial::write_str(" buddy_free_before=");
                     serial::write_dec_u64(buddy_before);
                     serial::write_str(" buddy_free_after=");
                     serial::write_dec_u64(buddy_after);

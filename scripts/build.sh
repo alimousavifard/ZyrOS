@@ -10,6 +10,10 @@ command -v rustup >/dev/null 2>&1 || {
 }
 
 rustup target add x86_64-unknown-none
+# AD-07: build the independent userspace workspace first;
+# the kernel build also rebuilds/embeds it via build.rs,
+# so every CI kernel build carries the hello image.
+bash scripts/build-userspace.sh
 cargo build --locked --release
 
 echo

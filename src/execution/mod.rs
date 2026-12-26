@@ -73,18 +73,35 @@ use crate::process::{
     validate_frame_range, validate_write_range, write_page_span, Expectations, IpcError, IpcTable,
     LineDiscipline, LineEvent, OperatorState, PreemptSnapshot, ProcessState, ProcessTable,
     ServiceAction, ServiceError, SpawnError, SpawnState, SpawnTable, Supervisor, UserEvent,
-    UserFrame, WriteRangeError, CHAN_CONSOLE_IN, CHAN_CONSOLE_OUT, CODE_VA, CONSOLE_INJECTED,
-    DATA_VA, EAGAIN, EBUSY, ECHILD, EFAULT, EINVAL, ENOENT, ENOSYS, EPERM, EPIPE, ESRCH,
-    EXPECTED_BLOCKER_MASK, EXPECTED_EXIT_CODE, EXTRA_VA, GRANT_NET, GUARD_VA, IMAGE_CONSOLE,
-    IMAGE_NET, IMAGE_PING, IMAGE_PONG, IMAGE_WAITER, IPC_MSG_BYTES, KILL_SIGNAL, POWER_REBOOT,
-    POWER_SHUTDOWN, PREEMPT_MIN, QUANTUM_TICKS, SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP,
-    STORE_READ_NOTE, STORE_WRITE_NOTE, SYS_EXIT, SYS_GETPID, SYS_KILL, SYS_NET_MAC, SYS_NET_RECV,
-    SYS_NET_SEND, SYS_NET_STATUS, SYS_NODE, SYS_OPCMD, SYS_POWER, SYS_RECV, SYS_SEND, SYS_SLEEP,
-    SYS_SPAWN, SYS_STORE, SYS_SVC_STATUS, SYS_WAIT, SYS_WRITE, SYS_YIELD, WAIT_KILL_BASE,
-    WINDOW_END,
+    UserFrame, WriteRangeError, BLOB_CHILD_FRAMES, CHAN_CONSOLE_IN, CHAN_CONSOLE_OUT, CODE_VA,
+    CONSOLE_INJECTED, DATA_VA, EAGAIN, EBUSY, ECHILD, EFAULT, EINVAL, ENOENT, ENOSYS, EPERM, EPIPE,
+    ESRCH, EXPECTED_BLOCKER_MASK, EXPECTED_EXIT_CODE, EXTRA_VA, GRANT_NET, GUARD_VA, IMAGE_CONSOLE,
+    IMAGE_HELLO, IMAGE_NET, IMAGE_PING, IMAGE_PONG, IMAGE_WAITER, IPC_MSG_BYTES, KILL_SIGNAL,
+    POWER_REBOOT, POWER_SHUTDOWN, PREEMPT_MIN, PROCESS_FRAME_QUOTA, QUANTUM_TICKS, SLEEP_MAX_TICKS,
+    STACK_BASE, STACK_TOP, STORE_READ_NOTE, STORE_WRITE_NOTE, SYS_EXIT, SYS_GETPID, SYS_KILL,
+    SYS_NET_MAC, SYS_NET_RECV, SYS_NET_SEND, SYS_NET_STATUS, SYS_NODE, SYS_OPCMD, SYS_POWER,
+    SYS_RECV, SYS_SEND, SYS_SLEEP, SYS_SPAWN, SYS_STORE, SYS_SVC_STATUS, SYS_WAIT, SYS_WRITE,
+    SYS_YIELD, WAIT_KILL_BASE, WINDOW_BASE, WINDOW_END,
 };
 
 const PAGE_BYTES: u64 = 4096;
+/// AD-07 (ADR-099): the independent Rust userspace program,
+/// built by the `userspace/` workspace in the kernel build
+/// script and embedded here as image 11. The hand-laid ELF
+/// fixtures stay in the process model; this one is a real
+/// compiled multi-page ELF.
+#[cfg(zyros_runtime)]
+static HELLO_ELF: &[u8] = include_bytes!(env!("ZYROS_HELLO_ELF"));
+
+/// ELF bytes for an image id: the built Rust program plus
+/// the process model's embedded fixtures.
+#[cfg(zyros_runtime)]
+pub(super) fn image_elf_bytes(image: u64) -> Option<&'static [u8]> {
+    match image {
+        IMAGE_HELLO => Some(HELLO_ELF),
+        _ => elf_image_bytes(image),
+    }
+}
 #[cfg(feature = "qemu-unified-sched-test")]
 const PREFIX: &str = "[USCHED-";
 #[cfg(all(

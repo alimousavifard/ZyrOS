@@ -47,8 +47,14 @@ pub const STACK_TOP: u64 = STACK_BASE + STACK_BYTES;
 /// root; present-but-supervisor in B/C so B's probe faults with
 /// error 5 (present, read, user) rather than not-present.
 pub const EXTRA_VA: u64 = WINDOW_BASE + 0x8000;
-/// Exclusive end of the user window accepted by copyin validation.
-pub const WINDOW_END: u64 = WINDOW_BASE + 0x9000;
+/// Exclusive end of the user window accepted by copyin
+/// validation and ELF placement (AD-07, ADR-099): the blob
+/// code/data/guard/stack pages plus the multi-page ELF
+/// region above them, all inside the one user page table
+/// (PD index 2). The guard/stack pages stay unmappable by
+/// ELF segments; copyin still walks the caller's root and
+/// requires a writable NX leaf per spanned page.
+pub const WINDOW_END: u64 = WINDOW_BASE + 0x10_0000;
 /// Syscall gate vector (DPL3 interrupt gate).
 pub const SYSCALL_VECTOR: u64 = abi::SYSCALL_VECTOR;
 /// Page-fault vector for the scripted isolation kills.
@@ -329,6 +335,18 @@ pub const SYS_NET_MAC: u64 = abi::SYS_NET_MAC;
 /// Embedded image id (NW-03): supervised ring-3 net
 /// service (ARP + ICMP echo over the NW-02 frame pipe).
 pub const IMAGE_NET: u64 = 10;
+/// Embedded image id (AD-07): the independent Rust
+/// userspace program (`userspace/hello`, ADR-099), built
+/// by the userspace workspace as a multi-page ELF and
+/// embedded by the kernel build; spawned by init in every
+/// normal boot with the console-out send grant.
+pub const IMAGE_HELLO: u64 = 11;
+/// Embedded image id (AD-07): over-quota ELF twin whose
+/// single segment claims more mapped memory than the
+/// per-process quota, so quota rejection (`-ENOMEM`,
+/// class `quota`, no frames claimed) is proven in normal
+/// boot alongside the malformed-ELF rejection.
+pub const IMAGE_ELF_QUOTA: u64 = 12;
 /// Net-service IPC request operations (NW-03): init sends
 /// `[0xe0, op, ip0, ip1, ip2, ip3, 0, 0]` on channel 3;
 /// the service replies on channel 1.
@@ -438,6 +456,9 @@ pub const ECHILD: i64 = abi::ECHILD;
 /// Process cap reached (spawn).
 #[allow(dead_code)]
 pub const EAGAIN: i64 = abi::EAGAIN;
+/// Per-process memory quota exceeded (AD-07 ELF spawn).
+#[allow(dead_code)]
+pub const ENOMEM: i64 = abi::ENOMEM;
 /// NV-02 process cap: live + zombie user processes, init included.
 pub const MAX_PROCESSES: usize = 8;
 /// Maximum accepted write length in bytes.
@@ -625,9 +646,13 @@ pub struct Expectations {
 }
 
 /// Conjunctive authorization of a user event against the running
-/// PCB: exact RPL3 selectors, CR3 exactly the PCB root, rip inside
-/// the code page, rsp inside the stack, IF clear, and the hardware
-/// frame on the dedicated entry stack. Any mismatch is a classed
+/// PCB: exact RPL3 selectors, CR3 exactly the PCB root, rip in an
+/// executable region of the user window (the blob code page or a
+/// multi-page ELF text segment above the stack; never the data,
+/// guard or stack pages -- the guest additionally walks the
+/// caller's root and requires an executable user leaf at rip),
+/// rsp inside the stack, IF as expected, and the hardware frame
+/// on the dedicated entry stack. Any mismatch is a classed
 /// retained failure in the guest, never a silent kill.
 pub fn authorize_event(event: &UserEvent, expect: &Expectations, running_root_phys: u64) -> bool {
     (event.vector == SYSCALL_VECTOR
@@ -638,8 +663,9 @@ pub fn authorize_event(event: &UserEvent, expect: &Expectations, running_root_ph
         && event.ss == expect.user_ss
         && event.ss & 0x3 == 0x3
         && event.observed_cr3 == running_root_phys
-        && event.frame.rip >= CODE_VA
-        && event.frame.rip < CODE_VA + 0x1000
+        && event.frame.rip >= WINDOW_BASE
+        && event.frame.rip < WINDOW_END
+        && !(event.frame.rip >= DATA_VA && event.frame.rip < STACK_TOP)
         && event.frame.rsp > STACK_BASE
         && event.frame.rsp <= STACK_TOP
         && (event.frame.rflags & (1 << 9) != 0) == expect.expect_if
@@ -1424,6 +1450,8 @@ impl SpawnTable {
                 | IMAGE_SVC_OK
                 | IMAGE_WAITER
                 | IMAGE_NET
+                | IMAGE_HELLO
+                | IMAGE_ELF_QUOTA
         ) {
             return Err(SpawnError::NoEnt);
         }
@@ -1551,15 +1579,38 @@ impl SpawnTable {
 /// `parse_elf` plus the guest segment copy.
 pub const IMAGE_ELF: u64 = 6;
 pub const IMAGE_ELF_MALFORMED: u64 = 7;
-/// ELF loader caps (v0): file size, program headers, PT_LOAD
-/// segments and total mapped memory. The placement window is
-/// the existing child window: each segment lies inside the
-/// code page (RX) or the data page (RW/NX), so a child still
-/// claims exactly 10 Buddy frames.
-pub const ELF_MAX_FILE_BYTES: usize = 8192;
+/// ELF loader caps: file size, program headers and PT_LOAD
+/// segments. AD-07 (ADR-099) widens placement from the two
+/// blob pages to the whole user window (guard/stack pages
+/// excluded) so a segment may span many pages, and replaces
+/// the flat mapped-memory cap with a per-process quota:
+/// total segment `memsz`, distinct segment pages, and the
+/// resulting child frame claim are all quota-checked before
+/// any frame is claimed. Allocation is proportional: a
+/// child claims its page tables, its stack, the data page
+/// (magic/pid slots, when no segment covers it) and exactly
+/// the distinct pages its segments cover -- 10 frames for a
+/// blob or the hand-laid ELF, more for a multi-page Rust
+/// program, never a flat reservation.
+pub const ELF_MAX_FILE_BYTES: usize = 65536;
 pub const ELF_MAX_PHDRS: usize = 8;
 pub const ELF_MAX_SEGMENTS: usize = 4;
-pub const ELF_MAX_MEM_BYTES: u64 = 8192;
+/// Per-process quota: total mapped segment bytes.
+pub const ELF_QUOTA_MEM_BYTES: u64 = 32768;
+/// Per-process quota: distinct mapped segment pages.
+pub const ELF_QUOTA_PAGES: u64 = 15;
+/// Per-process quota: total Buddy frames one child may
+/// claim (tables + stack + data page + segment pages).
+pub const PROCESS_FRAME_QUOTA: u64 = 24;
+/// Frames every child claims for its cloned page tables
+/// (root, PDPT, PD, PT).
+pub const PROCESS_TABLE_FRAMES: u64 = 4;
+/// Frames every child claims for its user stack.
+pub const PROCESS_STACK_FRAMES: u64 = 4;
+/// Frames a blob child claims: tables + code + data +
+/// stack. The proportional identity every spawn/reap pair
+/// is audited against.
+pub const BLOB_CHILD_FRAMES: u64 = PROCESS_TABLE_FRAMES + PROCESS_STACK_FRAMES + 2;
 /// Exit code the embedded ELF workload computes (sum 1..=8,
 /// plus 6) after getpid and a console write.
 #[allow(dead_code)]
@@ -1606,10 +1657,14 @@ pub enum ElfError {
     /// Entry point outside the file-backed part of an
     /// executable segment.
     Entry,
-    /// Segment outside the code/data placement pages, an
-    /// executable segment outside the code page, or a writable
-    /// segment outside the data page.
+    /// Segment outside the user window, overlapping the
+    /// guard/stack pages or the reserved data-page slots,
+    /// or two segments sharing a page with different flags.
     Placement,
+    /// Mapped memory, segment pages or the resulting frame
+    /// claim above the per-process quota (AD-07). The one
+    /// `-ENOMEM` rejection; every other class is `-EINVAL`.
+    Quota,
 }
 
 impl ElfError {
@@ -1630,6 +1685,16 @@ impl ElfError {
             Self::Overlap => "overlap",
             Self::Entry => "entry",
             Self::Placement => "placement",
+            Self::Quota => "quota",
+        }
+    }
+
+    /// Spawn errno for this class: quota is `-ENOMEM`,
+    /// every other rejection is `-EINVAL`.
+    pub const fn errno(self) -> i64 {
+        match self {
+            Self::Quota => ENOMEM,
+            _ => EINVAL,
         }
     }
 }
@@ -1674,6 +1739,93 @@ impl ElfImage {
             .map(|segment| segment.memsz)
             .sum()
     }
+
+    /// Distinct pages the segments cover (AD-07): a
+    /// multi-page segment contributes every page it spans,
+    /// a page shared by two segments counts once.
+    pub fn page_count(&self) -> u64 {
+        elf_page_count(&self.segments, self.segment_count)
+    }
+
+    /// The `index`-th distinct segment page as
+    /// (page base VA, segment flags), in segment order.
+    /// The guest claims and maps exactly these pages.
+    pub fn page_at(&self, index: u64) -> Option<(u64, u32)> {
+        let mut seen = 0u64;
+        for (position, segment) in self
+            .segments
+            .iter()
+            .filter_map(|segment| *segment)
+            .enumerate()
+        {
+            let first = segment.vaddr & !0xfff;
+            let last = (segment.vaddr + segment.memsz - 1) & !0xfff;
+            let mut page = first;
+            loop {
+                if !elf_page_seen_before(&self.segments, position, page) {
+                    if seen == index {
+                        return Some((page, segment.flags));
+                    }
+                    seen += 1;
+                }
+                if page == last {
+                    break;
+                }
+                page += 4096;
+            }
+        }
+        None
+    }
+
+    /// Buddy frames this image's child claims (AD-07
+    /// proportional allocation): page tables + stack +
+    /// the data page when no segment covers it + distinct
+    /// segment pages. Quota-checked in `parse_elf`.
+    pub fn child_frames(&self) -> u64 {
+        let data_covered = self
+            .segments
+            .iter()
+            .filter_map(|segment| *segment)
+            .any(|segment| {
+                segment.vaddr & !0xfff <= DATA_VA
+                    && DATA_VA <= (segment.vaddr + segment.memsz - 1) & !0xfff
+            });
+        PROCESS_TABLE_FRAMES + PROCESS_STACK_FRAMES + u64::from(!data_covered) + self.page_count()
+    }
+}
+
+/// True when an earlier segment (program-header order)
+/// already covers `page`, so distinct-page accounting
+/// counts a shared page once, under the first segment's
+/// flags (a flags conflict is a placement rejection).
+fn elf_page_seen_before(
+    segments: &[Option<ElfSegment>; ELF_MAX_SEGMENTS],
+    current_position: usize,
+    page: u64,
+) -> bool {
+    for segment in segments
+        .iter()
+        .filter_map(|segment| *segment)
+        .take(current_position)
+    {
+        if segment.vaddr & !0xfff <= page && page <= (segment.vaddr + segment.memsz - 1) & !0xfff {
+            return true;
+        }
+    }
+    false
+}
+
+fn elf_page_count(segments: &[Option<ElfSegment>; ELF_MAX_SEGMENTS], segment_count: usize) -> u64 {
+    let image = ElfImage {
+        entry: 0,
+        segments: *segments,
+        segment_count,
+    };
+    let mut count = 0u64;
+    while image.page_at(count).is_some() {
+        count += 1;
+    }
+    count
 }
 
 fn elf_u16(bytes: &[u8], offset: usize) -> u16 {
@@ -1696,9 +1848,14 @@ fn elf_u64(bytes: &[u8], offset: usize) -> u64 {
 }
 
 /// Parse and validate a static, non-PIE ELF64 x86-64 image.
-/// Pure and allocation-free: the guest copies each segment's
-/// file bytes into the already-claimed code/data frame at
-/// `vaddr - page_base` and zeroes the memsz tail (bss).
+/// Pure and allocation-free: the guest claims exactly the
+/// distinct segment pages (plus tables, stack and the data
+/// page), copies each segment's file bytes into the claimed
+/// frames and zeroes the memsz tail (bss). Validation order
+/// is fixed: header classes, per-segment classes, quota,
+/// overlap, placement, entry -- so an over-quota image is
+/// classed `quota` even when its span would also fail
+/// placement, and no rejection claims a frame.
 pub fn parse_elf(bytes: &[u8]) -> Result<ElfImage, ElfError> {
     if bytes.len() < 64 || bytes.len() > ELF_MAX_FILE_BYTES {
         return Err(ElfError::Size);
@@ -1783,15 +1940,27 @@ pub fn parse_elf(bytes: &[u8]) -> Result<ElfImage, ElfError> {
         if align > 1 && segment.vaddr % align != segment.offset % align {
             return Err(ElfError::Segment);
         }
-        mem_total += segment.memsz;
-        if mem_total > ELF_MAX_MEM_BYTES {
-            return Err(ElfError::Segment);
-        }
+        mem_total = mem_total.saturating_add(segment.memsz);
         segments[segment_count] = Some(segment);
         segment_count += 1;
     }
     if segment_count == 0 {
         return Err(ElfError::PhdrType);
+    }
+    // AD-07 per-process quota, before overlap/placement:
+    // mapped bytes, distinct pages and the proportional
+    // frame claim must all fit, or the spawn is a classed
+    // `-ENOMEM` with no frame claimed.
+    let candidate = ElfImage {
+        entry,
+        segments,
+        segment_count,
+    };
+    if mem_total > ELF_QUOTA_MEM_BYTES
+        || candidate.page_count() > ELF_QUOTA_PAGES
+        || candidate.child_frames() > PROCESS_FRAME_QUOTA
+    {
+        return Err(ElfError::Quota);
     }
     for left in 0..segment_count {
         for right in left + 1..segment_count {
@@ -1803,20 +1972,36 @@ pub fn parse_elf(bytes: &[u8]) -> Result<ElfImage, ElfError> {
         }
     }
     for segment in segments.iter().filter_map(|segment| *segment) {
-        let in_code = segment.vaddr >= CODE_VA && segment.vaddr + segment.memsz <= DATA_VA;
-        let in_data = segment.vaddr >= DATA_VA && segment.vaddr + segment.memsz <= GUARD_VA;
-        // The first 16 data-page bytes are the reserved
-        // magic/pid slots the guest writes after loading.
-        let in_data = in_data && segment.vaddr >= DATA_VA + 16;
-        let placed = if segment.flags & 0x1 != 0 {
-            in_code
-        } else if segment.flags & 0x2 != 0 {
-            in_data
-        } else {
-            in_code || in_data
-        };
+        let end = segment.vaddr + segment.memsz;
+        // AD-07 placement: anywhere in the user window
+        // except the guard/stack pages, which stay the
+        // loader's, and except the first 16 data-page
+        // bytes (the reserved magic/pid slots the guest
+        // writes after loading). A segment may span many
+        // pages; W^X was already enforced per segment.
+        let placed = segment.vaddr >= WINDOW_BASE
+            && end <= WINDOW_END
+            && (end <= GUARD_VA || segment.vaddr >= STACK_TOP)
+            && (end <= DATA_VA || segment.vaddr >= DATA_VA + 16)
+            && (segment.flags & 0x1 == 0 || end <= DATA_VA || segment.vaddr >= GUARD_VA);
         if !placed {
             return Err(ElfError::Placement);
+        }
+    }
+    // Two segments sharing a page must agree on its flags:
+    // one leaf carries one permission set, so a conflict
+    // is a placement rejection, never a silent widening.
+    for left in 0..segment_count {
+        for right in left + 1..segment_count {
+            let a = segments[left].unwrap();
+            let b = segments[right].unwrap();
+            let a_first = a.vaddr & !0xfff;
+            let a_last = (a.vaddr + a.memsz - 1) & !0xfff;
+            let b_first = b.vaddr & !0xfff;
+            let b_last = (b.vaddr + b.memsz - 1) & !0xfff;
+            if a_first <= b_last && b_first <= a_last && a.flags != b.flags {
+                return Err(ElfError::Placement);
+            }
         }
     }
     let entry_ok = segments
@@ -1849,6 +2034,11 @@ pub fn elf_image_bytes(image: u64) -> Option<&'static [u8]> {
     match image {
         IMAGE_ELF => Some(&ELF_WORKLOAD_IMAGE),
         IMAGE_ELF_MALFORMED => Some(&ELF_MALFORMED_IMAGE),
+        IMAGE_ELF_QUOTA => Some(&ELF_QUOTA_IMAGE),
+        // IMAGE_HELLO bytes are built by the userspace
+        // workspace and embedded by the kernel build; the
+        // guest resolves them beside this table so this
+        // model stays standalone-host-testable.
         _ => None,
     }
 }
@@ -1927,6 +2117,26 @@ pub static ELF_MALFORMED_IMAGE: [u8; 535] = [
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x46, 0x4c, 0x45, 0x53, 0x4f, 0x52, 0x59, 0x5a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x65, 0x6c, 0x66, 0x2d, 0x6f, 0x6b, 0x0a,
+];
+
+/// Over-quota twin (image 12, AD-07): one RX segment at
+/// 0x410000 claiming 40,000 mapped bytes against the
+/// 32,768-byte per-process quota. Spawn must reject it
+/// classed `quota` (`-ENOMEM`) before any frame claim;
+/// init survives and spawns the Rust hello program next.
+pub static ELF_QUOTA_IMAGE: [u8; 192] = [
+    0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x02, 0x00, 0x3e, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x38, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x01, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, 0xb0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x9c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x31, 0xc0, 0x31, 0xff, 0xcd, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
 
 /// NV-03 bounded directed-channel IPC model (ADR-088). Pure and
@@ -3203,7 +3413,7 @@ mod tests {
         assert_eq!((ENOSYS, EFAULT, EINVAL), (38, 14, 22));
         assert_eq!(STACK_TOP, 0x40_7000);
         assert_eq!(EXTRA_VA, 0x40_8000);
-        assert_eq!(WINDOW_END, 0x40_9000);
+        assert_eq!(WINDOW_END, 0x50_0000);
         assert_ne!(process_magic(1), process_magic(2));
     }
 
@@ -3460,6 +3670,16 @@ mod tests {
         }
         // Wrong running root (another process's root) rejects.
         assert!(!authorize_event(&event(), &e, 0x20000));
+        // AD-07: a multi-page ELF text rip above the stack
+        // authorizes; guard/stack/data rips never do.
+        let mut ev = event();
+        ev.frame.rip = 0x410000;
+        assert!(authorize_event(&ev, &e, 0x10000));
+        for rip in [DATA_VA, GUARD_VA, STACK_BASE, WINDOW_END] {
+            let mut ev = event();
+            ev.frame.rip = rip;
+            assert!(!authorize_event(&ev, &e, 0x10000));
+        }
     }
 
     #[test]
@@ -3870,12 +4090,19 @@ mod tests {
         assert_eq!(ElfError::Wx.as_str(), "wx");
         assert!(elf_image_bytes(IMAGE_ELF).is_some());
         assert!(elf_image_bytes(IMAGE_ELF_MALFORMED).is_some());
+        assert!(elf_image_bytes(IMAGE_ELF_QUOTA).is_some());
         assert!(elf_image_bytes(IMAGE_PING).is_none());
-        // Spawn table knows both ELF ids; rejection is the
+        // The hand-laid ELF claims the blob identity:
+        // tables + stack + code/data pages = 10 frames.
+        assert_eq!(image.page_count(), 2);
+        assert_eq!(image.child_frames(), BLOB_CHILD_FRAMES);
+        // Spawn table knows every ELF id; rejection is the
         // loader's, not -ENOENT.
         let table = SpawnTable::new();
         assert_eq!(table.check_spawn(IMAGE_ELF, 1), Ok(()));
         assert_eq!(table.check_spawn(IMAGE_ELF_MALFORMED, 0), Ok(()));
+        assert_eq!(table.check_spawn(IMAGE_HELLO, 1), Ok(()));
+        assert_eq!(table.check_spawn(IMAGE_ELF_QUOTA, 0), Ok(()));
     }
 
     #[test]
@@ -3963,6 +4190,60 @@ mod tests {
         mutated[120..124].copy_from_slice(&0u32.to_le_bytes());
         let image = parse_elf(&mutated).unwrap();
         assert_eq!(image.segment_count, 1);
+    }
+
+    #[test]
+    fn elf_multi_page_quota_and_proportional_frames() {
+        // AD-07: the over-quota twin rejects classed quota
+        // (-ENOMEM), before placement would also fail.
+        assert_eq!(parse_elf(&ELF_QUOTA_IMAGE), Err(ElfError::Quota));
+        assert_eq!(ElfError::Quota.as_str(), "quota");
+        assert_eq!(ElfError::Quota.errno(), ENOMEM);
+        assert_eq!(ElfError::Wx.errno(), EINVAL);
+        // The same image inside quota is a valid multi-page
+        // segment: 20,000 bytes at 0x410000 spans 5 pages,
+        // and the child claims tables + stack + data page
+        // + 5 segment pages = 14 frames, proportionally.
+        let mut mutated = ELF_QUOTA_IMAGE;
+        mutated[104..112].copy_from_slice(&20000u64.to_le_bytes());
+        let image = parse_elf(&mutated).unwrap();
+        assert_eq!(image.segment_count, 1);
+        assert_eq!(image.page_count(), 5);
+        assert_eq!(image.child_frames(), 14);
+        assert_eq!(image.page_at(0), Some((0x410000, 5)));
+        assert_eq!(image.page_at(4), Some((0x414000, 5)));
+        assert_eq!(image.page_at(5), None);
+        // Exactly at the byte quota passes; one byte over
+        // is quota, not placement.
+        let mut mutated = ELF_QUOTA_IMAGE;
+        mutated[104..112].copy_from_slice(&ELF_QUOTA_MEM_BYTES.to_le_bytes());
+        assert!(parse_elf(&mutated).is_ok());
+        let mut mutated = ELF_QUOTA_IMAGE;
+        mutated[104..112].copy_from_slice(&(ELF_QUOTA_MEM_BYTES + 1).to_le_bytes());
+        assert_eq!(parse_elf(&mutated), Err(ElfError::Quota));
+        // Placement: a segment overlapping the guard/stack
+        // pages or the reserved data slots rejects, while
+        // the same span above the stack is placed.
+        let mut mutated = ELF_QUOTA_IMAGE;
+        mutated[104..112].copy_from_slice(&8192u64.to_le_bytes());
+        mutated[80..88].copy_from_slice(&GUARD_VA.to_le_bytes());
+        mutated[24..32].copy_from_slice(&GUARD_VA.to_le_bytes());
+        assert_eq!(parse_elf(&mutated), Err(ElfError::Placement));
+        let mut mutated = ELF_QUOTA_IMAGE;
+        mutated[104..112].copy_from_slice(&4096u64.to_le_bytes());
+        mutated[80..88].copy_from_slice(&DATA_VA.to_le_bytes());
+        mutated[24..32].copy_from_slice(&DATA_VA.to_le_bytes());
+        assert_eq!(parse_elf(&mutated), Err(ElfError::Placement));
+        // Shared page, conflicting flags: move the hand-laid
+        // data segment onto the text page's second half as
+        // RW (overlap-free ranges, one shared page).
+        let mut mutated = ELF_WORKLOAD_IMAGE;
+        mutated[128..136].copy_from_slice(&0x200u64.to_le_bytes());
+        mutated[136..144].copy_from_slice(&(CODE_VA + 0x800).to_le_bytes());
+        mutated[168..176].copy_from_slice(&1u64.to_le_bytes());
+        // Text memsz ends at CODE_VA + 0x13b, so ranges do
+        // not overlap but both cover the code page.
+        assert_eq!(parse_elf(&mutated), Err(ElfError::Placement));
     }
 
     #[test]

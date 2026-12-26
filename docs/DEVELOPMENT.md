@@ -85,7 +85,7 @@ snapshot as `zyros-c1-3-18-full-source-with-platform-lock`.
 python3 scripts/check_cargo_licenses.py
 ```
 
-The audit reads resolved metadata from both locked workspaces and applies
+The audit reads resolved metadata from all locked workspaces (kernel, hosted platform, userspace) and applies
 `license-policy.toml`. Missing, malformed, copyleft, or unrecognized license
 expressions fail closed and require manual review. The report is written to
 `build/dependency-license-report.txt`.
@@ -333,6 +333,12 @@ clone, review the file list, and never overwrite a dirty working tree.
 
 ## 9. Acceptance and reporting
 
+The AD-07 userspace workspace builds standalone with
+`bash scripts/build-userspace.sh` (explicit `RUSTFLAGS`, because the root
+`.cargo/config.toml` carries kernel-only flags); the kernel `build.rs`
+also builds and embeds `zyros-hello` as image 11 in every non-isolated
+runtime build, so no CI step change is needed.
+
 Report only tests that actually ran. Distinguish source/static checks, host
 unit tests, freestanding compilation, ELF validation, ISO generation, each
 QEMU profile, dependency license audit, and exact-commit GitHub Actions result.
@@ -341,8 +347,8 @@ A feature is not accepted merely because it compiles or an ISO was uploaded.
 
 ## Rust formatting policy
 
-Both independent Cargo workspaces are now required to pass strict formatting
-checks in CI:
+All independent Cargo workspaces (kernel, hosted platform, userspace) are
+required to pass strict formatting checks in CI:
 
 ```bash
 bash scripts/format-rust-workspaces.sh --check

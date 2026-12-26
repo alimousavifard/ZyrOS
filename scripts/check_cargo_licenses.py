@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Audit resolved Cargo package SPDX expressions in both ZyrOS workspaces.
+"""Audit resolved Cargo package SPDX expressions in all ZyrOS workspaces.
 
 The report is written even when Cargo metadata fails, so CI artifacts preserve
 the exact workspace and stderr that prevented the dependency audit.
@@ -18,7 +18,8 @@ from pathlib import Path
 from license_policy import expression_is_allowed, resolve_package_license
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKSPACES = (ROOT / "Cargo.toml", ROOT / "platform" / "Cargo.toml")
+WORKSPACES = (ROOT / "Cargo.toml", ROOT / "platform" / "Cargo.toml",
+              ROOT / "userspace" / "Cargo.toml")
 
 
 def metadata_for(manifest: Path) -> dict:
@@ -85,7 +86,9 @@ def audit() -> tuple[list[str], list[str]]:
     seen: set[tuple[str, str, str]] = set()
 
     for manifest in WORKSPACES:
-        workspace_name = "Kernel" if manifest.parent == ROOT else "Hosted Platform"
+        workspace_name = ("Kernel" if manifest.parent == ROOT
+                          else "Userspace" if manifest.parent.name == "userspace"
+                          else "Hosted Platform")
         lines.append(f"[{workspace_name} workspace]")
         try:
             metadata = metadata_for(manifest)

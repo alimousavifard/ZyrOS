@@ -165,8 +165,12 @@ AD-05+06 (ADR-098), persistent runtime and
 production isolation — no kernel test workers, no
 tick/dispatch cap and a progress watchdog in the
 default serial boot, with the demo kept as the
-bounded exact-counter validation scenario — is the
-next candidate and awaits exact-commit CI.
+bounded exact-counter validation scenario — is
+accepted: PR #37, merged as `a09df2d`.
+AD-07 (ADR-099), the first independent Rust
+userspace program with a multi-page ELF loader,
+per-process quota and proportional allocation, is
+the next candidate and awaits exact-commit CI.
 
 At the Run 370 baseline, the 480,304-byte production ELF had
 1,425,408 allocated NOBITS bytes.

@@ -1,6 +1,7 @@
 # Rust build outputs
 /target/
 /platform/target/
+/userspace/target/
 /build/
 
 # Downloaded bootloader binaries (fetched and checksum-verified by script)

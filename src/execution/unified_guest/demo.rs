@@ -4,7 +4,7 @@ use super::*;
 pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
     let table = &context.table;
     let clean = table.is_clean_production(ticks, context.net_dev.present())
-        && context.getpid == 32
+        && context.getpid == 33
         && context.init_syscalls == um::PROD_INIT_SYSCALLS_TOTAL
         && context.syscalls
             == if context.net_dev.present() {
@@ -12,13 +12,13 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
             } else {
                 um::PROD_SYSCALLS_TOTAL_ABSENT
             }
-        && context.spawn_ok == 31
+        && context.spawn_ok == 32
         && context.spawn_enoent == 1
         && context.spawn_eagain == 2
-        && context.wait_ok == 31
+        && context.wait_ok == 32
         && context.wait_echild == 1
-        && context.reaps == 31
-        && context.child_exits == 24
+        && context.reaps == 32
+        && context.child_exits == 25
         && context.child_kills == 7
         && context.enosys == 1
         && context.write_ok == 19
@@ -28,7 +28,7 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
         && context.sleep_einval == 0
         && context.init_faults == 0
         && context.ipc.send_ok() == 95
-        && context.ipc.recv_ok() == 270
+        && context.ipc.recv_ok() == 271
         && context.ipc.kernel_sends() == 154
         && context.ipc.send_eagain() == 1
         && context.ipc.send_epipe() == 1
@@ -38,9 +38,9 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
         && context.ipc_recv_efault == 1
         && context.ipc_recv_einval == 1
         && context.ipc.all_queues_empty()
-        && context.console_out_msgs == 174
-        && ((context.store.note_at_boot && context.console_out_bytes == 885)
-            || (!context.store.note_at_boot && context.console_out_bytes == 879))
+        && context.console_out_msgs == 175
+        && ((context.store.note_at_boot && context.console_out_bytes == 893)
+            || (!context.store.note_at_boot && context.console_out_bytes == 887))
         && context.console_line_len == 8
         && context.console_lines == 17
         && context.injected_bytes == CONSOLE_INJECTED.len() as u64
@@ -54,8 +54,8 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
         && context.kill_eperm == 1
         && context.kill_pending == 0
         && context.opcmd_ptr == 0
-        && context.elf_loads == 2
-        && context.elf_rejects == 1
+        && context.elf_loads == 3
+        && context.elf_rejects == 2
         && context.supervisor.starts() == 10
         && context.supervisor.restarts() == 5
         && context.supervisor.failed() == 2
@@ -120,7 +120,7 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
                 28,
             ),
             (table.exits() == um::PROD_EXITS_TOTAL, 29),
-            (context.getpid == 32, 2),
+            (context.getpid == 33, 2),
             (context.init_syscalls == um::PROD_INIT_SYSCALLS_TOTAL, 3),
             (
                 context.syscalls
@@ -132,19 +132,19 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
                 4,
             ),
             (
-                context.spawn_ok == 31 && context.wait_ok == 31 && context.reaps == 31,
+                context.spawn_ok == 32 && context.wait_ok == 32 && context.reaps == 32,
                 5,
             ),
-            (context.child_exits == 24 && context.child_kills == 7, 6),
+            (context.child_exits == 25 && context.child_kills == 7, 6),
             (context.write_ok == 19, 7),
             (
-                context.ipc.send_ok() == 95 && context.ipc.recv_ok() == 270,
+                context.ipc.send_ok() == 95 && context.ipc.recv_ok() == 271,
                 8,
             ),
             (context.ipc.kernel_sends() == 154, 9),
             (
-                context.console_out_msgs == 174
-                    && (context.console_out_bytes == 879 || context.console_out_bytes == 885),
+                context.console_out_msgs == 175
+                    && (context.console_out_bytes == 887 || context.console_out_bytes == 893),
                 10,
             ),
             (
@@ -155,7 +155,7 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
                 context.operator.commands() == 16 && context.operator.kills() == 3,
                 12,
             ),
-            (context.elf_loads == 2 && context.elf_rejects == 1, 13),
+            (context.elf_loads == 3 && context.elf_rejects == 2, 13),
             (context.supervisor.status_queries() == 8, 14),
             (context.spawn_enoent == 1 && context.spawn_eagain == 2, 15),
             (context.wait_echild == 1 && context.enosys == 1, 16),
