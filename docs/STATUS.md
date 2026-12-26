@@ -1,4 +1,48 @@
-## PERF-03 — leveled logging, bounded ring buffer (candidate)
+## PERF-04+05 — I/O deadlines, phase accounting (candidate)
+
+PERF-03 accepted: merged to `main` as `f2f25ad`,
+version `0.2.0`.
+
+[ADR-102](decisions/ADR-102-perf-io-deadlines-test-stabilization.md)
+documents PERF-04+05. Storage requests carry
+per-class tick deadlines (write 2048, flush and
+stop-flush 4096, below the 8192 progress window),
+checked every dispatcher pass; expiry emits
+`[RT-IO-TIMEOUT]` and fails classed even while other
+entities dispatch. Per-service `last_progress_tick`
+(start/heartbeat/terminate) feeds
+`Supervisor::stalled`, reported only for Running
+heartbeat services (netsvc/console block legitimately
+on net/IPC; the only heartbeat service today is
+validation-only oksvc, so operationally armed but
+inert). `[RT-PERF]` gains `io_timeouts` (checker
+requires 0) and `io_last_success_tick`. One
+`[RT-PHASE]` record per production boot reports
+console-ready / net-first-rx / store-write-complete /
+shutdown-request milestone ticks, segment durations
+against budgets summing to the 1024-tick cap
+(512/160/160/192; over-budget recorded, never a boot
+failure), exact net-wait ticks and kernel ticks. The
+validation watchdog record names `last_phase`,
+`last_phase_tick`, `last_success_tick`,
+`net_wait_ticks` and `kernel_ticks`; the cap is not
+widened. Local QEMU 8.2.2 evidence: diagnostic
+shutdown/reboot pass (console 11/12, ticks 27/28,
+net_wait 0, io_timeouts 0); serial production passes
+(console 12, store-write 43, ticks 3353 with 3 s
+idle); inventory context 8,304 -> 8,528 B (25
+objects, BSS coverage 99.67%); minimum stack
+headroom in the diagnostic log 47,936 B. Local demo
+(present-NIC and no-NIC) still reaches the 1024-tick
+watchdog as on the base, now proven not network
+wait: `last_phase=console-ready last_phase_tick=796
+net_wait_ticks=0 kernel_ticks=1024`, progress at
+the cap varying with
+host TCG speed; CI passes at ~680 ticks.
+Exact-commit CI is the acceptance gate. No `ci.yml`
+change; 34 profiles; version stays `0.2.0`.
+
+## PERF-03 — leveled logging, bounded ring buffer (accepted)
 
 PERF-01+02 accepted: merged to `main` as `3c08cc5`,
 version `0.2.0`.

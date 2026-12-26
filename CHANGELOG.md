@@ -12,8 +12,18 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- PERF-04+05 I/O deadlines and test stabilization (ADR-102,
+  candidate): per-class storage deadlines (write 2048 ticks,
+  flush/stop-flush 4096, below the 8192 progress window) with
+  `[RT-IO-TIMEOUT]` classed failure, per-service progress with
+  heartbeat-service stall detection, and `[RT-PHASE]` milestone
+  accounting (console/net/store/shutdown budgets summing to the
+  1024-tick cap, exact net-wait vs kernel ticks, over-budget
+  recorded never failing). `[RT-PERF]` gains `io_timeouts` /
+  `io_last_success_tick`; the validation watchdog record names
+  the last phase reached. The tick cap is not widened.
 - PERF-03 leveled logging and bounded ring buffer (ADR-101,
-  candidate): Error/Warn/Info/Debug/Trace levels classified by
+  merged `f2f25ad`): Error/Warn/Info/Debug/Trace levels classified by
   record prefix, operational cap at Info with full detail only in
   validation, 4 KiB ring drained outside the scheduler hot path,
   suppressed-record counters in `[RT-PERF]`. Operational trace

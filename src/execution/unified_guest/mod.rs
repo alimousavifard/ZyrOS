@@ -225,6 +225,11 @@ struct UnifiedContext {
     perf_console_tick: u64,
     perf_console_dispatches: u64,
     perf_console_trace_bytes: u64,
+    /// PERF-04/05 (ADR-102): storage I/O deadline tracker
+    /// and validation phase accounting (milestones,
+    /// segment budgets, exact net-wait ticks).
+    io_tracker: crate::unified::IoTracker,
+    phase: crate::unified::PhaseTracker,
     /// NV-07 storage: mounted tiny-filesystem state, the
     /// legacy virtio-blk device and the bounded request
     /// queue. Absent in the isolated profile.
@@ -244,6 +249,9 @@ struct UnifiedContext {
     net_recv_ptr: u64,
     net_recv_pid: u64,
     net_recv_deadline: u64,
+    /// PERF-05: tick the current `net_recv` park began;
+    /// wake adds `now - park_tick` to net-wait exactly.
+    net_recv_park_tick: u64,
     /// NV-08 inventory/health accounting: Buddy RAM
     /// frames discovered at mount and health queries.
     ram_frames: u64,
@@ -858,7 +866,10 @@ fn record_svc_exit(context: &mut UnifiedContext, pid: u64, status: u64, killed: 
 }
 
 fn record_svc_heartbeat(context: &mut UnifiedContext, pid: u64) {
-    let Some((id, count)) = context.supervisor.heartbeat(pid) else {
+    let Some((id, count)) = context
+        .supervisor
+        .heartbeat(pid, exceptions::userpreempt::tick_cell())
+    else {
         fail("svc-heartbeat", pid);
     };
     let def = Supervisor::def(id).unwrap_or_else(|| fail("svc-heartbeat", id));
@@ -991,9 +1002,13 @@ fn terminate_child(context: &mut UnifiedContext, pid: u64, cause: Termination<'_
     context.ipc.terminate(pid);
     context.recv_ptr[slot] = 0;
     if context.net_recv_pid == pid {
+        context.phase.add_net_wait(
+            exceptions::userpreempt::tick_cell().saturating_sub(context.net_recv_park_tick),
+        );
         context.net_recv_pid = 0;
         context.net_recv_ptr = 0;
         context.net_recv_deadline = 0;
+        context.net_recv_park_tick = 0;
     }
     if killed {
         context.child_kills += 1;
@@ -1085,9 +1100,13 @@ fn poll_net_input(context: &mut UnifiedContext) {
     }
     let pid = context.net_recv_pid;
     let ptr = context.net_recv_ptr;
+    context
+        .phase
+        .add_net_wait(now.saturating_sub(context.net_recv_park_tick));
     context.net_recv_pid = 0;
     context.net_recv_ptr = 0;
     context.net_recv_deadline = 0;
+    context.net_recv_park_tick = 0;
     let slot = match context.slot_pid.iter().position(|&p| p == pid) {
         Some(slot) => slot,
         None => fail("net-deliver", pid),
@@ -1095,6 +1114,7 @@ fn poll_net_input(context: &mut UnifiedContext) {
     match delivered {
         Some(len) => {
             copyout(context, context.user_roots[slot], ptr, &buffer[..len]);
+            context.phase.mark(crate::unified::Phase::NetFirstRx, now);
             record_net_frame(pid, "rx", len as u64);
             context.user_frames[slot].rax = len as u64;
         }
@@ -1150,9 +1170,31 @@ pub(super) fn on_timer(event: UserEvent, now: u64, stop: bool) -> bool {
             // terminal=watchdog, a checker failure for the
             // demo script, never clean. Operational scenarios
             // never reach `stop` (uncapped gate, ADR-098).
+            // PERF-05: name where it stalled and separate
+            // network wait from kernel time. IRQ context:
+            // read context fields only (serial write is
+            // already done here).
+            let (last_phase, last_phase_tick, last_success, net_wait) = with_context(|c| {
+                (
+                    c.phase.last_phase().map_or("none", |phase| phase.as_str()),
+                    c.phase.last_phase_tick(),
+                    c.io_tracker.last_success_any_tick(),
+                    c.phase.net_wait_ticks(),
+                )
+            });
             serial::write_str("[RT-RESULT] terminal=watchdog ticks=");
             serial::write_dec_u64(now);
-            serial::write_str(" tick_cap=1024 class=tick-cap retained=1\r\n");
+            serial::write_str(" tick_cap=1024 class=tick-cap last_phase=");
+            serial::write_str(last_phase);
+            serial::write_str(" last_phase_tick=");
+            serial::write_dec_u64(last_phase_tick);
+            serial::write_str(" last_success_tick=");
+            serial::write_dec_u64(last_success);
+            serial::write_str(" net_wait_ticks=");
+            serial::write_dec_u64(net_wait);
+            serial::write_str(" kernel_ticks=");
+            serial::write_dec_u64(now.saturating_sub(net_wait));
+            serial::write_str(" retained=1\r\n");
         }
         fail("tick-cap", now);
     }
@@ -2007,6 +2049,8 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
             perf_console_tick: 0,
             perf_console_dispatches: 0,
             perf_console_trace_bytes: 0,
+            io_tracker: crate::unified::IoTracker::new(),
+            phase: crate::unified::PhaseTracker::new(),
             store: crate::storage::StoreState::mount(&crate::storage::MountScan {
                 best: None,
                 valid_slots: 0,
@@ -2019,6 +2063,7 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
             net_recv_ptr: 0,
             net_recv_pid: 0,
             net_recv_deadline: 0,
+            net_recv_park_tick: 0,
             store_queue: crate::storage::RequestQueue::new(),
             ram_frames: 0,
             node_health_queries: 0,
@@ -3113,6 +3158,8 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             perf_console_tick: 0,
             perf_console_dispatches: 0,
             perf_console_trace_bytes: 0,
+            io_tracker: crate::unified::IoTracker::new(),
+            phase: crate::unified::PhaseTracker::new(),
             store: store_state,
             io: None,
             store_dev,
@@ -3121,6 +3168,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             net_recv_ptr: 0,
             net_recv_pid: 0,
             net_recv_deadline: 0,
+            net_recv_park_tick: 0,
             ram_frames: store_ram_frames,
             node_health_queries: 0,
             kill_pending: 0,
@@ -3984,6 +4032,45 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             perf_console_dispatches: context.perf_console_dispatches,
             perf_console_trace_bytes: context.perf_console_trace_bytes,
             perf_trace_bytes: serial::bytes_written(),
+            io_timeouts: context.io_tracker.timeouts(),
+            io_last_success_tick: context.io_tracker.last_success_any_tick(),
+            phase_tick: [
+                context.phase.tick(crate::unified::Phase::ConsoleReady),
+                context.phase.tick(crate::unified::Phase::NetFirstRx),
+                context
+                    .phase
+                    .tick(crate::unified::Phase::StoreWriteComplete),
+                context.phase.tick(crate::unified::Phase::ShutdownRequest),
+            ],
+            phase_duration: [
+                context.phase.duration(crate::unified::Phase::ConsoleReady),
+                context.phase.duration(crate::unified::Phase::NetFirstRx),
+                context
+                    .phase
+                    .duration(crate::unified::Phase::StoreWriteComplete),
+                context
+                    .phase
+                    .duration(crate::unified::Phase::ShutdownRequest),
+            ],
+            phase_over_budget: [
+                u64::from(
+                    context
+                        .phase
+                        .over_budget(crate::unified::Phase::ConsoleReady),
+                ),
+                u64::from(context.phase.over_budget(crate::unified::Phase::NetFirstRx)),
+                u64::from(
+                    context
+                        .phase
+                        .over_budget(crate::unified::Phase::StoreWriteComplete),
+                ),
+                u64::from(
+                    context
+                        .phase
+                        .over_budget(crate::unified::Phase::ShutdownRequest),
+                ),
+            ],
+            net_wait_ticks: context.phase.net_wait_ticks(),
         }
     })
 }
@@ -4002,6 +4089,30 @@ fn progress_watchdog_check(watchdog: &mut crate::runtime::OperationalWatchdog) {
     // last indefinitely (long sti;hlt idle, late
     // command); any other no-progress window is a
     // wedge and fails classed.
+    // PERF-04: dispatch progress must not mask a stalled
+    // storage request or a wedged heartbeat service.
+    // `io::service` already checked the I/O deadline this
+    // pass; this is the backstop consult, plus the
+    // per-service stall check (heartbeat services only;
+    // netsvc/console block legitimately on net/IPC).
+    with_context(io::check_overdue);
+    let now = exceptions::userpreempt::tick_cell();
+    if let Some(svc) = with_context(|c| {
+        c.supervisor
+            .stalled(now, crate::runtime::PROGRESS_WINDOW_TICKS)
+    }) {
+        let last_progress = with_context(|c| c.supervisor.last_progress_tick(svc).unwrap_or(0));
+        serial::write_str("[RT-SVC-STALLED] svc=");
+        serial::write_dec_u64(svc);
+        serial::write_str(" name=");
+        serial::write_str(Supervisor::def(svc).map_or("unknown", |def| def.name));
+        serial::write_str(" age_ticks=");
+        serial::write_dec_u64(now.saturating_sub(last_progress));
+        serial::write_str(" window=");
+        serial::write_dec_u64(crate::runtime::PROGRESS_WINDOW_TICKS);
+        serial::write_str(" retained=1\r\n");
+        fail("svc-stalled", svc);
+    }
     let (progress, external_idle) = with_context(|c| {
         (
             c.table.dispatches(),

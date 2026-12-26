@@ -2799,6 +2799,11 @@ struct ServiceRuntime {
     last_status: u64,
     ready_tick: u64,
     started_tick: u64,
+    /// PERF-04 (ADR-102): last tick this service made
+    /// observable progress (start, heartbeat or
+    /// termination). Only heartbeat services are
+    /// stall-checked against it; see `Supervisor::stalled`.
+    last_progress_tick: u64,
 }
 
 impl ServiceRuntime {
@@ -2812,6 +2817,7 @@ impl ServiceRuntime {
             last_status: 0,
             ready_tick: 0,
             started_tick: 0,
+            last_progress_tick: 0,
         }
     }
 }
@@ -2970,6 +2976,7 @@ impl Supervisor {
         runtime.state = ServiceState::Running;
         runtime.pid = pid;
         runtime.started_tick = now;
+        runtime.last_progress_tick = now;
         Ok(runtime.restarts)
     }
 
@@ -2984,7 +2991,7 @@ impl Supervisor {
 
     /// One heartbeat message from the running service pid.
     /// Returns (service id, heartbeat count for that service).
-    pub fn heartbeat(&mut self, pid: u64) -> Option<(u64, u64)> {
+    pub fn heartbeat(&mut self, pid: u64, now: u64) -> Option<(u64, u64)> {
         let id = self.service_of_pid(pid)?;
         let def = Self::def(id)?;
         if !def.heartbeat {
@@ -2992,7 +2999,40 @@ impl Supervisor {
         }
         let slot = Self::slot(id)?;
         self.services[slot].heartbeats += 1;
+        self.services[slot].last_progress_tick = now;
         Some((id, self.services[slot].heartbeats))
+    }
+
+    /// Last progress tick of one service (PERF-04).
+    pub fn last_progress_tick(&self, id: u64) -> Option<u64> {
+        Self::slot(id).map(|slot| self.services[slot].last_progress_tick)
+    }
+
+    /// A running heartbeat service that has made no
+    /// progress (start/heartbeat) for `window` ticks
+    /// (PERF-04, ADR-102), however busy the rest of the
+    /// node is: dispatch progress elsewhere must not mask
+    /// a wedged service. Only heartbeat services are
+    /// reported — they promise a heartbeat per run, so
+    /// silence is meaningful. Non-heartbeat services
+    /// (netsvc parked in `net_recv`, killsvc/the console
+    /// service blocked on IPC) legitimately block for
+    /// unbounded external waits and are never reported;
+    /// their wedges are bounded by the progress watchdog
+    /// and the storage I/O deadlines instead. Today the
+    /// only heartbeat service is validation-only oksvc,
+    /// so operationally this is armed but inert until a
+    /// production heartbeat service exists.
+    pub fn stalled(&self, now: u64, window: u64) -> Option<u64> {
+        SERVICE_TABLE
+            .iter()
+            .zip(self.services.iter())
+            .find(|(def, svc)| {
+                def.heartbeat
+                    && svc.state == ServiceState::Running
+                    && now.saturating_sub(svc.last_progress_tick) >= window
+            })
+            .map(|(def, _)| def.id)
     }
 
     /// Termination of a running service at tick `now`: decide
@@ -3012,6 +3052,7 @@ impl Supervisor {
         let runtime = &mut self.services[slot];
         let failure = killed || status != 0;
         runtime.last_status = status;
+        runtime.last_progress_tick = now;
         runtime.pid = 0;
         let action = if def.policy.allows(failure) && runtime.restarts < def.max_restarts {
             runtime.state = ServiceState::Backoff;
@@ -4386,9 +4427,9 @@ mod tests {
             let now = 10 + run * 10;
             assert!(sup.check_start(2, IMAGE_SVC_OK, grants, now).is_ok());
             assert_eq!(sup.commit_start(2, pid, now), Ok(run));
-            assert_eq!(sup.heartbeat(pid), Some((2, run + 1)));
+            assert_eq!(sup.heartbeat(pid, now), Some((2, run + 1)));
             // A non-heartbeat service pid has no heartbeat.
-            assert_eq!(sup.heartbeat(999), None);
+            assert_eq!(sup.heartbeat(999, now), None);
             let (_, action, _, ready) = sup.terminate(pid, 0, false, now + 1).unwrap();
             if run == 0 {
                 assert_eq!(action, ServiceAction::Restart);
@@ -4441,6 +4482,46 @@ mod tests {
             Err(ServiceError::Order)
         );
     }
+
+    #[test]
+    fn supervisor_stalled_heartbeat_service_detected() {
+        // PERF-04: oksvc (heartbeat) wedges while faultsvc
+        // keeps progressing (terminate/restart cycles);
+        // the stall is still reported.
+        let mut sup = Supervisor::new();
+        sup.commit_start(1, 22, 0).unwrap();
+        sup.commit_start(2, 25, 0).unwrap();
+        assert_eq!(sup.heartbeat(25, 10), Some((2, 1)));
+        assert_eq!(sup.last_progress_tick(2), Some(10));
+        // faultsvc progresses far past oksvc's heartbeat.
+        sup.terminate(22, 270, true, 5000).unwrap();
+        assert_eq!(sup.last_progress_tick(1), Some(5000));
+        sup.commit_start(1, 23, 5004).unwrap();
+        assert_eq!(sup.stalled(5004, 8192), None);
+        assert_eq!(sup.stalled(10 + 8192, 8192), Some(2));
+        // A fresh heartbeat refreshes the window.
+        assert_eq!(sup.heartbeat(25, 10 + 8192), Some((2, 2)));
+        assert_eq!(sup.stalled(10 + 8192, 8192), None);
+        assert_eq!(sup.stalled(10 + 2 * 8192, 8192), Some(2));
+        // Termination is progress and ends the stall: a
+        // non-running service is never reported.
+        sup.terminate(25, 0, false, 10 + 2 * 8192).unwrap();
+        assert_eq!(sup.stalled(10 + 3 * 8192, 8192), None);
+    }
+
+    #[test]
+    fn supervisor_non_heartbeat_service_never_stalled() {
+        // netsvc/killsvc/console block legitimately on
+        // net/IPC waits: unbounded silence is not a stall.
+        let mut sup = Supervisor::for_scenario(false);
+        sup.commit_start(4, 3, 0).unwrap();
+        sup.commit_start(5, 4, 0).unwrap();
+        assert_eq!(sup.stalled(1_000_000, 8192), None);
+        let mut sup = Supervisor::new();
+        sup.commit_start(1, 22, 0).unwrap();
+        assert_eq!(sup.stalled(1_000_000, 8192), None);
+    }
+
     #[test]
     fn operator_command_parsing_is_exact() {
         for (line, command, code) in [

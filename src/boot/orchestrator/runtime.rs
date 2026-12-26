@@ -858,6 +858,40 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
     // everything retained; RESULT records it and the checker
     // rejects it (init must exit clean in the v0 script).
 
+    // PERF-05 phase record (ADR-102), every production
+    // scenario, before [RT-PERF]/[RT-RESULT]: milestone
+    // ticks (0 = never reached: no NIC / no note),
+    // segment durations and over-budget flags (recorded,
+    // never a failure), exact net-wait ticks and kernel
+    // ticks separated from network wait.
+    serial::write_str("[RT-PHASE] mode=");
+    serial::write_str(MODE);
+    for (key, value) in [
+        (" console_tick=", snapshot.phase_tick[0]),
+        (" net_first_rx_tick=", snapshot.phase_tick[1]),
+        (" store_write_tick=", snapshot.phase_tick[2]),
+        (" shutdown_tick=", snapshot.phase_tick[3]),
+        (" console_ticks=", snapshot.phase_duration[0]),
+        (" net_ticks=", snapshot.phase_duration[1]),
+        (" store_ticks=", snapshot.phase_duration[2]),
+        (" shutdown_ticks=", snapshot.phase_duration[3]),
+        (" console_over_budget=", snapshot.phase_over_budget[0]),
+        (" net_over_budget=", snapshot.phase_over_budget[1]),
+        (" store_over_budget=", snapshot.phase_over_budget[2]),
+        (" shutdown_over_budget=", snapshot.phase_over_budget[3]),
+        (" net_present=", snapshot.net_present),
+        (" net_wait_ticks=", snapshot.net_wait_ticks),
+        (" ticks=", ticks),
+        (
+            " kernel_ticks=",
+            ticks.saturating_sub(snapshot.net_wait_ticks),
+        ),
+    ] {
+        serial::write_str(key);
+        serial::write_dec_u64(value);
+    }
+    serial::write_str("\r\n");
+
     // PERF-01 baseline record (ADR-100): count-based
     // time-to-console (first operator prompt) and serial
     // trace volume. trace_bytes counts every COM1 byte
@@ -877,6 +911,11 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (" log_suppressed_records=", serial::suppressed_records()),
         (" log_suppressed_bytes=", serial::suppressed_bytes()),
         (" log_ring_drains=", serial::ring_drains()),
+        // PERF-04 (ADR-102): storage I/O deadline
+        // accounting; timeouts must be zero in a clean
+        // boot (a timeout fails classed before here).
+        (" io_timeouts=", snapshot.io_timeouts),
+        (" io_last_success_tick=", snapshot.io_last_success_tick),
     ] {
         serial::write_str(key);
         serial::write_dec_u64(value);

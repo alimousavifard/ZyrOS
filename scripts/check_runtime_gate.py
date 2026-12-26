@@ -428,6 +428,7 @@ def check_runtime(serial):
     """Verify one complete NV-01b record set; return evidence."""
     for forbidden in ("[RT-FAIL]", "[RT-SKIP]", "[PANIC]",
                       "[RT-INIT-KILL]", "[RT-INIT-LIVE]",
+                      "[RT-IO-TIMEOUT]", "[RT-SVC-STALLED]",
                       "terminal=watchdog"):
         require(forbidden not in serial,
                 f"forbidden record {forbidden} in runtime boot")
@@ -470,7 +471,7 @@ def check_runtime(serial):
     require(serial.count("[RT-STORE-READ]") == 2,
             "wrong store-read count")
     require(serial.count("[RT-KILL]") == 3, "wrong kill count")
-    require(serial.count("[RT-") in (941, 987),
+    require(serial.count("[RT-") in (942, 988),
             "unexpected extra [RT- records")
 
     base = BASE.search(serial)
@@ -663,7 +664,7 @@ def check_runtime(serial):
                 else RESUMES_PLUS_WAIT_BLOCKS_ABSENT)
             and v["net_blocks"] == (26 if v["net_present"] else 0)
             and serial.count("[RT-")
-            == (987 if v["net_present"] else 941)
+            == (988 if v["net_present"] else 942)
             and v["first_runs"] == EXITS_TOTAL
             and ENTITIES <= v["queue_max_len"] <= 12,
             "exit/resume/first-run/queue totals wrong")
@@ -1209,7 +1210,101 @@ PERF = re.compile(
     r"console_dispatches=(\d+) console_trace_bytes=(\d+) "
     r"trace_bytes=(\d+) dispatches=(\d+) ticks=(\d+) "
     r"log_suppressed_records=(\d+) log_suppressed_bytes=(\d+) "
-    r"log_ring_drains=(\d+)")
+    r"log_ring_drains=(\d+) io_timeouts=(\d+) "
+    r"io_last_success_tick=(\d+)")
+
+PHASE = re.compile(
+    r"\[RT-PHASE\] mode=(\w+) console_tick=(\d+) "
+    r"net_first_rx_tick=(\d+) store_write_tick=(\d+) "
+    r"shutdown_tick=(\d+) console_ticks=(\d+) "
+    r"net_ticks=(\d+) store_ticks=(\d+) "
+    r"shutdown_ticks=(\d+) console_over_budget=(\d+) "
+    r"net_over_budget=(\d+) store_over_budget=(\d+) "
+    r"shutdown_over_budget=(\d+) net_present=(\d+) "
+    r"net_wait_ticks=(\d+) ticks=(\d+) "
+    r"kernel_ticks=(\d+)")
+
+# PERF-05 validation phase budgets (ADR-102); they sum
+# to the 1024-tick cap. Over-budget is recorded only:
+# the checker pins the flag arithmetic, never requires
+# zero, so budgets cannot become a flake source.
+PHASE_BUDGETS = (512, 160, 160, 192)
+
+
+def check_phase(serial, mode, fields, console_tick):
+    """PERF-05 phase record: exactly one, consistent.
+
+    Milestone ticks are monotonic in validation-script
+    order (console, first net rx, store write, shutdown;
+    absent milestones keep tick 0). Operationally the
+    first frame may precede the first prompt, so only
+    console <= shutdown and present milestones <=
+    shutdown are pinned there. net_wait_ticks is exact
+    net_recv park time; kernel_ticks separates it from
+    total ticks.
+    """
+    require(serial.count("[RT-PHASE]") == 1,
+            f"{mode} log must carry exactly one [RT-PHASE]")
+    match = PHASE.search(serial)
+    require(match is not None, f"{mode} [RT-PHASE] record malformed")
+    require(match.group(1) == mode,
+            f"[RT-PHASE] mode {match.group(1)} != {mode}")
+    values = [int(x) for x in match.groups()[1:]]
+    phase_ticks, durations, over = values[:4], values[4:8], values[8:12]
+    net_present, net_wait, ticks, kernel_ticks = values[12:]
+    require(ticks == fields["ticks"],
+            f"{mode} [RT-PHASE] ticks differ from [RT-RESULT]")
+    require(phase_ticks[0] == console_tick,
+            f"{mode} [RT-PHASE] console tick differs from [RT-PERF]")
+    require(net_wait <= ticks and kernel_ticks == ticks - net_wait,
+            f"{mode} [RT-PHASE] kernel/net-wait split broken")
+    require(serial.index("[RT-PHASE]") < serial.index("[RT-RESULT]"),
+            f"{mode} [RT-PHASE] must precede [RT-RESULT]")
+    if "net_present" in fields:
+        require(net_present == fields["net_present"],
+                f"{mode} [RT-PHASE] net_present differs from [RT-RESULT]")
+    for tick, duration, flag, budget in zip(
+            phase_ticks, durations, over, PHASE_BUDGETS):
+        require(tick <= ticks and duration <= ticks,
+                f"{mode} [RT-PHASE] milestone past total ticks")
+        if tick == 0:
+            require(duration == 0 and flag == 0,
+                    f"{mode} [RT-PHASE] absent milestone not zeroed")
+        else:
+            require(flag == (1 if duration > budget else 0),
+                    f"{mode} [RT-PHASE] over-budget flag wrong")
+    if net_present == 0:
+        require(phase_ticks[1] == 0 and net_wait == 0,
+                f"{mode} [RT-PHASE] net phase without a NIC")
+    if mode == "validation":
+        present = [tick for tick in phase_ticks if tick != 0]
+        require(present == sorted(present)
+                and phase_ticks[0] > 0 and phase_ticks[2] > 0
+                and phase_ticks[3] > 0,
+                "validation [RT-PHASE] milestones not monotonic")
+        previous = 0
+        for tick, duration in zip(phase_ticks, durations):
+            if tick != 0:
+                require(duration == tick - previous,
+                        "validation [RT-PHASE] segment duration wrong")
+                previous = tick
+        require(sum(durations) == phase_ticks[3],
+                "validation [RT-PHASE] segments do not sum "
+                "to the shutdown tick")
+    else:
+        require(0 < phase_ticks[0] <= phase_ticks[3] <= ticks,
+                f"{mode} [RT-PHASE] console/shutdown order broken")
+        for tick in phase_ticks[1:3]:
+            require(tick == 0 or tick <= phase_ticks[3],
+                    f"{mode} [RT-PHASE] milestone after shutdown")
+        if phase_ticks[2] != 0:
+            require(phase_ticks[0] <= phase_ticks[2],
+                    f"{mode} [RT-PHASE] store write before console")
+    return {"phase_ticks": phase_ticks,
+            "phase_durations": durations,
+            "phase_over_budget": over,
+            "net_wait_ticks": net_wait,
+            "kernel_ticks": kernel_ticks}
 
 
 def check_perf(serial, mode, fields):
@@ -1227,7 +1322,8 @@ def check_perf(serial, mode, fields):
     perf_mode = match.group(1)
     console_tick, console_dispatches, console_trace, \
         trace, dispatches, ticks, suppressed_records, \
-        suppressed_bytes, ring_drains = \
+        suppressed_bytes, ring_drains, io_timeouts, \
+        io_last_success = \
         (int(x) for x in match.groups()[1:])
     require(perf_mode == mode, f"[RT-PERF] mode {perf_mode} != {mode}")
     require(0 < console_dispatches <= dispatches
@@ -1250,13 +1346,26 @@ def check_perf(serial, mode, fields):
             require(leaked not in serial,
                     f"{mode} log leaked {leaked} past Info cap")
     require(ring_drains > 0, f"{mode} log ring never drained")
+    # PERF-04: a storage I/O timeout fails classed before
+    # this record, so a clean boot reports zero; the
+    # stop-flush success stamp must be inside the boot.
+    require(io_timeouts == 0,
+            f"{mode} [RT-PERF] io_timeouts must be 0")
+    require(0 < io_last_success <= ticks,
+            f"{mode} [RT-PERF] io_last_success_tick out of range")
+    require("[RT-IO-TIMEOUT]" not in serial
+            and "[RT-SVC-STALLED]" not in serial,
+            f"{mode} log carries a stall timeout record")
     return {"console_tick": console_tick,
             "console_dispatches": console_dispatches,
             "console_trace_bytes": console_trace,
             "trace_bytes": trace,
             "log_suppressed_records": suppressed_records,
             "log_suppressed_bytes": suppressed_bytes,
-            "log_ring_drains": ring_drains}
+            "log_ring_drains": ring_drains,
+            "io_timeouts": io_timeouts,
+            "io_last_success_tick": io_last_success,
+            "phase": check_phase(serial, mode, fields, console_tick)}
 
 
 def check_operational(serial, mode, power):
@@ -1274,6 +1383,7 @@ def check_operational(serial, mode, power):
             f"operational power {power!r} is not shutdown/reboot")
     for forbidden in ("[RT-FAIL]", "[RT-SKIP]", "[PANIC]",
                       "[RT-INIT-KILL]", "[RT-INIT-LIVE]",
+                      "[RT-IO-TIMEOUT]", "[RT-SVC-STALLED]",
                       "terminal=watchdog", "kind=kernel_worker",
                       "[RT-WAKE]",
                       # PERF-02: validation-only services and

@@ -1,7 +1,7 @@
 # ADR-101: Leveled logging and bounded ring buffer (PERF-03)
 
-Status: PERF-03 candidate pending exact-commit CI
-(34 profiles, version stays `0.2.0`). PERF-01+02 is
+Status: PERF-03 accepted: merged to `main` as
+`f2f25ad` (34 profiles, version stays `0.2.0`). PERF-01+02 is
 accepted: merged to `main` as `3c08cc5`. This package
 is based on `3c08cc5` and bundles that acceptance
 record (decisions index).

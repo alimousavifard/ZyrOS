@@ -71,6 +71,34 @@ this baseline (not yet achieved unless stated):
   PERF-03 locally (−89% diagnostic trace, −93%
   production console trace; candidate pending CI).
 - Dispatches per operator command: −25% — PERF-06/07.
-- I/O wait: bounded deadline per request — PERF-04.
+- I/O wait: bounded deadline per request — PERF-04
+  (done, candidate ADR-102).
 - Spawn/reap: 1,000 cycles, no retained-frame growth.
 - Stability: 1 h mixed activity, no wedge.
+
+## After PERF-04+05 (ADR-102, candidate)
+
+Storage I/O carries per-class tick deadlines (write
+2048, flush/stop-flush 4096, below the 8192 progress
+window); `[RT-PERF]` reports `io_timeouts` (required
+0) and `io_last_success_tick`. One `[RT-PHASE]`
+record per boot reports milestone ticks
+(console-ready, net-first-rx, store-write-complete,
+shutdown-request), segment durations against budgets
+summing to the 1024-tick validation cap
+(512/160/160/192, over-budget recorded, never a
+failure), exact `net_wait_ticks` (summed `net_recv`
+park intervals) and `kernel_ticks = ticks -
+net_wait_ticks`.
+
+Local QEMU 8.2.2 evidence: diagnostic shutdown
+console tick 11, shutdown 23, ticks 27, net_wait 0,
+io_last_success 23; serial production console 12,
+store-write 43, ticks 3353 including 3 s idle,
+net_wait 0 (no NIC). The local validation demo
+(present-NIC and no-NIC) still reaches the tick cap
+as on the base, but the watchdog record now proves
+why: `last_phase=console-ready net_wait_ticks=0
+kernel_ticks=1024` — host TCG speed, not network
+wait; CI passes at ~680 ticks. The cap is not
+widened.
