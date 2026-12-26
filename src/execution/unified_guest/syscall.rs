@@ -559,26 +559,8 @@ pub(in crate::execution) fn on_user_event(event: UserEvent) {
                 // NV-07: flush storage in the stop
                 // sequence, after the supervised services
                 // and before the console stop.
-                if !store_execute(
-                    &mut context.store_dev,
-                    &mut context.store_queue,
-                    crate::storage::BlockOp::Flush,
-                    0,
-                    None,
-                    None,
-                ) {
-                    fail("store-flush", context.store.record.seq);
-                }
-                context.store.flushes += 1;
-                serial::write_str("[RT-STORE-FLUSH] seq=");
-                serial::write_dec_u64(context.store.record.seq);
-                serial::write_str(" boot_count=");
-                serial::write_dec_u64(context.store.record.boot_count);
-                serial::write_str(" class=power-stop\r\n");
-                serial::write_str("[RT-POWER-STOP] step=6 svc=0 name=console pid=");
-                serial::write_dec_u64(context.ipc.receiver(CHAN_CONSOLE_OUT));
-                serial::write_str(" state=running class=stop-next\r\n");
-                frame.rax = 0;
+                io::start(context, id, frame, None);
+                return finish_dispatch();
             }
             resume(context, id, slot, frame);
         }
@@ -597,11 +579,7 @@ pub(in crate::execution) fn on_user_event(event: UserEvent) {
                 if len == 0 || len > crate::storage::NOTE_MAX_BYTES as u64 {
                     frame.rax = (-EINVAL) as u64;
                     resume(context, id, slot, frame);
-                    check_queue();
-                    exceptions::userpreempt::clear_need_resched();
-                    // SAFETY: dispatcher continuation, as
-                    // at the end of this handler.
-                    unsafe { zyros_uproc_return_to_dispatcher() }
+                    return finish_dispatch();
                 }
                 match copyin128(context, root, frame.rsi, len) {
                     Some(buffer) if crate::storage::note_is_valid(&buffer[..len as usize]) => {
@@ -609,29 +587,8 @@ pub(in crate::execution) fn on_user_event(event: UserEvent) {
                         let Some(record) = context.store.note_record(note) else {
                             fail("store-note", len);
                         };
-                        // Split the context borrow: the
-                        // device, queue and state are
-                        // disjoint fields.
-                        let UnifiedContext {
-                            store_dev,
-                            store_queue,
-                            store,
-                            ..
-                        } = &mut *context;
-                        if !store_append(store_dev, store_queue, store, record) {
-                            fail("store-write", record.seq);
-                        }
-                        context.store.writes += 1;
-                        serial::write_str("[RT-STORE-WRITE] seq=");
-                        serial::write_dec_u64(context.store.record.seq);
-                        serial::write_str(" boot_count=");
-                        serial::write_dec_u64(context.store.record.boot_count);
-                        serial::write_str(" note_len=");
-                        serial::write_dec_u64(len);
-                        serial::write_str(" checksum=");
-                        serial::write_hex_u64(checksum_fnv1a64(note));
-                        serial::write_str(" flushed=1\r\n");
-                        frame.rax = len;
+                        io::start(context, id, frame, Some(record));
+                        return finish_dispatch();
                     }
                     Some(_) => frame.rax = (-EINVAL) as u64,
                     None => frame.rax = (-EFAULT) as u64,
@@ -819,6 +776,9 @@ pub(in crate::execution) fn on_user_event(event: UserEvent) {
             resume(context, id, slot, frame);
         }
     }
+    finish_dispatch()
+}
+fn finish_dispatch() {
     check_queue();
     exceptions::userpreempt::clear_need_resched();
     // SAFETY: dispatcher continuation saved by the entry

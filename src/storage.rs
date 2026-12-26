@@ -298,8 +298,8 @@ pub struct BlockRequest {
 }
 
 /// Bounded FIFO request queue with exact accounting. The
-/// guest submits, executes synchronously with polling
-/// completion, then completes the head; the queue therefore
+/// guest mounts synchronously and polls later requests from
+/// the dispatcher. A single bounce buffer means the queue
 /// never holds more than one request in production, and the
 /// depth bound is the classed-refusal contract.
 pub struct RequestQueue {

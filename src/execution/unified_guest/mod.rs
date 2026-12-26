@@ -222,6 +222,7 @@ struct UnifiedContext {
     /// legacy virtio-blk device and the bounded request
     /// queue. Absent in the isolated profile.
     store: crate::storage::StoreState,
+    io: Option<io::Operation>,
     store_dev: VirtioBlk,
     store_queue: crate::storage::RequestQueue,
     /// NW-02 net device + frame-pipe counters. Absent
@@ -1019,6 +1020,7 @@ fn maybe_deliver_pending_kill(context: &mut UnifiedContext, pid: u64) {
 
 mod console;
 use console::poll_console_input;
+mod io;
 mod syscall;
 pub(super) use syscall::on_user_event;
 /// Tick classification, called after exactly one EOI (the
@@ -1127,6 +1129,7 @@ fn dispatch_loop(
         if ctx().pending.is_some() && !service() {
             fail("spawn-service", 0);
         }
+        io::service(ctx());
         poll_console_input(ctx());
         if ABORT.load(Ordering::Relaxed) != 0 {
             fail("tick-cap", u64::from(exceptions::userpreempt::tick_cell()));
@@ -1870,6 +1873,7 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
                 empty_slots: 0,
                 corrupt_slots: 0,
             }),
+            io: None,
             store_dev: VirtioBlk::absent(),
             net_dev: VirtioNet::absent(),
             store_queue: crate::storage::RequestQueue::new(),
@@ -2894,6 +2898,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             operator: OperatorState::new(),
             opcmd_ptr: 0,
             store: store_state,
+            io: None,
             store_dev,
             store_queue,
             net_dev,
@@ -3363,6 +3368,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                     + context.setup_loads
                     + context.reap_cr3_loads
             && context.setup_loads <= 1
+            && context.io.is_none()
             && context.pending.is_none()
             && context.spawn.live_or_zombie() == 1;
         let clean = terminal == 0

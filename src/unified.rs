@@ -288,6 +288,7 @@ struct Entity {
     sleep_start: u64,
     wait_blocked: bool,
     ipc_blocked: bool,
+    io_blocked: bool,
     exit_code: u64,
 }
 
@@ -310,6 +311,7 @@ impl Entity {
             sleep_start: 0,
             wait_blocked: false,
             ipc_blocked: false,
+            io_blocked: false,
             exit_code: 0,
         }
     }
@@ -988,6 +990,7 @@ impl UnifiedTable {
                     entity.state == EntityState::Blocked
                         && !entity.wait_blocked
                         && !entity.ipc_blocked
+                        && !entity.io_blocked
                         && entity.wake_tick <= now
                 }
                 None => false,
@@ -1146,6 +1149,28 @@ impl UnifiedTable {
         entity.state = EntityState::Ready;
         entity.wait_blocked = false;
         self.wait_wakes += 1;
+        self.enqueue(id)
+    }
+
+    /// One init-only storage call. Count the resume when completion arrives.
+    pub fn block_io(&mut self, id: u64) -> Result<(), UnifiedError> {
+        if self.kind(id) != Some(EntityKind::UserProcess) {
+            return Err(UnifiedError::IllegalTransition);
+        }
+        self.return_to_boot(id, EntityState::Blocked, false)?;
+        self.entity_mut(id)
+            .ok_or(UnifiedError::UnknownEntity)?
+            .io_blocked = true;
+        Ok(())
+    }
+    pub fn complete_io(&mut self, id: u64) -> Result<(), UnifiedError> {
+        let entity = self.entity_mut(id).ok_or(UnifiedError::UnknownEntity)?;
+        if entity.state != EntityState::Blocked || !entity.io_blocked {
+            return Err(UnifiedError::IllegalTransition);
+        }
+        entity.io_blocked = false;
+        entity.state = EntityState::Ready;
+        self.resumes += 1;
         self.enqueue(id)
     }
 
@@ -2206,6 +2231,29 @@ mod tests {
         for id in 1..=PROD_WORKERS {
             assert_eq!(sequence.matches(&id.to_string()).count(), 2);
         }
+    }
+    #[test]
+    fn slow_disk_allows_other_dispatch_and_only_one_resume() {
+        let mut t = UnifiedTable::production();
+        for _ in 0..PROD_WORKERS {
+            t.create(EntityKind::KernelWorker).unwrap();
+        }
+        t.create(EntityKind::UserProcess).unwrap();
+        t.create(EntityKind::UserProcess).unwrap();
+        for id in 1..=4 {
+            assert_eq!(t.dispatch_next().unwrap().unwrap().id, id);
+            t.exit_current(id, 0).unwrap();
+        }
+        assert_eq!(t.dispatch_next().unwrap().unwrap().id, 5);
+        t.block_io(5).unwrap();
+        assert!(t.wake_ipc(5).is_err());
+        assert_eq!(t.dispatch_next().unwrap().unwrap().id, 6);
+        t.exit_current(6, 0).unwrap();
+        assert!(t.dispatch_next().unwrap().is_none());
+        t.complete_io(5).unwrap();
+        assert!(t.complete_io(5).is_err());
+        assert_eq!(t.resumes(), 1);
+        assert_eq!(t.dispatch_next().unwrap().unwrap().id, 5);
     }
     #[test]
     fn production_spawn_slot_reuse_and_wait_block() {

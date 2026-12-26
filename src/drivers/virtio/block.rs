@@ -137,18 +137,12 @@ pub(crate) fn virtio_blk_init(
     Ok(dev)
 }
 
-/// Execute one block request synchronously: build the
-/// descriptor chain in the bounce frame (header, data
-/// sector, status byte), publish it on the avail ring,
-/// notify, and poll the used ring with a bounded spin.
-/// The status byte must report success and the used
-/// element must name descriptor 0.
-fn virtio_blk_execute(
+/// Publish one request. The caller owns the single bounce frame until completion.
+fn submit_device(
     dev: &mut VirtioBlk,
     op: crate::storage::BlockOp,
     sector: u64,
     write_data: Option<&[u8; crate::storage::SECTOR_BYTES]>,
-    read_out: Option<&mut [u8; crate::storage::SECTOR_BYTES]>,
 ) -> bool {
     use crate::storage::BlockOp;
     if !dev.present() || sector >= dev.capacity_sectors && op != BlockOp::Flush {
@@ -213,20 +207,17 @@ fn virtio_blk_execute(
         &mut dev.avail_idx,
         0,
     );
-    // Poll the used ring (bounded; a timeout is a classed
-    // failure at the caller, never an unbounded wait).
+    true
+}
+
+fn finish_device(
+    dev: &mut VirtioBlk,
+    read_out: Option<&mut [u8; crate::storage::SECTOR_BYTES]>,
+) -> bool {
+    let hhdm = dev.hhdm_offset;
+    let bounce = dev.bounce_phys;
     let used = dev.queue_phys + used_offset(dev.queue_size);
-    let mut completed = false;
-    for _ in 0..10_000_000u64 {
-        if dma_read16(hhdm, used + 2) != dev.used_idx {
-            completed = true;
-            break;
-        }
-        core::hint::spin_loop();
-    }
-    if !completed {
-        return false;
-    }
+    core::sync::atomic::fence(Ordering::Acquire);
     let used_slot = u64::from(dev.used_idx % dev.queue_size);
     // SAFETY: used ring in the retained queue frame.
     let used_id =
@@ -261,25 +252,59 @@ pub(crate) fn store_execute(
     op: crate::storage::BlockOp,
     sector: u64,
     write_data: Option<&[u8; crate::storage::SECTOR_BYTES]>,
-    read_out: Option<&mut [u8; crate::storage::SECTOR_BYTES]>,
+    mut read_out: Option<&mut [u8; crate::storage::SECTOR_BYTES]>,
+) -> bool {
+    // Mount has no scheduler yet. Only this bootstrap adapter may spin.
+    if !submit(dev, queue, op, sector, write_data) {
+        return false;
+    }
+    for _ in 0..10_000_000 {
+        match poll(dev, queue, read_out.as_deref_mut()) {
+            Ok(true) => return true,
+            Ok(false) => core::hint::spin_loop(),
+            Err(()) => return false,
+        }
+    }
+    false
+}
+
+pub(crate) fn submit(
+    dev: &mut VirtioBlk,
+    queue: &mut crate::storage::RequestQueue,
+    op: crate::storage::BlockOp,
+    sector: u64,
+    data: Option<&[u8; crate::storage::SECTOR_BYTES]>,
 ) -> bool {
     let request = crate::storage::BlockRequest { op, sector };
-    if !queue.submit(request) || queue.head() != Some(request) {
+    if !queue.is_empty() || !queue.submit(request) {
         return false;
     }
-    // A flush without the negotiated feature is still a
-    // counted queue request; durability then rests on the
-    // harness write-through cache, recorded in the base
-    // record (`flush=virtio|writethrough`).
-    let ok = if op == crate::storage::BlockOp::Flush && !dev.flush_supported {
-        true
-    } else {
-        virtio_blk_execute(dev, op, sector, write_data, read_out)
-    };
+    // Non-negotiated FLUSH uses the harness write-through cache.
+    (op == crate::storage::BlockOp::Flush && !dev.flush_supported)
+        || submit_device(dev, op, sector, data)
+}
+
+/// Poll once. A pending request stays at the head and owns its DMA buffer.
+pub(crate) fn poll(
+    dev: &mut VirtioBlk,
+    queue: &mut crate::storage::RequestQueue,
+    read_out: Option<&mut [u8; crate::storage::SECTOR_BYTES]>,
+) -> Result<bool, ()> {
+    let request = queue.head().ok_or(())?;
+    if request.op != crate::storage::BlockOp::Flush || dev.flush_supported {
+        let used = dev.queue_phys + used_offset(dev.queue_size);
+        let advance = dma_read16(dev.hhdm_offset, used + 2).wrapping_sub(dev.used_idx);
+        if advance == 0 {
+            return Ok(false);
+        }
+        if advance != 1 || !finish_device(dev, read_out) {
+            return Err(());
+        }
+    }
     if queue.complete() != Some(request) {
-        return false;
+        return Err(());
     }
-    ok
+    Ok(true)
 }
 
 /// Append one record to the next slot and flush; commit
