@@ -669,7 +669,7 @@ pub extern "C" fn zyros_exception_dispatch(frame_ptr: *const ExceptionFrame) -> 
         } else {
             0
         };
-        crate::boot::orchestrator::user_process::dispatch_user_event(crate::process::UserEvent {
+        crate::execution::dispatch_user_event(crate::process::UserEvent {
             vector: frame.vector,
             error_code: frame.error_code,
             frame: crate::process::UserFrame {
@@ -2613,11 +2613,7 @@ pub(crate) mod userpreempt {
             observed_cr3: activation::observed_cr3(),
             frame_ptr,
         };
-        if crate::boot::orchestrator::user_process::dispatch_timer_event(
-            event,
-            u64::from(tick + 1),
-            stop,
-        ) {
+        if crate::execution::dispatch_timer_event(event, u64::from(tick + 1), stop) {
             1
         } else {
             0

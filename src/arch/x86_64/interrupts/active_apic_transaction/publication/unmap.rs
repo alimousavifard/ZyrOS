@@ -393,8 +393,7 @@ impl super::super::userpreempt::Gates for UserPreemptGates {
         arm_timer: &mut dyn FnMut() -> bool,
         close_timer: &mut dyn FnMut() -> bool,
     ) -> super::super::userpreempt::Snapshot {
-        let engine =
-            crate::boot::orchestrator::user_process::execute_preempt(arm_timer, close_timer);
+        let engine = crate::execution::execute_preempt(arm_timer, close_timer);
         Self::snapshot_with(engine)
     }
     fn snapshot(&mut self) -> super::super::userpreempt::Snapshot {
@@ -450,11 +449,8 @@ impl super::super::unified::Gates for UnifiedGates {
         arm_timer: &mut dyn FnMut() -> bool,
         close_timer: &mut dyn FnMut() -> bool,
     ) -> super::super::unified::Snapshot {
-        let engine = crate::boot::orchestrator::user_process::execute_unified(
-            self.buffer_physical_base,
-            arm_timer,
-            close_timer,
-        );
+        let engine =
+            crate::execution::execute_unified(self.buffer_physical_base, arm_timer, close_timer);
         Self::snapshot_with(engine)
     }
     fn snapshot(&mut self) -> super::super::unified::Snapshot {

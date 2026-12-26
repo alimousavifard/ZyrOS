@@ -3,9 +3,14 @@
 version = 4
 
 [[package]]
+name = "zyros-abi"
+version = "0.8.0"
+
+[[package]]
 name = "zyros-kernel"
 version = "0.1.0"
 dependencies = [
+ "zyros-abi",
  "zyros-memory-core",
 ]
 

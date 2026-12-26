@@ -16,6 +16,13 @@
 //! Dispatch is cooperative and deterministic (cyclic pid order);
 //! preemption of CPL3 code is UM-02b, not claimed here.
 
+// Standalone host tests compile this file directly with rustc.
+#[cfg(test)]
+#[path = "../crates/zyros-abi/src/numbers.rs"]
+mod abi;
+#[cfg(not(test))]
+use zyros_abi as abi;
+
 /// Expected readiness blocker mask: exactly the production NO-GO
 /// blocker (bit 19), as audited by UM-01.
 pub const EXPECTED_BLOCKER_MASK: u32 = 1 << 19;
@@ -43,7 +50,7 @@ pub const EXTRA_VA: u64 = WINDOW_BASE + 0x8000;
 /// Exclusive end of the user window accepted by copyin validation.
 pub const WINDOW_END: u64 = WINDOW_BASE + 0x9000;
 /// Syscall gate vector (DPL3 interrupt gate).
-pub const SYSCALL_VECTOR: u64 = 0x80;
+pub const SYSCALL_VECTOR: u64 = abi::SYSCALL_VECTOR;
 /// Page-fault vector for the scripted isolation kills.
 pub const FAULT_VECTOR: u64 = 14;
 /// Sanitized user RFLAGS: reserved bit 1 only (IF=0, DF=0, IOPL=0).
@@ -65,26 +72,26 @@ pub const PREEMPT_MIN: u64 = 4;
 pub const DATA_MAGIC: u64 = 0x5a59_524f_5553_4552;
 
 /// Syscall number: exit(rdi = code), never returns.
-pub const SYS_EXIT: u64 = 0;
+pub const SYS_EXIT: u64 = abi::SYS_EXIT;
 /// Syscall number: write(rdi = ptr, rsi = len) -> bytes or error.
-pub const SYS_WRITE: u64 = 1;
+pub const SYS_WRITE: u64 = abi::SYS_WRITE;
 /// Syscall number: yield() -> 0, resume later after the gate.
-pub const SYS_YIELD: u64 = 2;
+pub const SYS_YIELD: u64 = abi::SYS_YIELD;
 /// Syscall number: getpid() -> pid.
-pub const SYS_GETPID: u64 = 3;
+pub const SYS_GETPID: u64 = abi::SYS_GETPID;
 /// Syscall number (ABI v0.1 append): sleep(rdi = ticks) -> 0 on wake.
-pub const SYS_SLEEP: u64 = 4;
+pub const SYS_SLEEP: u64 = abi::SYS_SLEEP;
 /// Syscall number (ABI v0.2 append, NV-02): spawn(rdi = image_id)
 /// -> child pid, or -ENOENT (unknown image) / -EAGAIN (process cap)
 /// / -EPERM (caller is not init). Embedded image table only.
 #[allow(dead_code)]
-pub const SYS_SPAWN: u64 = 5;
+pub const SYS_SPAWN: u64 = abi::SYS_SPAWN;
 /// Syscall number (ABI v0.2 append, NV-02): wait(rdi = pid) ->
 /// exit status (exit code, or 256 + fault vector for a killed
 /// child), blocking until the child is a zombie, then reaping it.
 /// -ECHILD when pid is not an unreaped child of the caller.
 #[allow(dead_code)]
-pub const SYS_WAIT: u64 = 6;
+pub const SYS_WAIT: u64 = abi::SYS_WAIT;
 /// Embedded image ids (NV-02): exit-7 child and fault child.
 pub const IMAGE_EXIT7: u64 = 1;
 pub const IMAGE_FAULT: u64 = 2;
@@ -94,14 +101,14 @@ pub const IMAGE_FAULT: u64 = 2;
 /// (bad source range), -EAGAIN (bounded queue full) or -EPIPE
 /// (channel receiver terminated). Non-blocking.
 #[allow(dead_code)]
-pub const SYS_SEND: u64 = 7;
+pub const SYS_SEND: u64 = abi::SYS_SEND;
 /// Syscall number (ABI v0.3 append, NV-03): recv(rdi = channel,
 /// rsi = ptr, rdx = cap) -> message len. Cap must equal the
 /// fixed 128-byte frame capacity. Blocks in the unified
 /// dispatcher until a message arrives; -EPERM without the recv
 /// grant, -EINVAL unknown channel/cap, -EFAULT bad buffer.
 #[allow(dead_code)]
-pub const SYS_RECV: u64 = 8;
+pub const SYS_RECV: u64 = abi::SYS_RECV;
 /// Embedded image ids (NV-03): console service, ping/producer
 /// service and pong/consumer service.
 pub const IMAGE_CONSOLE: u64 = 3;
@@ -117,7 +124,7 @@ pub const IMAGE_PONG: u64 = 5;
 /// match exactly, and the supervisor model enforces policy,
 /// restart budget and backoff before any frame is claimed.
 #[allow(dead_code)]
-pub const SYS_SVC_STATUS: u64 = 9;
+pub const SYS_SVC_STATUS: u64 = abi::SYS_SVC_STATUS;
 /// Embedded image id (NV-05): heartbeat service that sends one
 /// heartbeat message on the console-in channel, then exits 0.
 pub const IMAGE_SVC_OK: u64 = 8;
@@ -133,7 +140,7 @@ pub const IMAGE_SVC_OK: u64 = 8;
 /// bytes are consumed only while init is parked here (or in
 /// the NV-03 first-line recv), never ahead of the operator.
 #[allow(dead_code)]
-pub const SYS_OPCMD: u64 = 10;
+pub const SYS_OPCMD: u64 = abi::SYS_OPCMD;
 /// Syscall number (ABI v0.5 append, NV-06): kill(rdi = pid)
 /// -> 0 once the target child is terminated (zombie status
 /// 256 + 9), blocking the caller until delivery when the
@@ -144,7 +151,7 @@ pub const SYS_OPCMD: u64 = 10;
 /// otherwise, so a target that never blocks delays the kill
 /// until the tick-cap watchdog fails the boot closed.
 #[allow(dead_code)]
-pub const SYS_KILL: u64 = 11;
+pub const SYS_KILL: u64 = abi::SYS_KILL;
 /// Syscall number (ABI v0.5 append, NV-06): power(rdi = 0
 /// shutdown | 1 reboot) -> 0. Init-only; records the request
 /// and the reverse-order service stop, but the mechanism
@@ -155,7 +162,7 @@ pub const SYS_KILL: u64 = 11;
 /// request, -EBUSY while a supervised service is not
 /// terminal, -EAGAIN when a request is already recorded.
 #[allow(dead_code)]
-pub const SYS_POWER: u64 = 12;
+pub const SYS_POWER: u64 = abi::SYS_POWER;
 /// Syscall number (ABI v0.6 append, NV-07): store(rdi = op,
 /// rsi = ptr, rdx = len/cap) -> bytes or error. Init-only.
 /// Op 0 writes the note (copyin, 1..=64 printable ASCII,
@@ -165,13 +172,13 @@ pub const SYS_POWER: u64 = 12;
 /// when no note is stored). -EPERM non-init, -EINVAL unknown
 /// op or invalid note/cap, -EFAULT bad buffer.
 #[allow(dead_code)]
-pub const SYS_STORE: u64 = 13;
+pub const SYS_STORE: u64 = abi::SYS_STORE;
 /// Store operation: write the note.
 #[allow(dead_code)]
-pub const STORE_WRITE_NOTE: u64 = 0;
+pub const STORE_WRITE_NOTE: u64 = abi::STORE_WRITE_NOTE;
 /// Store operation: read the note.
 #[allow(dead_code)]
-pub const STORE_READ_NOTE: u64 = 1;
+pub const STORE_READ_NOTE: u64 = abi::STORE_READ_NOTE;
 /// Syscall number (ABI v0.7 append, NV-08): node(rdi = ptr,
 /// rsi = cap) -> health-line length. Init-only; cap must
 /// equal the 128-byte frame. The kernel formats the node
@@ -182,7 +189,7 @@ pub const STORE_READ_NOTE: u64 = 1;
 /// the console service. -EPERM non-init, -EINVAL bad cap,
 /// -EFAULT bad buffer.
 #[allow(dead_code)]
-pub const SYS_NODE: u64 = 14;
+pub const SYS_NODE: u64 = abi::SYS_NODE;
 /// Syscall number (ABI v0.8 append, NW-02): net_send(rdi =
 /// ptr, rsi = len) -> len, the kernel-owned virtio-net
 /// frame pipe for the future ring-3 net service. Only the
@@ -195,7 +202,7 @@ pub const SYS_NODE: u64 = 14;
 /// never a kernel spin). Non-blocking; completion is
 /// polled and reaped by the kernel adapter.
 #[allow(dead_code)]
-pub const SYS_NET_SEND: u64 = 15;
+pub const SYS_NET_SEND: u64 = abi::SYS_NET_SEND;
 /// Syscall number (ABI v0.8 append, NW-02): net_recv(rdi =
 /// ptr, rsi = cap) -> frame length. Cap must equal the
 /// 1514-byte maximum frame. Grant-gated exactly like
@@ -204,21 +211,21 @@ pub const SYS_NET_SEND: u64 = 15;
 /// completed RX frame yet (the service polls/yields;
 /// polling is the NW-02 mechanism, IRQ routing deferred).
 #[allow(dead_code)]
-pub const SYS_NET_RECV: u64 = 16;
+pub const SYS_NET_RECV: u64 = abi::SYS_NET_RECV;
 /// Syscall number (ABI v0.8 append, NW-02): net_status()
 /// -> packed word (see `net_status_word`). Init-only;
 /// -EPERM for a non-init caller. Absent NIC packs
 /// present=0 with zero counters, never an error, so the
 /// Node v0 demo passes with networking absent.
 #[allow(dead_code)]
-pub const SYS_NET_STATUS: u64 = 17;
+pub const SYS_NET_STATUS: u64 = abi::SYS_NET_STATUS;
 /// Spawn grant bit for the net frame pipe (NW-02): the
 /// single future net service holds it; at most one live
 /// holder, enforced at spawn like a recv grant. Channel
 /// grants keep bits 0..=7; this is bit 8 and no other
 /// bits are valid.
 #[allow(dead_code)]
-pub const GRANT_NET: u64 = 1 << 8;
+pub const GRANT_NET: u64 = abi::GRANT_NET;
 /// Packed `net_status` word: present | tx_frames<<8 |
 /// rx_frames<<16 | drops<<24 (each counter truncated to
 /// 8 bits in the word; exact counters live in records).
@@ -232,29 +239,29 @@ pub const fn net_status_word(present: bool, tx: u64, rx: u64, drops: u64) -> u64
 pub const IMAGE_WAITER: u64 = 9;
 /// No such process (kill target is not a live child).
 #[allow(dead_code)]
-pub const ESRCH: i64 = 3;
+pub const ESRCH: i64 = abi::ESRCH;
 /// Operator kill signal number in the wait status (256 + 9).
 pub const KILL_SIGNAL: u64 = 9;
 /// Power request argument: clean shutdown.
-pub const POWER_SHUTDOWN: u64 = 0;
+pub const POWER_SHUTDOWN: u64 = abi::POWER_SHUTDOWN;
 /// Power request argument: reboot.
-pub const POWER_REBOOT: u64 = 1;
+pub const POWER_REBOOT: u64 = abi::POWER_REBOOT;
 /// QEMU isa-debug-exit I/O port. The FADT snapshot carries
 /// no PM1 control block or DSDT `_S5_` package, so ACPI S5
 /// cannot be constructed honestly yet; shutdown therefore
 /// uses the debug-exit device, labelled as such in records,
 /// with a halt fallback when the device is absent.
 #[allow(dead_code)]
-pub const DEBUG_EXIT_PORT: u16 = 0x501;
+pub const DEBUG_EXIT_PORT: u16 = abi::DEBUG_EXIT_PORT;
 /// Debug-exit value: QEMU exits with status (0x10 << 1) | 1.
 #[allow(dead_code)]
-pub const DEBUG_EXIT_VALUE: u32 = 0x10;
+pub const DEBUG_EXIT_VALUE: u32 = abi::DEBUG_EXIT_VALUE;
 /// Broken pipe: the channel receiver has terminated.
 #[allow(dead_code)]
-pub const EPIPE: i64 = 32;
+pub const EPIPE: i64 = abi::EPIPE;
 /// Receiver slot already claimed by a live process (spawn).
 #[allow(dead_code)]
-pub const EBUSY: i64 = 16;
+pub const EBUSY: i64 = abi::EBUSY;
 /// NV-03 directed IPC channels: 0 console-out (receiver is the
 /// console service), 1 console-in line + service ack (receiver
 /// init), 2 ping/producer to pong/consumer, 3 pong/acks back.
@@ -264,7 +271,7 @@ pub const CHAN_CONSOLE_IN: u64 = 1;
 pub const CHAN_PING: u64 = 2;
 pub const CHAN_PONG: u64 = 3;
 /// Fixed message frame capacity in bytes.
-pub const IPC_MSG_BYTES: usize = 128;
+pub const IPC_MSG_BYTES: usize = abi::IPC_MSG_BYTES;
 /// Bounded queue depth per channel.
 pub const IPC_QUEUE_DEPTH: usize = 4;
 /// Spawn grant mask bits: send grant for channel c is bit c,
@@ -306,23 +313,23 @@ pub const WAIT_KILL_BASE: u64 = 256;
 /// Maximum accepted sleep duration in ticks.
 pub const SLEEP_MAX_TICKS: u64 = 4096;
 /// Unknown syscall number error (returned negated in rax).
-pub const ENOSYS: i64 = 38;
+pub const ENOSYS: i64 = abi::ENOSYS;
 /// Bad user pointer/range error (returned negated in rax).
-pub const EFAULT: i64 = 14;
+pub const EFAULT: i64 = abi::EFAULT;
 /// Invalid argument error, e.g. write length 0 or > 256.
-pub const EINVAL: i64 = 22;
+pub const EINVAL: i64 = abi::EINVAL;
 /// Operation not permitted (spawn/wait by a non-init process).
 #[allow(dead_code)]
-pub const EPERM: i64 = 1;
+pub const EPERM: i64 = abi::EPERM;
 /// No such embedded image (spawn).
 #[allow(dead_code)]
-pub const ENOENT: i64 = 2;
+pub const ENOENT: i64 = abi::ENOENT;
 /// No such child (wait).
 #[allow(dead_code)]
-pub const ECHILD: i64 = 10;
+pub const ECHILD: i64 = abi::ECHILD;
 /// Process cap reached (spawn).
 #[allow(dead_code)]
-pub const EAGAIN: i64 = 11;
+pub const EAGAIN: i64 = abi::EAGAIN;
 /// NV-02 process cap: live + zombie user processes, init included.
 pub const MAX_PROCESSES: usize = 8;
 /// Maximum accepted write length in bytes.

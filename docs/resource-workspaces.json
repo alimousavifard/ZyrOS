@@ -508,7 +508,7 @@
         "Never share with the bootstrap or worker stacks."
       ],
       "notes": "GATE-02b (ADR-085) compiles the UM-02 entry stack into the normal boot for embedded init pid 1; registered here in the same package (Run #402 lesson).",
-      "owner": "boot::orchestrator::user_process",
+      "owner": "execution",
       "alignment_bytes": 16,
       "occupancy_status": "unknown",
       "occupancy_notes": "No per-object live occupancy counter; entry-stack canary is audited in the isolated profiles.",
@@ -526,14 +526,14 @@
       "lifecycle": "Installed before the first dispatch; retained permanently in production, borrowed only inside the isolated unified-sched profile.",
       "criticality": "safety-critical",
       "review_priority": "P2",
-      "expected_size_bytes": 8032,
+      "expected_size_bytes": 8040,
       "optimization_hypothesis": "No reduction proposed; size is bounded by fixed entity/channel geometry (12 entities, 4 channels x depth 4 x 128-byte frames).",
       "safety_constraints": [
         "Single-BSP serialized access only; never share across dispatch contexts.",
         "IPC queues stay bounded; no allocation in the dispatcher path."
       ],
       "notes": "Crossed the 4096-byte unclassified threshold in NV-03 when the IPC table joined the context; registered in the same package (GATE-01 lesson).",
-      "owner": "boot::orchestrator::user_process::unified_guest",
+      "owner": "execution::unified_guest",
       "alignment_bytes": 8,
       "occupancy_status": "unknown",
       "occupancy_notes": "No per-object live occupancy counter; queue/accounting totals are replayed by the runtime checker.",

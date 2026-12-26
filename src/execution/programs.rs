@@ -1,0 +1,1424 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// GATE-02b embedded init blob (pid 1): getpid, write banner,
+// compute with register canary + spin counter across preemptions,
+// sleep(32), yield, -EFAULT and -ENOSYS probes, exit(0). Data
+// slots: +0 magic, +8 pid, +16 yield counter, +24 error mask,
+// +32 spin counter, +40 sleep requested, +64 banner.
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_init_blob,"ax"
+    .global zyros_init_blob_start
+    .type zyros_init_blob_start, @function
+zyros_init_blob_start:
+        mov r12d, 0x401000
+        mov rbx, rsi
+        mov r13, rdi
+        mov r14, rsi
+        mov rax, 0xc0ffee123456789a
+        xor r14, rax
+        cmp qword ptr [r12], rbx
+        jne zyros_init_blob_bad
+        mov qword ptr [r12 + 8], rdi
+        cmp r13, 1
+        jne zyros_init_blob_bad
+        // getpid must return 1.
+        mov eax, {SYS_GETPID}
+        int 0x80
+        cmp rax, 1
+        jne zyros_init_blob_bad
+        // NV-03: write before the console service exists
+        // -> -EPIPE (write is IPC to console, no ambient sink).
+        mov eax, {SYS_WRITE}
+        mov edi, 0x401040
+        mov esi, 11
+        int 0x80
+        cmp rax, -32
+        jne zyros_init_blob_bad
+        // compute 24M iterations across preemptions.
+        mov r15, 24000000
+        call zyros_init_blob_compute
+        // sleep 32 ticks, expect 0 on wake.
+        mov qword ptr [r12 + 40], 32
+        mov eax, {SYS_SLEEP}
+        mov edi, 32
+        int 0x80
+        test rax, rax
+        jne zyros_init_blob_bad
+        cmp qword ptr [r12], rbx
+        jne zyros_init_blob_bad
+        // yield once, verified resume.
+        inc qword ptr [r12 + 16]
+        mov eax, {SYS_YIELD}
+        int 0x80
+        test rax, rax
+        jne zyros_init_blob_bad
+        cmp qword ptr [r12 + 16], 1
+        jne zyros_init_blob_bad
+        // -EFAULT bad-pointer write, must return and continue.
+        xor r15d, r15d
+        mov eax, {SYS_WRITE}
+        mov rdi, 0xffffffff80000000
+        mov esi, 11
+        int 0x80
+        cmp rax, -14
+        jne zyros_init_blob_bad
+        or r15, 1
+        // -ENOSYS unknown syscall, must return and continue.
+        mov eax, 99
+        int 0x80
+        cmp rax, -38
+        jne zyros_init_blob_bad
+        or r15, 2
+        mov qword ptr [r12 + 24], r15
+        // NW-02 ABI v0.8 probes: net_status (init-only)
+        // packs present|tx<<8|rx<<16|drops<<24; after the
+        // kernel ARP self-test that is exactly 0x10101 with
+        // a NIC and 0 without one (absent boot still
+        // passes). net_send/net_recv without GRANT_NET
+        // (init never touches frames) -> -EPERM.
+        mov eax, {SYS_NET_STATUS}
+        int 0x80
+        cmp rax, 0x10101
+        je zyros_init_blob_net_ok
+        test rax, rax
+        jne zyros_init_blob_bad
+zyros_init_blob_net_ok:
+        mov eax, {SYS_NET_SEND}
+        lea rdi, [r12 + 768]
+        mov esi, 60
+        int 0x80
+        cmp rax, -1
+        jne zyros_init_blob_bad
+        mov eax, {SYS_NET_RECV}
+        lea rdi, [r12 + 768]
+        mov esi, 1514
+        int 0x80
+        cmp rax, -1
+        jne zyros_init_blob_bad
+        cmp qword ptr [r12], rbx
+        jne zyros_init_blob_bad
+        // NV-02: spawn unknown image -> -ENOENT.
+        xor edx, edx
+        mov eax, {SYS_SPAWN}
+        mov edi, 99
+        xor esi, esi
+        int 0x80
+        cmp rax, -2
+        jne zyros_init_blob_bad
+        // wait unknown pid -> -ECHILD.
+        mov eax, {SYS_WAIT}
+        mov edi, 999
+        int 0x80
+        cmp rax, -10
+        jne zyros_init_blob_bad
+        // 8 spawn/exit-7/wait cycles.
+        mov qword ptr [r12 + 56], 8
+zyros_init_blob_cycle:
+        xor edx, edx
+        mov eax, {SYS_SPAWN}
+        mov edi, 1
+        xor esi, esi
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov rdi, rax
+        mov eax, {SYS_WAIT}
+        int 0x80
+        cmp rax, 7
+        jne zyros_init_blob_bad
+        dec qword ptr [r12 + 56]
+        jne zyros_init_blob_cycle
+        // Fault child: killed, status 256+14.
+        xor edx, edx
+        mov eax, {SYS_SPAWN}
+        mov edi, 2
+        xor esi, esi
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov rdi, rax
+        mov eax, {SYS_WAIT}
+        int 0x80
+        cmp rax, 270
+        jne zyros_init_blob_bad
+        // Cap: 7 concurrent children (init + 7 = 8), next spawn
+        // -> -EAGAIN, then wait all 7 for status 7.
+        mov qword ptr [r12 + 56], 0
+zyros_init_blob_cap_spawn:
+        xor edx, edx
+        mov eax, {SYS_SPAWN}
+        mov edi, 1
+        xor esi, esi
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov rcx, qword ptr [r12 + 56]
+        mov qword ptr [r12 + rcx*8 + 128], rax
+        inc rcx
+        mov qword ptr [r12 + 56], rcx
+        cmp rcx, 7
+        jne zyros_init_blob_cap_spawn
+        xor edx, edx
+        mov eax, {SYS_SPAWN}
+        mov edi, 1
+        xor esi, esi
+        int 0x80
+        cmp rax, -11
+        jne zyros_init_blob_bad
+        mov qword ptr [r12 + 56], 0
+zyros_init_blob_cap_wait:
+        mov rcx, qword ptr [r12 + 56]
+        mov rdi, qword ptr [r12 + rcx*8 + 128]
+        mov eax, {SYS_WAIT}
+        int 0x80
+        cmp rax, 7
+        jne zyros_init_blob_bad
+        inc qword ptr [r12 + 56]
+        cmp qword ptr [r12 + 56], 7
+        jne zyros_init_blob_cap_wait
+        // NV-03: spawn console service (image 3, recv grant
+        // channel 0 = mask 16), then banner write is IPC to it.
+        xor edx, edx
+        mov eax, {SYS_SPAWN}
+        mov edi, 3
+        mov esi, 16
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov qword ptr [r12 + 128], rax
+        mov eax, {SYS_WRITE}
+        mov edi, 0x401040
+        mov esi, 11
+        int 0x80
+        cmp rax, 11
+        jne zyros_init_blob_bad
+        // Fill channel 2 queue (depth 4) before its receiver
+        // exists; the fifth send is -EAGAIN.
+        mov qword ptr [r12 + 56], 0
+zyros_init_blob_fill:
+        mov rax, qword ptr [r12 + 56]
+        mov byte ptr [r12 + 256], 0xf0
+        mov byte ptr [r12 + 257], al
+        mov dword ptr [r12 + 258], 0
+        mov word ptr [r12 + 262], 0
+        mov eax, {SYS_SEND}
+        mov edi, 2
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, 8
+        jne zyros_init_blob_bad
+        inc qword ptr [r12 + 56]
+        cmp qword ptr [r12 + 56], 4
+        jne zyros_init_blob_fill
+        mov eax, {SYS_SEND}
+        mov edi, 2
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, -11
+        jne zyros_init_blob_bad
+        // Spawn pong/consumer (image 5: send ch1+ch3, recv
+        // ch2 = mask 74); it drains the fill and acks on ch1.
+        xor edx, edx
+        mov eax, {SYS_SPAWN}
+        mov edi, 5
+        mov esi, 74
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov qword ptr [r12 + 136], rax
+        mov eax, {SYS_RECV}
+        mov edi, 1
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 8
+        jne zyros_init_blob_bad
+        cmp byte ptr [r12 + 512], 0xa0
+        jne zyros_init_blob_bad
+        cmp byte ptr [r12 + 513], 4
+        jne zyros_init_blob_bad
+        // Spawn ping/producer (image 4: send ch2, recv ch3 =
+        // mask 132); ping-pong + producer/consumer run, then
+        // reap both with exact statuses 21/22.
+        xor edx, edx
+        mov eax, {SYS_SPAWN}
+        mov edi, 4
+        mov esi, 132
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov qword ptr [r12 + 144], rax
+        mov rdi, rax
+        mov eax, {SYS_WAIT}
+        int 0x80
+        cmp rax, 21
+        jne zyros_init_blob_bad
+        mov rdi, qword ptr [r12 + 136]
+        mov eax, {SYS_WAIT}
+        int 0x80
+        cmp rax, 22
+        jne zyros_init_blob_bad
+        // Receiver of channel 2 is dead: send -> -EPIPE.
+        mov eax, {SYS_SEND}
+        mov edi, 2
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, -32
+        jne zyros_init_blob_bad
+        // Console input line (COM1 polling + labelled
+        // injected script) arrives on channel 1: "status".
+        mov eax, {SYS_RECV}
+        mov edi, 1
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 6
+        jne zyros_init_blob_bad
+        cmp dword ptr [r12 + 512], 0x74617473
+        jne zyros_init_blob_bad
+        cmp word ptr [r12 + 516], 0x7375
+        jne zyros_init_blob_bad
+        // NV-04: malformed ELF image 7 (RWX text) -> -EINVAL,
+        // init survives; ELF workload image 6 (send grant
+        // channel 0 = mask 1) writes through the console and
+        // exits 42 computed.
+        xor edx, edx
+        mov eax, {SYS_SPAWN}
+        mov edi, 7
+        xor esi, esi
+        int 0x80
+        cmp rax, -22
+        jne zyros_init_blob_bad
+        xor edx, edx
+        mov eax, {SYS_SPAWN}
+        mov edi, 6
+        mov esi, 1
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov rdi, rax
+        mov eax, {SYS_WAIT}
+        int 0x80
+        cmp rax, 42
+        jne zyros_init_blob_bad
+        // NV-05 bounded supervised phase (ADR-090). Init is
+        // the supervisor: spawn with rdx = service id, wait
+        // (exit watch), sleep the table backoff, restart
+        // within budget. faultsvc (svc 1, on-failure, max 2,
+        // backoff 4) faults every run: 3 starts, then failed;
+        // a 4th start is refused -EAGAIN and the node stays up.
+        mov qword ptr [r12 + 56], 3
+zyros_init_blob_faultsvc:
+        mov eax, {SYS_SPAWN}
+        mov edi, 2
+        xor esi, esi
+        mov edx, 1
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov rdi, rax
+        mov eax, {SYS_WAIT}
+        int 0x80
+        cmp rax, 270
+        jne zyros_init_blob_bad
+        dec qword ptr [r12 + 56]
+        je zyros_init_blob_faultsvc_done
+        mov eax, {SYS_SLEEP}
+        mov edi, 4
+        int 0x80
+        test rax, rax
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_faultsvc
+zyros_init_blob_faultsvc_done:
+        mov eax, {SYS_SPAWN}
+        mov edi, 2
+        xor esi, esi
+        mov edx, 1
+        int 0x80
+        cmp rax, -11
+        jne zyros_init_blob_bad
+        // oksvc (svc 2, always, max 1, backoff 2, heartbeat
+        // IPC on channel 1 + exit 0): 2 starts, then stopped.
+        mov qword ptr [r12 + 56], 2
+zyros_init_blob_oksvc:
+        mov eax, {SYS_SPAWN}
+        mov edi, 8
+        mov esi, 2
+        mov edx, 2
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov qword ptr [r12 + 152], rax
+        mov eax, {SYS_RECV}
+        mov edi, 1
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 8
+        jne zyros_init_blob_bad
+        cmp byte ptr [r12 + 512], 0xb0
+        jne zyros_init_blob_bad
+        mov rax, qword ptr [r12 + 152]
+        cmp byte ptr [r12 + 513], al
+        jne zyros_init_blob_bad
+        mov rdi, qword ptr [r12 + 152]
+        mov eax, {SYS_WAIT}
+        int 0x80
+        test rax, rax
+        jne zyros_init_blob_bad
+        dec qword ptr [r12 + 56]
+        je zyros_init_blob_oksvc_done
+        mov eax, {SYS_SLEEP}
+        mov edi, 2
+        int 0x80
+        test rax, rax
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_oksvc
+zyros_init_blob_oksvc_done:
+        // oncesvc (svc 3, never): one run exits 7, restart
+        // refused -EPERM (policy-never).
+        mov eax, {SYS_SPAWN}
+        mov edi, 1
+        xor esi, esi
+        mov edx, 3
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov rdi, rax
+        mov eax, {SYS_WAIT}
+        int 0x80
+        cmp rax, 7
+        jne zyros_init_blob_bad
+        mov eax, {SYS_SPAWN}
+        mov edi, 1
+        xor esi, esi
+        mov edx, 3
+        int 0x80
+        cmp rax, -1
+        jne zyros_init_blob_bad
+        // Status data source: exact packed words (state |
+        // restarts<<8 | starts<<16 | heartbeats<<24 |
+        // last_status<<32).
+        mov eax, {SYS_SVC_STATUS}
+        mov edi, 1
+        int 0x80
+        mov rcx, 0x10e00030204
+        cmp rax, rcx
+        jne zyros_init_blob_bad
+        mov eax, {SYS_SVC_STATUS}
+        mov edi, 2
+        int 0x80
+        cmp rax, 0x2020103
+        jne zyros_init_blob_bad
+        mov eax, {SYS_SVC_STATUS}
+        mov edi, 3
+        int 0x80
+        mov rcx, 0x700010003
+        cmp rax, rcx
+        jne zyros_init_blob_bad
+        // NV-06/NV-07/NV-08 operator phase (ADR-091/092/
+        // 093). The boot is non-terminating here: init parks
+        // in opcmd for one console line at a time and
+        // executes the parsed command until shutdown/
+        // reboot. Scripted sequence: bogus, help, health,
+        // status, spawn, kill, read note,
+        // write note hello-zyros, read note, shutdown.
+zyros_init_blob_op_loop:
+        mov eax, {SYS_OPCMD}
+        lea rdi, [r12 + 512]
+        mov esi, 128
+        int 0x80
+        cmp rax, -22
+        je zyros_init_blob_op_unknown
+        cmp rax, 1
+        je zyros_init_blob_op_help
+        cmp rax, 2
+        je zyros_init_blob_op_status
+        cmp rax, 3
+        je zyros_init_blob_op_spawn
+        cmp rax, 4
+        je zyros_init_blob_op_kill
+        cmp rax, 5
+        je zyros_init_blob_op_reboot
+        cmp rax, 6
+        je zyros_init_blob_op_shutdown
+        cmp rax, 7
+        je zyros_init_blob_op_write_note
+        cmp rax, 8
+        je zyros_init_blob_op_read_note
+        cmp rax, 9
+        je zyros_init_blob_op_health
+        jmp zyros_init_blob_bad
+zyros_init_blob_op_unknown:
+        mov eax, {SYS_WRITE}
+        lea rdi, [r12 + 1024]
+        mov esi, 16
+        int 0x80
+        cmp rax, 16
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_op_help:
+        mov eax, {SYS_WRITE}
+        lea rdi, [r12 + 1152]
+        mov esi, 67
+        int 0x80
+        cmp rax, 67
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_op_health:
+        // Node health (NV-08): kernel formats the line
+        // into +768; write it through the console service.
+        mov eax, {SYS_NODE}
+        lea rdi, [r12 + 768]
+        mov esi, 128
+        int 0x80
+        cmp rax, 124
+        jne zyros_init_blob_bad
+        mov eax, {SYS_WRITE}
+        lea rdi, [r12 + 768]
+        mov esi, 124
+        int 0x80
+        cmp rax, 124
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_op_status:
+        // Re-verify the exact packed status words, then
+        // report them to the operator through the console.
+        mov eax, {SYS_SVC_STATUS}
+        mov edi, 1
+        int 0x80
+        mov rcx, 0x10e00030204
+        cmp rax, rcx
+        jne zyros_init_blob_bad
+        mov eax, {SYS_SVC_STATUS}
+        mov edi, 2
+        int 0x80
+        cmp rax, 0x2020103
+        jne zyros_init_blob_bad
+        mov eax, {SYS_SVC_STATUS}
+        mov edi, 3
+        int 0x80
+        mov rcx, 0x700010003
+        cmp rax, rcx
+        jne zyros_init_blob_bad
+        mov eax, {SYS_WRITE}
+        lea rdi, [r12 + 1280]
+        mov esi, 67
+        int 0x80
+        cmp rax, 67
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_op_spawn:
+        // Operator-launched ELF workload, reaped exact.
+        xor edx, edx
+        mov eax, {SYS_SPAWN}
+        mov edi, 6
+        mov esi, 1
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov rdi, rax
+        mov eax, {SYS_WAIT}
+        int 0x80
+        cmp rax, 42
+        jne zyros_init_blob_bad
+        mov eax, {SYS_WRITE}
+        lea rdi, [r12 + 1408]
+        mov esi, 15
+        int 0x80
+        cmp rax, 15
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_op_kill:
+        // Kill a supervised service (NV-08): killsvc
+        // (svc 4, waiter image 9, mask 66, on-failure,
+        // max 1 restart, backoff 2). Two cycles: spawn,
+        // ack, kill, reap 265; sleep the backoff; the
+        // supervisor restart runs and is killed again,
+        // exhausting the budget (failed, node stays up).
+        // Kill error probes run on the first cycle only.
+        mov qword ptr [r12 + 176], 0
+zyros_init_blob_op_kill_cycle:
+        mov eax, {SYS_SPAWN}
+        mov edi, 9
+        mov esi, 66
+        mov edx, 4
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov qword ptr [r12 + 160], rax
+        mov eax, {SYS_RECV}
+        mov edi, 1
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 8
+        jne zyros_init_blob_bad
+        cmp byte ptr [r12 + 512], 0xc0
+        jne zyros_init_blob_bad
+        mov rax, qword ptr [r12 + 160]
+        cmp byte ptr [r12 + 513], al
+        jne zyros_init_blob_bad
+        cmp qword ptr [r12 + 176], 0
+        jne zyros_init_blob_op_kill_now
+        mov eax, {SYS_KILL}
+        mov edi, 999
+        int 0x80
+        cmp rax, -3
+        jne zyros_init_blob_bad
+        mov eax, {SYS_KILL}
+        mov edi, 1
+        int 0x80
+        cmp rax, -1
+        jne zyros_init_blob_bad
+zyros_init_blob_op_kill_now:
+        mov eax, {SYS_KILL}
+        mov rdi, qword ptr [r12 + 160]
+        int 0x80
+        test rax, rax
+        jne zyros_init_blob_bad
+        mov rdi, qword ptr [r12 + 160]
+        mov eax, {SYS_WAIT}
+        int 0x80
+        cmp rax, 265
+        jne zyros_init_blob_bad
+        inc qword ptr [r12 + 176]
+        cmp qword ptr [r12 + 176], 2
+        je zyros_init_blob_op_kill_done
+        mov eax, {SYS_SLEEP}
+        mov edi, 2
+        int 0x80
+        test rax, rax
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_kill_cycle
+zyros_init_blob_op_kill_done:
+        mov eax, {SYS_WRITE}
+        lea rdi, [r12 + 1536]
+        mov esi, 29
+        int 0x80
+        cmp rax, 29
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_op_write_note:
+        // Note text follows "write note " (11 bytes) in the
+        // zero-padded opcmd line buffer at +512; scan for
+        // the NUL terminator, then store-write it.
+        xor ecx, ecx
+zyros_init_blob_note_len:
+        cmp byte ptr [r12 + rcx + 523], 0
+        je zyros_init_blob_note_store
+        inc rcx
+        cmp rcx, 64
+        ja zyros_init_blob_bad
+        jmp zyros_init_blob_note_len
+zyros_init_blob_note_store:
+        test rcx, rcx
+        je zyros_init_blob_bad
+        mov qword ptr [r12 + 168], rcx
+        mov eax, {SYS_STORE}
+        xor edi, edi
+        lea rsi, [r12 + 523]
+        mov rdx, rcx
+        int 0x80
+        cmp rax, qword ptr [r12 + 168]
+        jne zyros_init_blob_bad
+        mov eax, {SYS_WRITE}
+        lea rdi, [r12 + 1664]
+        mov esi, 13
+        int 0x80
+        cmp rax, 13
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_op_read_note:
+        // Reply buffer at +768: "note: " prefix, note bytes
+        // from store-read at +774, newline appended.
+        mov dword ptr [r12 + 768], 0x65746f6e
+        mov word ptr [r12 + 772], 0x203a
+        mov eax, {SYS_STORE}
+        mov edi, 1
+        lea rsi, [r12 + 774]
+        mov edx, 64
+        int 0x80
+        cmp rax, -2
+        je zyros_init_blob_note_empty
+        cmp rax, 1
+        jb zyros_init_blob_bad
+        cmp rax, 64
+        ja zyros_init_blob_bad
+        mov byte ptr [r12 + rax + 774], 10
+        lea rsi, [rax + 7]
+        mov qword ptr [r12 + 168], rsi
+        mov eax, {SYS_WRITE}
+        lea rdi, [r12 + 768]
+        int 0x80
+        cmp rax, qword ptr [r12 + 168]
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_note_empty:
+        mov eax, {SYS_WRITE}
+        lea rdi, [r12 + 1792]
+        mov esi, 12
+        int 0x80
+        cmp rax, 12
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_op_reboot:
+        mov eax, {SYS_POWER}
+        mov edi, 1
+        int 0x80
+        test rax, rax
+        jne zyros_init_blob_bad
+        jmp zyros_init_blob_op_stop
+zyros_init_blob_op_shutdown:
+        mov eax, {SYS_POWER}
+        xor edi, edi
+        int 0x80
+        test rax, rax
+        jne zyros_init_blob_bad
+zyros_init_blob_op_stop:
+        // Final console write, shutdown message, reap console.
+        mov eax, {SYS_WRITE}
+        lea rdi, [r12 + 96]
+        mov esi, 17
+        int 0x80
+        cmp rax, 17
+        jne zyros_init_blob_bad
+        mov byte ptr [r12 + 256], 0xff
+        mov eax, {SYS_SEND}
+        xor edi, edi
+        lea rsi, [r12 + 256]
+        mov edx, 1
+        int 0x80
+        cmp rax, 1
+        jne zyros_init_blob_bad
+        mov rdi, qword ptr [r12 + 128]
+        mov eax, {SYS_WAIT}
+        int 0x80
+        test rax, rax
+        jne zyros_init_blob_bad
+        cmp qword ptr [r12], rbx
+        jne zyros_init_blob_bad
+        // exit(0) clean.
+        xor eax, eax
+        xor edi, edi
+        int 0x80
+        ud2
+zyros_init_blob_compute:
+        mov rcx, r15
+zyros_init_blob_chunk:
+        mov rdx, 65536
+        cmp rcx, rdx
+        jae zyros_init_blob_inner
+        mov rdx, rcx
+zyros_init_blob_inner:
+        sub rcx, rdx
+        add qword ptr [r12 + 32], rdx
+zyros_init_blob_spin:
+        dec rdx
+        jne zyros_init_blob_spin
+        cmp qword ptr [r12], rbx
+        jne zyros_init_blob_bad
+        mov rax, rbx
+        mov rdx, 0xc0ffee123456789a
+        xor rax, rdx
+        cmp rax, r14
+        jne zyros_init_blob_bad
+        test rcx, rcx
+        jne zyros_init_blob_chunk
+        ret
+zyros_init_blob_bad:
+        ud2
+    .global zyros_init_blob_end
+zyros_init_blob_end:
+    .size zyros_init_blob_start, .-zyros_init_blob_start
+    .previous
+    "#,
+    SYS_GETPID = const zyros_abi::SYS_GETPID,
+    SYS_KILL = const zyros_abi::SYS_KILL,
+    SYS_NET_RECV = const zyros_abi::SYS_NET_RECV,
+    SYS_NET_SEND = const zyros_abi::SYS_NET_SEND,
+    SYS_NET_STATUS = const zyros_abi::SYS_NET_STATUS,
+    SYS_NODE = const zyros_abi::SYS_NODE,
+    SYS_OPCMD = const zyros_abi::SYS_OPCMD,
+    SYS_POWER = const zyros_abi::SYS_POWER,
+    SYS_RECV = const zyros_abi::SYS_RECV,
+    SYS_SEND = const zyros_abi::SYS_SEND,
+    SYS_SLEEP = const zyros_abi::SYS_SLEEP,
+    SYS_SPAWN = const zyros_abi::SYS_SPAWN,
+    SYS_STORE = const zyros_abi::SYS_STORE,
+    SYS_SVC_STATUS = const zyros_abi::SYS_SVC_STATUS,
+    SYS_WAIT = const zyros_abi::SYS_WAIT,
+    SYS_WRITE = const zyros_abi::SYS_WRITE,
+    SYS_YIELD = const zyros_abi::SYS_YIELD,
+);
+
+// NV-02 child blobs: exit-7 (getpid verified, exit 7) and fault
+// (getpid verified, read a supervisor kernel page -> #PF error 5,
+// killed as zombie; init survives and reaps status 270).
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_child_exit7_blob,"ax"
+    .global zyros_child_exit7_blob_start
+    .type zyros_child_exit7_blob_start, @function
+zyros_child_exit7_blob_start:
+        mov r12d, 0x401000
+        cmp qword ptr [r12], rsi
+        jne zyros_child_exit7_blob_bad
+        cmp qword ptr [r12 + 8], rdi
+        jne zyros_child_exit7_blob_bad
+        mov r13, rdi
+        mov eax, {SYS_GETPID}
+        int 0x80
+        cmp rax, r13
+        jne zyros_child_exit7_blob_bad
+        xor eax, eax
+        mov edi, 7
+        int 0x80
+zyros_child_exit7_blob_bad:
+        ud2
+    .global zyros_child_exit7_blob_end
+zyros_child_exit7_blob_end:
+    .size zyros_child_exit7_blob_start, .-zyros_child_exit7_blob_start
+    .previous
+    "#,
+    SYS_GETPID = const zyros_abi::SYS_GETPID,
+);
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_child_fault_blob,"ax"
+    .global zyros_child_fault_blob_start
+    .type zyros_child_fault_blob_start, @function
+zyros_child_fault_blob_start:
+        mov r12d, 0x401000
+        cmp qword ptr [r12], rsi
+        jne zyros_child_fault_blob_bad
+        cmp qword ptr [r12 + 8], rdi
+        jne zyros_child_fault_blob_bad
+        mov r13, rdi
+        mov eax, {SYS_GETPID}
+        int 0x80
+        cmp rax, r13
+        jne zyros_child_fault_blob_bad
+        mov rax, qword ptr [0xffffffff80000000]
+        xor eax, eax
+        xor edi, edi
+        int 0x80
+zyros_child_fault_blob_bad:
+        ud2
+    .global zyros_child_fault_blob_end
+zyros_child_fault_blob_end:
+    .size zyros_child_fault_blob_start, .-zyros_child_fault_blob_start
+    .previous
+    "#,
+    SYS_GETPID = const zyros_abi::SYS_GETPID,
+);
+
+// NV-05 heartbeat service blob (image 8, oksvc): verify
+// magic/pid, getpid, send one 8-byte heartbeat [0xb0, pid]
+// on channel 1 (console-in; init is the receiver), exit 0.
+// Spawned only under supervision (svc 2, send grant ch1).
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_svc_ok_blob,"ax"
+    .global zyros_svc_ok_blob_start
+    .type zyros_svc_ok_blob_start, @function
+zyros_svc_ok_blob_start:
+        mov r12d, 0x401000
+        cmp qword ptr [r12], rsi
+        jne zyros_svc_ok_blob_bad
+        cmp qword ptr [r12 + 8], rdi
+        jne zyros_svc_ok_blob_bad
+        mov r13, rdi
+        mov eax, {SYS_GETPID}
+        int 0x80
+        cmp rax, r13
+        jne zyros_svc_ok_blob_bad
+        mov byte ptr [r12 + 256], 0xb0
+        mov rax, r13
+        mov byte ptr [r12 + 257], al
+        mov dword ptr [r12 + 258], 0
+        mov word ptr [r12 + 262], 0
+        mov eax, {SYS_SEND}
+        mov edi, 1
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, 8
+        jne zyros_svc_ok_blob_bad
+        xor eax, eax
+        xor edi, edi
+        int 0x80
+zyros_svc_ok_blob_bad:
+        ud2
+    .global zyros_svc_ok_blob_end
+zyros_svc_ok_blob_end:
+    .size zyros_svc_ok_blob_start, .-zyros_svc_ok_blob_start
+    .previous
+    "#,
+    SYS_GETPID = const zyros_abi::SYS_GETPID,
+    SYS_SEND = const zyros_abi::SYS_SEND,
+);
+
+// NV-06 waiter blob (image 9): verify magic/pid, getpid,
+// ack [0xc0, pid] on channel 1, then block in recv on
+// channel 2 until the operator kill terminates it (status
+// 265). It never exits on its own in the script.
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_waiter_blob,"ax"
+    .global zyros_waiter_blob_start
+    .type zyros_waiter_blob_start, @function
+zyros_waiter_blob_start:
+        mov r12d, 0x401000
+        cmp qword ptr [r12], rsi
+        jne zyros_waiter_blob_bad
+        cmp qword ptr [r12 + 8], rdi
+        jne zyros_waiter_blob_bad
+        mov r13, rdi
+        mov eax, {SYS_GETPID}
+        int 0x80
+        cmp rax, r13
+        jne zyros_waiter_blob_bad
+        mov byte ptr [r12 + 256], 0xc0
+        mov rax, r13
+        mov byte ptr [r12 + 257], al
+        mov dword ptr [r12 + 258], 0
+        mov word ptr [r12 + 262], 0
+        mov eax, {SYS_SEND}
+        mov edi, 1
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, 8
+        jne zyros_waiter_blob_bad
+        mov eax, {SYS_RECV}
+        mov edi, 2
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        // Only reached if a message ever arrives: exit 9.
+        xor eax, eax
+        mov edi, 9
+        int 0x80
+zyros_waiter_blob_bad:
+        ud2
+    .global zyros_waiter_blob_end
+zyros_waiter_blob_end:
+    .size zyros_waiter_blob_start, .-zyros_waiter_blob_start
+    .previous
+    "#,
+    SYS_GETPID = const zyros_abi::SYS_GETPID,
+    SYS_RECV = const zyros_abi::SYS_RECV,
+    SYS_SEND = const zyros_abi::SYS_SEND,
+);
+
+// NV-03 service blobs. Data slots: +0 magic, +8 pid, +56
+// counter, +72 accumulator, +256 send buffer, +512 recv
+// buffer. Console (image 3) owns serial output: recv ch0,
+// write bytes out (its write is the serial path), exit 0 on
+// the 0xff shutdown message. Ping/producer (image 4) and
+// pong/consumer (image 5) prove directed-channel IPC:
+// capability probes, 16 ping-pong rounds, then 32 producer
+// messages in 8 acked batches of 4 (queue depth), exact
+// checksum sum 11440, exit 21/22.
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_console_blob,"ax"
+    .global zyros_console_blob_start
+    .type zyros_console_blob_start, @function
+zyros_console_blob_start:
+        mov r12d, 0x401000
+        cmp qword ptr [r12], rsi
+        jne zyros_console_blob_bad
+        cmp qword ptr [r12 + 8], rdi
+        jne zyros_console_blob_bad
+        mov r13, rdi
+        mov eax, {SYS_GETPID}
+        int 0x80
+        cmp rax, r13
+        jne zyros_console_blob_bad
+zyros_console_blob_loop:
+        mov eax, {SYS_RECV}
+        xor edi, edi
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 1
+        jb zyros_console_blob_bad
+        cmp rax, 128
+        ja zyros_console_blob_bad
+        cmp rax, 1
+        jne zyros_console_blob_write
+        cmp byte ptr [r12 + 512], 0xff
+        je zyros_console_blob_exit
+zyros_console_blob_write:
+        mov r14, rax
+        mov eax, {SYS_WRITE}
+        lea rdi, [r12 + 512]
+        mov rsi, r14
+        int 0x80
+        cmp rax, r14
+        jne zyros_console_blob_bad
+        jmp zyros_console_blob_loop
+zyros_console_blob_exit:
+        xor eax, eax
+        xor edi, edi
+        int 0x80
+zyros_console_blob_bad:
+        ud2
+    .global zyros_console_blob_end
+zyros_console_blob_end:
+    .size zyros_console_blob_start, .-zyros_console_blob_start
+    .previous
+    "#,
+    SYS_GETPID = const zyros_abi::SYS_GETPID,
+    SYS_RECV = const zyros_abi::SYS_RECV,
+    SYS_WRITE = const zyros_abi::SYS_WRITE,
+);
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_ping_blob,"ax"
+    .global zyros_ping_blob_start
+    .type zyros_ping_blob_start, @function
+zyros_ping_blob_start:
+        mov r12d, 0x401000
+        cmp qword ptr [r12], rsi
+        jne zyros_ping_blob_bad
+        cmp qword ptr [r12 + 8], rdi
+        jne zyros_ping_blob_bad
+        mov r13, rdi
+        mov eax, {SYS_GETPID}
+        int 0x80
+        cmp rax, r13
+        jne zyros_ping_blob_bad
+        // Probes: ungranted send ch0 -> -EPERM.
+        mov eax, {SYS_SEND}
+        xor edi, edi
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, -1
+        jne zyros_ping_blob_bad
+        // Bad source pointer -> -EFAULT.
+        mov eax, {SYS_SEND}
+        mov edi, 2
+        mov rsi, 0xffffffff80000000
+        mov edx, 8
+        int 0x80
+        cmp rax, -14
+        jne zyros_ping_blob_bad
+        // Oversize message -> -EINVAL.
+        mov eax, {SYS_SEND}
+        mov edi, 2
+        lea rsi, [r12 + 256]
+        mov edx, 129
+        int 0x80
+        cmp rax, -22
+        jne zyros_ping_blob_bad
+        // Unknown channel -> -EINVAL.
+        mov eax, {SYS_SEND}
+        mov edi, 99
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, -22
+        jne zyros_ping_blob_bad
+        // Recv cap not the fixed frame size -> -EINVAL.
+        mov eax, {SYS_RECV}
+        mov edi, 3
+        lea rsi, [r12 + 512]
+        mov edx, 64
+        int 0x80
+        cmp rax, -22
+        jne zyros_ping_blob_bad
+        // 16 ping-pong rounds on ch2/ch3.
+        mov qword ptr [r12 + 56], 0
+zyros_ping_blob_round:
+        mov rax, qword ptr [r12 + 56]
+        mov byte ptr [r12 + 256], 0x50
+        mov byte ptr [r12 + 257], al
+        lea rcx, [rax + rax*2]
+        mov byte ptr [r12 + 258], cl
+        lea rcx, [rax*4 + rax]
+        mov byte ptr [r12 + 259], cl
+        mov dword ptr [r12 + 260], 0
+        mov eax, {SYS_SEND}
+        mov edi, 2
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, 8
+        jne zyros_ping_blob_bad
+        mov eax, {SYS_RECV}
+        mov edi, 3
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 8
+        jne zyros_ping_blob_bad
+        cmp byte ptr [r12 + 512], 0x51
+        jne zyros_ping_blob_bad
+        mov rax, qword ptr [r12 + 56]
+        cmp byte ptr [r12 + 513], al
+        jne zyros_ping_blob_bad
+        inc qword ptr [r12 + 56]
+        cmp qword ptr [r12 + 56], 16
+        jne zyros_ping_blob_round
+        // Producer: 8 batches of 4 messages (queue depth),
+        // value (i+1)^2 for i=0..31, ack per batch on ch3.
+        mov qword ptr [r12 + 56], 0
+        mov qword ptr [r12 + 72], 0
+zyros_ping_blob_batch:
+        mov qword ptr [r12 + 64], 0
+zyros_ping_blob_item:
+        mov rax, qword ptr [r12 + 56]
+        shl rax, 2
+        add rax, qword ptr [r12 + 64]
+        mov byte ptr [r12 + 256], 0x60
+        mov byte ptr [r12 + 257], al
+        lea rcx, [rax + 1]
+        imul rcx, rcx
+        mov word ptr [r12 + 258], cx
+        mov dword ptr [r12 + 260], 0
+        mov eax, {SYS_SEND}
+        mov edi, 2
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, 8
+        jne zyros_ping_blob_bad
+        inc qword ptr [r12 + 64]
+        cmp qword ptr [r12 + 64], 4
+        jne zyros_ping_blob_item
+        mov eax, {SYS_RECV}
+        mov edi, 3
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 8
+        jne zyros_ping_blob_bad
+        cmp byte ptr [r12 + 512], 0x61
+        jne zyros_ping_blob_bad
+        mov rax, qword ptr [r12 + 56]
+        cmp byte ptr [r12 + 513], al
+        jne zyros_ping_blob_bad
+        movzx rax, word ptr [r12 + 514]
+        add qword ptr [r12 + 72], rax
+        inc qword ptr [r12 + 56]
+        cmp qword ptr [r12 + 56], 8
+        jne zyros_ping_blob_batch
+        cmp qword ptr [r12 + 72], 11440
+        jne zyros_ping_blob_bad
+        xor eax, eax
+        mov edi, 21
+        int 0x80
+zyros_ping_blob_bad:
+        ud2
+    .global zyros_ping_blob_end
+zyros_ping_blob_end:
+    .size zyros_ping_blob_start, .-zyros_ping_blob_start
+    .previous
+    "#,
+    SYS_GETPID = const zyros_abi::SYS_GETPID,
+    SYS_RECV = const zyros_abi::SYS_RECV,
+    SYS_SEND = const zyros_abi::SYS_SEND,
+);
+#[cfg(not(any(
+    feature = "qemu-buddy-page-table-test",
+    feature = "qemu-irq-entry-test",
+    feature = "qemu-pm-clock-test"
+)))]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_pong_blob,"ax"
+    .global zyros_pong_blob_start
+    .type zyros_pong_blob_start, @function
+zyros_pong_blob_start:
+        mov r12d, 0x401000
+        cmp qword ptr [r12], rsi
+        jne zyros_pong_blob_bad
+        cmp qword ptr [r12 + 8], rdi
+        jne zyros_pong_blob_bad
+        mov r13, rdi
+        mov eax, {SYS_GETPID}
+        int 0x80
+        cmp rax, r13
+        jne zyros_pong_blob_bad
+        // Bad recv buffer -> -EFAULT, message stays queued.
+        mov eax, {SYS_RECV}
+        mov edi, 2
+        mov rsi, 0xffffffff80000000
+        mov edx, 128
+        int 0x80
+        cmp rax, -14
+        jne zyros_pong_blob_bad
+        // Drain the 4 queue-fill messages in FIFO order.
+        mov qword ptr [r12 + 56], 0
+zyros_pong_blob_fill:
+        mov eax, {SYS_RECV}
+        mov edi, 2
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 8
+        jne zyros_pong_blob_bad
+        cmp byte ptr [r12 + 512], 0xf0
+        jne zyros_pong_blob_bad
+        mov rax, qword ptr [r12 + 56]
+        cmp byte ptr [r12 + 513], al
+        jne zyros_pong_blob_bad
+        inc qword ptr [r12 + 56]
+        cmp qword ptr [r12 + 56], 4
+        jne zyros_pong_blob_fill
+        // Ack the drain to init on ch1.
+        mov byte ptr [r12 + 256], 0xa0
+        mov byte ptr [r12 + 257], 4
+        mov dword ptr [r12 + 258], 0
+        mov word ptr [r12 + 262], 0
+        mov eax, {SYS_SEND}
+        mov edi, 1
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, 8
+        jne zyros_pong_blob_bad
+        // 16 pong replies on ch3.
+        mov qword ptr [r12 + 56], 0
+zyros_pong_blob_round:
+        mov eax, {SYS_RECV}
+        mov edi, 2
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 8
+        jne zyros_pong_blob_bad
+        cmp byte ptr [r12 + 512], 0x50
+        jne zyros_pong_blob_bad
+        mov rax, qword ptr [r12 + 56]
+        cmp byte ptr [r12 + 513], al
+        jne zyros_pong_blob_bad
+        mov byte ptr [r12 + 256], 0x51
+        mov byte ptr [r12 + 257], al
+        lea rcx, [rax + rax*2]
+        mov byte ptr [r12 + 258], cl
+        lea rcx, [rax*4 + rax]
+        mov byte ptr [r12 + 259], cl
+        mov dword ptr [r12 + 260], 0
+        mov eax, {SYS_SEND}
+        mov edi, 3
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, 8
+        jne zyros_pong_blob_bad
+        inc qword ptr [r12 + 56]
+        cmp qword ptr [r12 + 56], 16
+        jne zyros_pong_blob_round
+        // Consumer: 8 batches of 4, verify value (i+1)^2,
+        // ack each batch sum on ch3.
+        mov qword ptr [r12 + 56], 0
+zyros_pong_blob_batch:
+        mov qword ptr [r12 + 64], 0
+        mov qword ptr [r12 + 72], 0
+zyros_pong_blob_item:
+        mov eax, {SYS_RECV}
+        mov edi, 2
+        lea rsi, [r12 + 512]
+        mov edx, 128
+        int 0x80
+        cmp rax, 8
+        jne zyros_pong_blob_bad
+        cmp byte ptr [r12 + 512], 0x60
+        jne zyros_pong_blob_bad
+        mov rax, qword ptr [r12 + 56]
+        shl rax, 2
+        add rax, qword ptr [r12 + 64]
+        cmp byte ptr [r12 + 513], al
+        jne zyros_pong_blob_bad
+        lea rcx, [rax + 1]
+        imul rcx, rcx
+        cmp word ptr [r12 + 514], cx
+        jne zyros_pong_blob_bad
+        add qword ptr [r12 + 72], rcx
+        inc qword ptr [r12 + 64]
+        cmp qword ptr [r12 + 64], 4
+        jne zyros_pong_blob_item
+        mov byte ptr [r12 + 256], 0x61
+        mov rax, qword ptr [r12 + 56]
+        mov byte ptr [r12 + 257], al
+        mov rax, qword ptr [r12 + 72]
+        mov word ptr [r12 + 258], ax
+        mov dword ptr [r12 + 260], 0
+        mov eax, {SYS_SEND}
+        mov edi, 3
+        lea rsi, [r12 + 256]
+        mov edx, 8
+        int 0x80
+        cmp rax, 8
+        jne zyros_pong_blob_bad
+        inc qword ptr [r12 + 56]
+        cmp qword ptr [r12 + 56], 8
+        jne zyros_pong_blob_batch
+        xor eax, eax
+        mov edi, 22
+        int 0x80
+zyros_pong_blob_bad:
+        ud2
+    .global zyros_pong_blob_end
+zyros_pong_blob_end:
+    .size zyros_pong_blob_start, .-zyros_pong_blob_start
+    .previous
+    "#,
+    SYS_GETPID = const zyros_abi::SYS_GETPID,
+    SYS_RECV = const zyros_abi::SYS_RECV,
+    SYS_SEND = const zyros_abi::SYS_SEND,
+);
+
+// NV-01a blob (pid 1/2): getpid, yield, initial sleep
+// (96/128 ticks), compute 24M with register canary + spin
+// counter, yield, exit 42/7. Data slots: +0 magic, +8 pid,
+// +16 yield counter, +32 spin counter, +40 sleep requested,
+// +64 string. No write syscall: no [USCHED-WRITE] record exists.
+#[cfg(feature = "qemu-unified-sched-test")]
+core::arch::global_asm!(
+    r#"
+    .section .text.zyros_unified_blob,"ax"
+    .global zyros_unified_blob_start
+    .type zyros_unified_blob_start, @function
+zyros_unified_blob_start:
+        mov r12d, 0x401000
+        mov rbx, rsi
+        mov r13, rdi
+        mov r14, rsi
+        mov rax, 0xc0ffee123456789a
+        xor r14, rax
+        cmp qword ptr [r12], rbx
+        jne zyros_unified_blob_bad
+        mov qword ptr [r12 + 8], rdi
+        mov eax, {SYS_GETPID}
+        int 0x80
+        cmp rax, r13
+        jne zyros_unified_blob_bad
+        inc qword ptr [r12 + 16]
+        mov eax, {SYS_YIELD}
+        int 0x80
+        test rax, rax
+        jne zyros_unified_blob_bad
+        cmp r13, 1
+        je zyros_unified_blob_a
+        cmp r13, 2
+        je zyros_unified_blob_b
+        ud2
+zyros_unified_blob_a:
+        mov edi, 96
+        call zyros_unified_blob_sleep
+        mov r15, 24000000
+        call zyros_unified_blob_compute
+        inc qword ptr [r12 + 16]
+        mov eax, {SYS_YIELD}
+        int 0x80
+        test rax, rax
+        jne zyros_unified_blob_bad
+        cmp qword ptr [r12 + 16], 2
+        jne zyros_unified_blob_bad
+        xor eax, eax
+        mov edi, 42
+        int 0x80
+        ud2
+zyros_unified_blob_b:
+        mov edi, 128
+        call zyros_unified_blob_sleep
+        mov r15, 24000000
+        call zyros_unified_blob_compute
+        inc qword ptr [r12 + 16]
+        mov eax, {SYS_YIELD}
+        int 0x80
+        test rax, rax
+        jne zyros_unified_blob_bad
+        cmp qword ptr [r12 + 16], 2
+        jne zyros_unified_blob_bad
+        xor eax, eax
+        mov edi, 7
+        int 0x80
+        ud2
+zyros_unified_blob_compute:
+        mov rcx, r15
+zyros_unified_blob_chunk:
+        mov rdx, 65536
+        cmp rcx, rdx
+        jae zyros_unified_blob_inner
+        mov rdx, rcx
+zyros_unified_blob_inner:
+        sub rcx, rdx
+        add qword ptr [r12 + 32], rdx
+zyros_unified_blob_spin:
+        dec rdx
+        jne zyros_unified_blob_spin
+        cmp qword ptr [r12], rbx
+        jne zyros_unified_blob_bad
+        mov rax, rbx
+        mov rdx, 0xc0ffee123456789a
+        xor rax, rdx
+        cmp rax, r14
+        jne zyros_unified_blob_bad
+        test rcx, rcx
+        jne zyros_unified_blob_chunk
+        ret
+zyros_unified_blob_sleep:
+        mov qword ptr [r12 + 40], rdi
+        mov eax, {SYS_SLEEP}
+        int 0x80
+        test rax, rax
+        jne zyros_unified_blob_bad
+        cmp qword ptr [r12], rbx
+        jne zyros_unified_blob_bad
+        ret
+zyros_unified_blob_bad:
+        ud2
+    .global zyros_unified_blob_end
+zyros_unified_blob_end:
+    .size zyros_unified_blob_start, .-zyros_unified_blob_start
+    .previous
+    "#,
+    SYS_GETPID = const zyros_abi::SYS_GETPID,
+    SYS_SLEEP = const zyros_abi::SYS_SLEEP,
+    SYS_YIELD = const zyros_abi::SYS_YIELD,
+);

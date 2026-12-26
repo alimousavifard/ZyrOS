@@ -59,7 +59,8 @@ pub(crate) mod user_mode;
         feature = "qemu-pm-clock-test"
     ))
 ))]
-pub(crate) mod user_process;
+use crate::execution as user_process;
+pub(crate) use activation_readiness::ActivationReadinessPhaseEvidence;
 
 use self::buddy_rehearsal::BuddyBatchOutcome;
 use crate::arch::x86_64::debugcon::write_str as debugcon_write_str;

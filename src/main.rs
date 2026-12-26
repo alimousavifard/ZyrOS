@@ -19,6 +19,16 @@ mod cr3sched;
     ))
 ))]
 mod drivers;
+#[cfg(any(
+    feature = "qemu-user-process-test",
+    feature = "qemu-user-preempt-test",
+    not(any(
+        feature = "qemu-buddy-page-table-test",
+        feature = "qemu-irq-entry-test",
+        feature = "qemu-pm-clock-test"
+    ))
+))]
+mod execution;
 #[cfg(not(feature = "qemu-cr3-rollback-test"))]
 mod gate;
 mod memory;
