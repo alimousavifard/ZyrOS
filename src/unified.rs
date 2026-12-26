@@ -2037,6 +2037,7 @@ impl IoClass {
         }
     }
 
+    #[allow(dead_code)]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::StoreWrite => "store-write",
@@ -2228,6 +2229,7 @@ pub const PHASE_BUDGETS: [(Phase, u64); 4] = [
 ];
 
 impl Phase {
+    #[allow(dead_code)]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ConsoleReady => "console-ready",
