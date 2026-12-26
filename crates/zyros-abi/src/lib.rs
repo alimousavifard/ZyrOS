@@ -27,9 +27,10 @@ mod tests {
                 SYS_NODE,
                 SYS_NET_SEND,
                 SYS_NET_RECV,
-                SYS_NET_STATUS
+                SYS_NET_STATUS,
+                SYS_NET_MAC
             ],
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
         );
         assert_eq!(
             [EPERM, ENOENT, ESRCH, ECHILD, EAGAIN, EFAULT, EBUSY, EINVAL, EPIPE, ENOSYS],

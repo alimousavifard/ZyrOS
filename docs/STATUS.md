@@ -1,10 +1,60 @@
-## AD-01 through AD-04 — architecture candidate pending exact-head CI
+## NW-03 — supervised ring-3 net service and ping candidate pending CI
+
+NW-02 accepted: PR #33, exact-commit CI Run #459
+green (all 34 profiles), squash-merged to `main` as
+`349136f`, version `0.1.0`. AD-01 through AD-04
+accepted: PR #34, merged to `main` as `9b7e299`
+(runtime/demo scenario separation with serial as the
+default, PCI/VirtIO drivers separated from boot,
+process/syscall/ABI/user-memory split with the ABI in
+`crates/zyros-abi`, memory ownership/scheduling/
+nonblocking storage I/O; legacy queues 8 through
+1,024 sized independently before DMA allocation;
+masked-expiry CI profile on QEMU instruction time).
+
+[ADR-096](decisions/ADR-096-net-service-ping.md)
+documents NW-03 (`ZYR.04.04`, in progress), rebuilt
+on the AD architecture: `netsvc` (supervised service
+4, image 10, grant mask 386 with `GRANT_NET`) runs
+the ARP/ICMP stack in ring 3 over the NW-02 frame
+pipe; ABI v0.9 appends grant-gated `net_mac` (18, in
+`zyros-abi`, absent is classed `-ENOENT`); `net_recv`
+blocks deterministically (dispatcher poll delivers
+one frame or `-EAGAIN` at a 64-tick deadline, exactly
+one net-block transition per frame wait). Scripted
+demo boot (`ZYROS_SCENARIO=demo`): `net status`,
+`ping 10.0.2.2` 4/4, `kill net` (265) with supervisor
+restart and a clean ARP cache, `ping` 4/4 again, Node
+v0 note sequence, clean shutdown with netsvc stopped
+over IPC. The same commands work over live serial
+input in the default serial scenario. Kernel records
+mechanism only (`[RT-NET-FRAME]` x22 present, x0
+absent); protocol validation lives in ring 3. Absent
+NIC: `present=0`, pings `0/4 arp=no`, health
+`dev=...,net0`, Node v0 demo still passes. Demo
+totals exact, present / absent: children 31, init
+syscalls 152, total syscalls 729 / 707,
+resumes+wait+ipc+net blocks 697 / 675, console_out
+162, op_cmds 14, 902 / 880 `[RT-` records, net tx/rx
+13/11 / 0/0, drops 0. Default (serial) ELF 628,952 B,
+sha256
+`792d4fe3e100366ab6a205f9734c8508ccfc465d8c509f2779cfcf915a8457da`
+(local release build). No `ci.yml` change; 34
+profiles; version stays `0.1.0`. Honest bound: ARP +
+ICMP echo to the slirp gateway only — no UDP until
+NW-04, no TCP/DHCP/DNS/IPv6/sockets, inbound requests
+answered during a ping operation only, single BSP,
+polling, legacy virtio in QEMU only. Require
+exact-commit CI with all 34 profiles before accepting
+NW-03.
+
+## Historical AD-01 through AD-04 candidate before PR #34
 
 See [architecture debt and migration](ARCHITECTURE_DEBT.md). Version 0.1.0,
 ABI v0.8. The kernel now owns PCI and VirtIO drivers independently of boot.
 The dispatcher polls submitted store writes and flushes while init waits.
 The default bounded console takes serial input. The fixed Node v0 trace
-and pre-dispatch gateway proof below apply to the explicit demo only.
+and pre-dispatch gateway proof apply to the explicit demo only.
 CI also exercises serial I/O, offline shutdown and a no-NIC reset.
 Legacy queues now accept powers of two from 8 through 1,024. The kernel
 sizes each ring independently before publishing it. Local two-boot replay
@@ -14,7 +64,7 @@ A failed flush has unknown persistence until remount.
 The isolated masked-expiry CI profile uses QEMU instruction time.
 Other profiles retain the default clock. See the migration document for
 the observed host timing variation and the unchanged evidence checks.
-No new release, network service or SMP milestone is claimed.
+No new release, network service or SMP milestone was claimed then.
 
 ## Historical NW-02 baseline at 349136f
 

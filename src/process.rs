@@ -207,9 +207,11 @@ pub const SYS_NET_SEND: u64 = abi::SYS_NET_SEND;
 /// ptr, rsi = cap) -> frame length. Cap must equal the
 /// 1514-byte maximum frame. Grant-gated exactly like
 /// net_send (-EPERM without `GRANT_NET`); -EINVAL bad
-/// cap, -EFAULT bad buffer, -ENOENT no NIC, -EAGAIN no
-/// completed RX frame yet (the service polls/yields;
-/// polling is the NW-02 mechanism, IRQ routing deferred).
+/// cap, -EFAULT bad buffer, -ENOENT no NIC. NW-03 makes
+/// it blocking: the caller parks and the dispatcher poll
+/// delivers one frame or wakes it with -EAGAIN at a
+/// bounded 64-tick deadline, so frame waits are exact
+/// transitions, never poll counts (IRQ routing deferred).
 #[allow(dead_code)]
 pub const SYS_NET_RECV: u64 = abi::SYS_NET_RECV;
 /// Syscall number (ABI v0.8 append, NW-02): net_status()
@@ -237,6 +239,27 @@ pub const fn net_status_word(present: bool, tx: u64, rx: u64, drops: u64) -> u64
 /// `kill` command: getpid, ack on channel 1, then block in
 /// recv on channel 2 until killed.
 pub const IMAGE_WAITER: u64 = 9;
+/// Syscall number (ABI v0.9 append, NW-03): net_mac() ->
+/// the device MAC packed little-endian (byte 0 in bits
+/// 0..8), for the ring-3 net service to build Ethernet
+/// frames with its own address. Grant-gated exactly like
+/// net_send/net_recv (-EPERM without `GRANT_NET`); -ENOENT
+/// when no NIC is present, which is how the service learns
+/// the absent class at bring-up. No existing numbers move.
+#[allow(dead_code)]
+pub const SYS_NET_MAC: u64 = abi::SYS_NET_MAC;
+/// Embedded image id (NW-03): supervised ring-3 net
+/// service (ARP + ICMP echo over the NW-02 frame pipe).
+pub const IMAGE_NET: u64 = 10;
+/// Net-service IPC request operations (NW-03): init sends
+/// `[0xe0, op, ip0, ip1, ip2, ip3, 0, 0]` on channel 3;
+/// the service replies on channel 1.
+#[allow(dead_code)]
+pub const NET_REQ_STATUS: u64 = 1;
+#[allow(dead_code)]
+pub const NET_REQ_PING: u64 = 2;
+#[allow(dead_code)]
+pub const NET_REQ_STOP: u64 = 3;
 /// No such process (kill target is not a live child).
 #[allow(dead_code)]
 pub const ESRCH: i64 = abi::ESRCH;
@@ -284,22 +307,27 @@ pub const fn grant_recv(channel: u64) -> u64 {
     1u64 << (4 + channel)
 }
 /// Init's predefined grants (creator of every service): send to
-/// console-out and ping, recv console-in. Init holds no grant
-/// on the pong channel, whose receiver is the ping service.
-pub const INIT_GRANTS: u64 =
-    grant_send(CHAN_CONSOLE_OUT) | grant_recv(CHAN_CONSOLE_IN) | grant_send(CHAN_PING);
+/// console-out and ping, recv console-in, and (NW-03) send on
+/// channel 3, whose receiver is the net service once the
+/// ping/producer service that first held it has exited. Init
+/// still holds no `GRANT_NET`: it never touches frames.
+pub const INIT_GRANTS: u64 = grant_send(CHAN_CONSOLE_OUT)
+    | grant_recv(CHAN_CONSOLE_IN)
+    | grant_send(CHAN_PING)
+    | grant_send(CHAN_PONG);
 /// Deterministic injected console-input script: the NV-03
 /// first line (`statux`, backspace, `s`, CR -> `status`),
-/// then the NV-06/NV-07/NV-08 operator command sequence
-/// `bogus`, `help`, `health`, `status`, `spawn`, `kill`,
-/// `read note`, `write note hello-zyros`, `read note`,
-/// `shutdown`, each
+/// then the NV-06/NV-07/NV-08/NW-03 operator command
+/// sequence `bogus`, `help`, `health`, `status`, `spawn`,
+/// `kill`, `net status`, `ping 10.0.2.2`, `kill net`,
+/// `ping 10.0.2.2`, `read note`, `write note hello-zyros`,
+/// `read note`, `shutdown`, each
 /// CR-terminated. The first `read note` proves persistence:
 /// empty on a fresh disk, the stored note after a reboot on
 /// the same disk.
 /// Only the explicit demo consumes these bytes. Serial sessions never fall back to injected input.
 pub const CONSOLE_INJECTED: &[u8] =
-    b"statux\x7fs\rbogus\rhelp\rhealth\rstatus\rspawn\rkill\rread note\rwrite note hello-zyros\rread note\rshutdown\r";
+    b"statux\x7fs\rbogus\rhelp\rhealth\rstatus\rspawn\rkill\rnet status\rping 10.0.2.2\rkill net\rping 10.0.2.2\rread note\rwrite note hello-zyros\rread note\rshutdown\r";
 /// Line the script must produce after line discipline.
 pub const CONSOLE_EXPECTED_LINE: &[u8] = b"status";
 /// Maximum console line length in bytes.
@@ -1311,6 +1339,7 @@ impl SpawnTable {
                 | IMAGE_ELF_MALFORMED
                 | IMAGE_SVC_OK
                 | IMAGE_WAITER
+                | IMAGE_NET
         ) {
             return Err(SpawnError::NoEnt);
         }
@@ -2337,11 +2366,19 @@ pub struct ServiceDef {
 /// 4-tick backoff, then marked failed. `oksvc` succeeds
 /// (heartbeat + exit 0) and restarts once under `always`.
 /// `oncesvc` proves `never`: one run, no restart.
-/// `killsvc` (NV-08) is the operator-kill demo service: the
-/// waiter image under supervision (on-failure, one restart,
+/// `netsvc` (NW-03) is the supervised ring-3 net service:
+/// on-failure, one restart, 2-tick backoff, holding the
+/// single `GRANT_NET` frame-pipe grant plus the channel-3
+/// request receiver and channel-1 reply sender. It starts
+/// in the supervised phase and stays running for operator
+/// `net status`/`ping`; `kill net` terminates it, the
+/// supervisor restarts it with a clean ARP cache, and the
+/// shutdown path stops it cleanly over IPC. `killsvc`
+/// (NV-08) is the operator-kill demo service: the waiter
+/// image under supervision (on-failure, one restart,
 /// 2-tick backoff), so `kill` terminates it, the supervisor
 /// restarts it, and a second kill exhausts the budget.
-pub const SERVICE_TABLE: [ServiceDef; 4] = [
+pub const SERVICE_TABLE: [ServiceDef; 5] = [
     ServiceDef {
         id: 1,
         name: "faultsvc",
@@ -2374,6 +2411,16 @@ pub const SERVICE_TABLE: [ServiceDef; 4] = [
     },
     ServiceDef {
         id: 4,
+        name: "netsvc",
+        image: IMAGE_NET,
+        grants: grant_send(CHAN_CONSOLE_IN) | grant_recv(CHAN_PONG) | GRANT_NET,
+        policy: RestartPolicy::OnFailure,
+        max_restarts: 1,
+        backoff_ticks: 2,
+        heartbeat: false,
+    },
+    ServiceDef {
+        id: 5,
         name: "killsvc",
         image: IMAGE_WAITER,
         grants: grant_send(CHAN_CONSOLE_IN) | grant_recv(CHAN_PING),
@@ -2722,6 +2769,9 @@ pub enum OperatorCommand {
     Shutdown,
     WriteNote,
     ReadNote,
+    NetStatus,
+    Ping,
+    KillNet,
     Unknown,
     Empty,
 }
@@ -2740,6 +2790,9 @@ impl OperatorCommand {
             Self::Shutdown => 6,
             Self::WriteNote => 7,
             Self::ReadNote => 8,
+            Self::NetStatus => 10,
+            Self::Ping => 11,
+            Self::KillNet => 12,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -2755,6 +2808,9 @@ impl OperatorCommand {
             Self::Shutdown => "shutdown",
             Self::WriteNote => "write-note",
             Self::ReadNote => "read-note",
+            Self::NetStatus => "net-status",
+            Self::Ping => "ping",
+            Self::KillNet => "kill-net",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -2784,11 +2840,45 @@ pub fn note_text(line: &[u8]) -> Option<&[u8]> {
     Some(text)
 }
 
+/// The IPv4 target of a `ping <a.b.c.d>` line, if the line
+/// is exactly that shape: four decimal octets, 1-3 digits
+/// each, no leading zeros unless the octet is exactly `0`,
+/// each at most 255. Takes the already-trimmed line.
+pub fn ping_target(line: &[u8]) -> Option<[u8; 4]> {
+    let rest = line.strip_prefix(b"ping ".as_slice())?;
+    let mut target = [0u8; 4];
+    let mut parts = rest.split(|&byte| byte == b'.');
+    for octet in target.iter_mut() {
+        let part = parts.next()?;
+        if part.is_empty()
+            || part.len() > 3
+            || !part.iter().all(|byte| byte.is_ascii_digit())
+            || (part.len() > 1 && part[0] == b'0')
+        {
+            return None;
+        }
+        let mut value = 0u32;
+        for &byte in part {
+            value = value * 10 + u32::from(byte - b'0');
+        }
+        if value > 255 {
+            return None;
+        }
+        *octet = value as u8;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(target)
+}
+
 /// Parse one completed console line. Leading/trailing ASCII
 /// spaces are ignored; the command must match exactly
 /// (`spawn` runs the ELF workload, `kill` runs the waiter
 /// kill demo, `write note <text>` / `read note` are the
-/// NV-07 storage commands). Anything else is `Unknown`.
+/// NV-07 storage commands, `net status` / `ping <ipv4>` /
+/// `kill net` are the NW-03 net commands). Anything else
+/// is `Unknown`.
 pub fn operator_line(line: &[u8]) -> &[u8] {
     let mut start = 0;
     let mut end = line.len();
@@ -2813,6 +2903,9 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         b"reboot" => OperatorCommand::Reboot,
         b"shutdown" => OperatorCommand::Shutdown,
         b"read note" => OperatorCommand::ReadNote,
+        b"net status" => OperatorCommand::NetStatus,
+        b"kill net" => OperatorCommand::KillNet,
+        _ if ping_target(trimmed).is_some() => OperatorCommand::Ping,
         _ if note_text(trimmed).is_some() => OperatorCommand::WriteNote,
         _ => OperatorCommand::Unknown,
     }
@@ -2822,16 +2915,19 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
 /// frame; returns the line length. Fixed-width numeric
 /// fields (identity hex, boot/uptime/ram zero-padded) so
 /// the console byte count is exact in the demo script;
-/// service states/restarts are in table order. Inventory
-/// is the discovered single BSP, Buddy RAM frames and the
-/// devices the node actually uses (virtio-blk store, COM1
-/// console, LAPIC timer); no networking is claimed.
+/// service states/restarts are in table order, abbreviated
+/// (idle/run/back/stop/fail) so the five-service line fits
+/// the 128-byte frame. Inventory is the discovered single
+/// BSP, Buddy RAM frames and the devices the node actually
+/// uses (virtio-blk store, COM1 console, LAPIC timer, and
+/// `net1`/`net0` for the NW-03 NIC present/absent class).
 pub fn format_health_line(
     node_id: u64,
     boot_count: u64,
     uptime_ticks: u64,
     services: [(ServiceState, u64); SERVICE_TABLE.len()],
     ram_frames: u64,
+    net_present: bool,
 ) -> ([u8; IPC_MSG_BYTES], usize) {
     fn push(out: &mut [u8; IPC_MSG_BYTES], len: &mut usize, bytes: &[u8]) {
         for &byte in bytes {
@@ -2880,13 +2976,31 @@ pub fn format_health_line(
         if index > 0 {
             push(&mut out, &mut len, b",");
         }
-        push(&mut out, &mut len, state.as_str().as_bytes());
+        push(
+            &mut out,
+            &mut len,
+            match state {
+                ServiceState::Idle => b"idle".as_slice(),
+                ServiceState::Running => b"run".as_slice(),
+                ServiceState::Backoff => b"back".as_slice(),
+                ServiceState::Stopped => b"stop".as_slice(),
+                ServiceState::Failed => b"fail".as_slice(),
+            },
+        );
         push(&mut out, &mut len, b"/");
         push_padded(&mut out, &mut len, *restarts, 1);
     }
     push(&mut out, &mut len, b" cpu=1 ram=");
     push_padded(&mut out, &mut len, ram_frames, 6);
-    push(&mut out, &mut len, b" dev=blk,com1,lapic\n");
+    push(
+        &mut out,
+        &mut len,
+        if net_present {
+            b" dev=blk,com1,lapic,net1\n".as_slice()
+        } else {
+            b" dev=blk,com1,lapic,net0\n".as_slice()
+        },
+    );
     (out, len)
 }
 
@@ -3535,6 +3649,7 @@ mod tests {
         assert_eq!(table.check_spawn(IMAGE_PONG, GRANT_NET), Ok(()));
         // ABI v0.8 numbers append; status word packing exact.
         assert_eq!((SYS_NET_SEND, SYS_NET_RECV, SYS_NET_STATUS), (15, 16, 17));
+        assert_eq!((SYS_NET_MAC, IMAGE_NET), (18, 10));
         assert_eq!(net_status_word(false, 0, 0, 0), 0);
         assert_eq!(net_status_word(true, 1, 1, 0), 0x10101);
         assert_eq!(net_status_word(true, 0x123, 0x45, 0x67), 0x67452301);
@@ -3561,8 +3676,8 @@ mod tests {
         let mut line = LineDiscipline::new();
         let mut echo = [0u8; 256];
         let mut echo_len = 0usize;
-        let mut lines = [[0u8; 32]; 11];
-        let mut line_lens = [0usize; 11];
+        let mut lines = [[0u8; 32]; 15];
+        let mut line_lens = [0usize; 15];
         let mut completed = 0usize;
         for &byte in CONSOLE_INJECTED {
             match line.feed(byte) {
@@ -3581,17 +3696,21 @@ mod tests {
                 LineEvent::Ignored => {}
             }
         }
-        assert_eq!(completed, 11);
+        assert_eq!(completed, 15);
         assert_eq!(&lines[0][..line_lens[0]], CONSOLE_EXPECTED_LINE);
         assert_eq!(&lines[1][..line_lens[1]], b"bogus");
         assert_eq!(&lines[3][..line_lens[3]], b"health");
-        assert_eq!(&lines[7][..line_lens[7]], b"read note");
-        assert_eq!(&lines[8][..line_lens[8]], b"write note hello-zyros");
-        assert_eq!(&lines[10][..line_lens[10]], b"shutdown");
-        assert_eq!(CONSOLE_INJECTED.len(), 97);
+        assert_eq!(&lines[7][..line_lens[7]], b"net status");
+        assert_eq!(&lines[8][..line_lens[8]], b"ping 10.0.2.2");
+        assert_eq!(&lines[9][..line_lens[9]], b"kill net");
+        assert_eq!(&lines[10][..line_lens[10]], b"ping 10.0.2.2");
+        assert_eq!(&lines[11][..line_lens[11]], b"read note");
+        assert_eq!(&lines[12][..line_lens[12]], b"write note hello-zyros");
+        assert_eq!(&lines[14][..line_lens[14]], b"shutdown");
+        assert_eq!(CONSOLE_INJECTED.len(), 145);
         assert_eq!(
             &echo[..echo_len],
-            b"statux\x08 \x08s\r\nbogus\r\nhelp\r\nhealth\r\nstatus\r\nspawn\r\nkill\r\nread note\r\nwrite note hello-zyros\r\nread note\r\nshutdown\r\n"
+            b"statux\x08 \x08s\r\nbogus\r\nhelp\r\nhealth\r\nstatus\r\nspawn\r\nkill\r\nnet status\r\nping 10.0.2.2\r\nkill net\r\nping 10.0.2.2\r\nread note\r\nwrite note hello-zyros\r\nread note\r\nshutdown\r\n"
         );
         // Backspace on empty and control bytes are ignored.
         let mut line = LineDiscipline::new();
@@ -3723,7 +3842,7 @@ mod tests {
 
     #[test]
     fn supervisor_table_shape_and_start_order() {
-        assert_eq!(SERVICE_TABLE.len(), 4);
+        assert_eq!(SERVICE_TABLE.len(), 5);
         assert_eq!(SERVICE_TABLE[0].name, "faultsvc");
         assert_eq!(SERVICE_TABLE[0].policy, RestartPolicy::OnFailure);
         assert_eq!(SERVICE_TABLE[0].max_restarts, 2);
@@ -3733,10 +3852,18 @@ mod tests {
         assert_eq!(SERVICE_TABLE[1].max_restarts, 1);
         assert!(SERVICE_TABLE[1].heartbeat);
         assert_eq!(SERVICE_TABLE[2].policy, RestartPolicy::Never);
-        assert_eq!(SERVICE_TABLE[3].name, "killsvc");
-        assert_eq!(SERVICE_TABLE[3].image, IMAGE_WAITER);
+        assert_eq!(SERVICE_TABLE[3].name, "netsvc");
+        assert_eq!(SERVICE_TABLE[3].image, IMAGE_NET);
+        assert_eq!(
+            SERVICE_TABLE[3].grants,
+            grant_send(CHAN_CONSOLE_IN) | grant_recv(CHAN_PONG) | GRANT_NET
+        );
         assert_eq!(SERVICE_TABLE[3].policy, RestartPolicy::OnFailure);
         assert_eq!(SERVICE_TABLE[3].max_restarts, 1);
+        assert_eq!(SERVICE_TABLE[4].name, "killsvc");
+        assert_eq!(SERVICE_TABLE[4].image, IMAGE_WAITER);
+        assert_eq!(SERVICE_TABLE[4].policy, RestartPolicy::OnFailure);
+        assert_eq!(SERVICE_TABLE[4].max_restarts, 1);
         let mut sup = Supervisor::new();
         // Unknown id and image/grants mismatch are NoEnt.
         assert_eq!(
@@ -3874,6 +4001,17 @@ mod tests {
             (b"write note".as_slice(), OperatorCommand::Unknown, 0),
             (b"write note ".as_slice(), OperatorCommand::Unknown, 0),
             (b"read notes".as_slice(), OperatorCommand::Unknown, 0),
+            (b"net status".as_slice(), OperatorCommand::NetStatus, 10),
+            (b"ping 10.0.2.2".as_slice(), OperatorCommand::Ping, 11),
+            (b"ping 192.168.0.1".as_slice(), OperatorCommand::Ping, 11),
+            (b"kill net".as_slice(), OperatorCommand::KillNet, 12),
+            (b"ping".as_slice(), OperatorCommand::Unknown, 0),
+            (b"ping 10.0.2".as_slice(), OperatorCommand::Unknown, 0),
+            (b"ping 10.0.2.256".as_slice(), OperatorCommand::Unknown, 0),
+            (b"ping 010.0.2.2".as_slice(), OperatorCommand::Unknown, 0),
+            (b"ping 10.0.2.2.1".as_slice(), OperatorCommand::Unknown, 0),
+            (b"net".as_slice(), OperatorCommand::Unknown, 0),
+            (b"kill netsvc".as_slice(), OperatorCommand::Unknown, 0),
             (b"spawn elf".as_slice(), OperatorCommand::Unknown, 0),
             (b"STATUS".as_slice(), OperatorCommand::Unknown, 0),
             (b"".as_slice(), OperatorCommand::Empty, 0),
@@ -3894,6 +4032,10 @@ mod tests {
         );
         assert_eq!(OperatorCommand::Shutdown.as_str(), "shutdown");
         assert_eq!(OperatorCommand::WriteNote.as_str(), "write-note");
+        assert_eq!(OperatorCommand::NetStatus.as_str(), "net-status");
+        assert_eq!(ping_target(b"ping 10.0.2.2"), Some([10, 0, 2, 2]));
+        assert_eq!(ping_target(b"ping 0.0.0.0"), Some([0, 0, 0, 0]));
+        assert_eq!(ping_target(b"ping 10.0.2.2 "), None);
         assert_eq!(
             note_text(b"write note hello-zyros"),
             Some(b"hello-zyros".as_slice())
@@ -3910,18 +4052,20 @@ mod tests {
                 (ServiceState::Failed, 2),
                 (ServiceState::Stopped, 1),
                 (ServiceState::Stopped, 0),
+                (ServiceState::Running, 0),
                 (ServiceState::Idle, 0),
             ],
             64899,
+            true,
         );
         assert_eq!(
             &line[..len],
             b"health: id=0123456789abcdef boot=0001 up=000123 \
-svc=failed/2,stopped/1,stopped/0,idle/0 cpu=1 ram=064899 \
-dev=blk,com1,lapic\n"
+svc=fail/2,stop/1,stop/0,run/0,idle/0 cpu=1 ram=064899 \
+dev=blk,com1,lapic,net1\n"
                 .as_slice()
         );
-        assert_eq!(len, 124);
+        assert_eq!(len, 127);
         // ABI v0.5 numbers append, never renumber.
         assert_eq!((SYS_OPCMD, SYS_KILL, SYS_POWER), (10, 11, 12));
         assert_eq!((IMAGE_WAITER, ESRCH, KILL_SIGNAL), (9, 3, 9));

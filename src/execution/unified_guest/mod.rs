@@ -229,6 +229,14 @@ struct UnifiedContext {
     /// (present()=false) in the isolated profile and
     /// when no NIC is attached; probes still count.
     net_dev: VirtioNet,
+    /// NW-03 parked blocking net_recv: buffer VA, pid
+    /// and tick deadline (0 = nobody parked). The
+    /// dispatcher poll delivers one frame or wakes the
+    /// service with -EAGAIN at the deadline, so frame
+    /// waits are exact transitions, never poll counts.
+    net_recv_ptr: u64,
+    net_recv_pid: u64,
+    net_recv_deadline: u64,
     /// NV-08 inventory/health accounting: Buddy RAM
     /// frames discovered at mount and health queries.
     ram_frames: u64,
@@ -969,6 +977,11 @@ fn terminate_child(context: &mut UnifiedContext, pid: u64, cause: Termination<'_
     }
     context.ipc.terminate(pid);
     context.recv_ptr[slot] = 0;
+    if context.net_recv_pid == pid {
+        context.net_recv_pid = 0;
+        context.net_recv_ptr = 0;
+        context.net_recv_deadline = 0;
+    }
     if killed {
         context.child_kills += 1;
     } else {
@@ -1020,6 +1033,65 @@ fn terminate_child(context: &mut UnifiedContext, pid: u64, cause: Termination<'_
     // Operator delivery has its own pending-kill acknowledgement.
     if !matches!(cause, Termination::Operator(_)) {
         wake_waiting_parent(context, pid, status);
+    }
+}
+/// NW-03 frame-pipe record: the kernel records the
+/// mechanism only (direction, length, service pid);
+/// protocol semantics are validated by the ring-3 net
+/// service, never parsed in ring 0 for the record.
+fn record_net_frame(pid: u64, dir: &str, len: u64) {
+    serial::write_str("[RT-NET-FRAME] pid=");
+    serial::write_dec_u64(pid);
+    serial::write_str(" dir=");
+    serial::write_str(dir);
+    serial::write_str(" len=");
+    serial::write_dec_u64(len);
+    serial::write_str("\r\n");
+}
+
+/// NW-03 dispatcher net poll, run before each dispatch
+/// (console-input / storage-service precedent): reap TX
+/// completions so `tx_frames` is exact, and if the net
+/// service is parked in blocking net_recv, deliver at
+/// most one frame or wake it with -EAGAIN at its tick
+/// deadline. Bounded per pass; only the single parked
+/// waiter is served and RX drops stay classed.
+fn poll_net_input(context: &mut UnifiedContext) {
+    if !context.production || !context.net_dev.present() {
+        return;
+    }
+    net_reap_tx(&mut context.net_dev);
+    if context.net_recv_pid == 0 {
+        return;
+    }
+    let mut buffer = [0u8; crate::net::MAX_FRAME_BYTES];
+    let delivered = net_rx(&mut context.net_dev, &mut buffer).ok();
+    let now = u64::from(exceptions::userpreempt::tick_cell());
+    if delivered.is_none() && now < context.net_recv_deadline {
+        return;
+    }
+    let pid = context.net_recv_pid;
+    let ptr = context.net_recv_ptr;
+    context.net_recv_pid = 0;
+    context.net_recv_ptr = 0;
+    context.net_recv_deadline = 0;
+    let slot = match context.slot_pid.iter().position(|&p| p == pid) {
+        Some(slot) => slot,
+        None => fail("net-deliver", pid),
+    };
+    match delivered {
+        Some(len) => {
+            copyout(context, context.user_roots[slot], ptr, &buffer[..len]);
+            record_net_frame(pid, "rx", len as u64);
+            context.user_frames[slot].rax = len as u64;
+        }
+        None => {
+            context.user_frames[slot].rax = (-EAGAIN) as u64;
+        }
+    }
+    let entity = context.table.workers() + 1 + slot as u64;
+    if context.table.wake_net(entity).is_err() {
+        fail("net-wake", entity);
     }
 }
 fn deliver_operator_kill(context: &mut UnifiedContext, pid: u64, mode: &str) {
@@ -1160,6 +1232,7 @@ fn dispatch_loop(
         }
         with_context(io::service);
         with_context(poll_console_input);
+        with_context(poll_net_input);
         if ABORT.load(Ordering::Relaxed) != 0 {
             fail("tick-cap", u64::from(exceptions::userpreempt::tick_cell()));
         }
@@ -1906,6 +1979,9 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
             io: None,
             store_dev: VirtioBlk::absent(),
             net_dev: VirtioNet::absent(),
+            net_recv_ptr: 0,
+            net_recv_pid: 0,
+            net_recv_deadline: 0,
             store_queue: crate::storage::RequestQueue::new(),
             ram_frames: 0,
             node_health_queries: 0,
@@ -2518,16 +2594,24 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             (1024u64, b"unknown command\n".as_slice()),
             (
                 1152,
-                b"commands: help health status spawn kill read write reboot shutdown\n".as_slice(),
+                b"commands: help health status spawn kill net ping read write reboot shutdown\n".as_slice(),
             ),
             (
                 1280,
-                b"status: faultsvc=failed oksvc=stopped oncesvc=stopped killsvc=idle\n".as_slice(),
+                b"status: faultsvc=failed oksvc=stopped oncesvc=stopped netsvc=running killsvc=idle\n".as_slice(),
             ),
             (1408, b"spawn: exit=42\n".as_slice()),
             (1536, b"kill: status=265 restarted=1\n".as_slice()),
             (1664, b"note: stored\n".as_slice()),
             (1792, b"note: empty\n".as_slice()),
+            (
+                1920,
+                b"net: mac=00:00:00:00:00:00 ip=10.0.2.15 gw=10.0.2.2 present=0\n"
+                    .as_slice(),
+            ),
+            (2048, b"ping: replies=4/4 arp=ok drops=0\n".as_slice()),
+            (2176, b"ping: replies=0/4 arp=no drops=0\n".as_slice()),
+            (2304, b"kill net: status=265 restarted=1\n".as_slice()),
         ] {
             core::ptr::copy_nonoverlapping(
                 text.as_ptr(),
@@ -2942,6 +3026,9 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             store_dev,
             store_queue,
             net_dev,
+            net_recv_ptr: 0,
+            net_recv_pid: 0,
+            net_recv_deadline: 0,
             ram_frames: store_ram_frames,
             node_health_queries: 0,
             kill_pending: 0,
@@ -3140,6 +3227,10 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                         IMAGE_WAITER => (
                             zyros_waiter_blob_start as *const () as u64,
                             zyros_waiter_blob_end as *const () as u64,
+                        ),
+                        IMAGE_NET => (
+                            zyros_net_blob_start as *const () as u64,
+                            zyros_net_blob_end as *const () as u64,
                         ),
                         _ => (
                             zyros_child_fault_blob_start as *const () as u64,
@@ -3428,6 +3519,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                     || context.waiting_for != 0
                     || context.kill_pending != 0
                     || context.opcmd_ptr != 0
+                    || context.net_recv_pid != 0
                     || context.store_queue.submitted() != context.store_queue.completed()
                     || context.store_queue.refused() != 0
                     || !context.store_queue.is_empty()
@@ -3625,6 +3717,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             cr3_user_user_loads: table.user_user_loads(),
             buddy_child_frames: 10,
             ipc_blocks: table.ipc_switches(),
+            net_blocks: table.net_switches(),
             ipc_send_ok: context.ipc.send_ok(),
             ipc_recv_ok: context.ipc.recv_ok(),
             ipc_kernel_sends: context.ipc.kernel_sends(),
@@ -3675,8 +3768,11 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             net_tx_frames: context.net_dev.tx_frames,
             net_rx_frames: context.net_dev.rx_frames,
             net_drops: context.net_dev.drops,
-            net_eperm: context.net_dev.send_eperm + context.net_dev.recv_eperm,
+            net_eperm: context.net_dev.send_eperm
+                + context.net_dev.recv_eperm
+                + context.net_dev.mac_eperm,
             net_status_queries: context.net_dev.status_queries,
+            net_mac_queries: context.net_dev.mac_queries,
             net_dma_frames,
         }
     })

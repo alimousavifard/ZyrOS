@@ -27,12 +27,12 @@ NODE_ID = re.compile(
 HEALTH = re.compile(
     r"\[RT-HEALTH\] id=(0x[0-9a-f]{16}) boot_count=(\d+) "
     r"uptime_ticks=(\d+) sampled_tick=(\d+) age_ticks=0 "
-    r"svc=failed/2,stopped/1,stopped/0,idle/0 cpu=1 "
-    r"ram_frames=(\d+) dev=blk,com1,lapic")
+    r"svc=failed/2,stopped/1,stopped/0,running/0,idle/0 cpu=1 "
+    r"ram_frames=(\d+) dev=blk,com1,lapic,net([01])")
 RESULT_NODE = re.compile(
     r"\[RT-RESULT\] terminal=clean .* node_health=1 "
     r"net_present=[01] net_tx=\d+ net_rx=\d+ net_drops=0 "
-    r"net_eperm=2 net_status=1 net_dma_frames=\d+ "
+    r"net_eperm=2 net_status=1 net_mac=2 net_dma_frames=\d+ "
     r"node_id=(0x[0-9a-f]{16}) init_root=")
 
 
@@ -72,6 +72,7 @@ def check_boot(serial, boot_count, generated, first_read):
             and int(health.group(3)) > 0,
             "health uptime/sampled tick not fresh")
     require(int(health.group(5)) > 0, "health inventory ram_frames empty")
+    net_present = health.group(6)
     # Identity on the console at boot, health line through
     # the console service for the `health` command.
     require(f"node: id={node_id} boot_count={boot_count}" in serial,
@@ -79,8 +80,9 @@ def check_boot(serial, boot_count, generated, first_read):
     health_line = (
         f"health: id={node_id[2:]} boot={boot_count:04d} "
         f"up={int(health.group(3)):06d} "
-        "svc=failed/2,stopped/1,stopped/0,idle/0 cpu=1 "
-        f"ram={int(health.group(5)):06d} dev=blk,com1,lapic")
+        "svc=fail/2,stop/1,stop/0,run/0,idle/0 cpu=1 "
+        f"ram={int(health.group(5)):06d} "
+        f"dev=blk,com1,lapic,net{net_present}")
     require(health_line in serial, "console health line mismatch")
 
     steps = [
@@ -91,36 +93,47 @@ def check_boot(serial, boot_count, generated, first_read):
         (pos(serial, "[RT-OP-CMD] seq=4 cmd=status", "status cmd"),
          "status"),
         (pos(serial, "status: faultsvc=failed oksvc=stopped "
-                     "oncesvc=stopped killsvc=idle", "status reply"),
+                     "oncesvc=stopped netsvc=running killsvc=idle",
+                     "status reply"),
          "status reply"),
         (pos(serial, "[RT-OP-CMD] seq=5 cmd=spawn", "spawn cmd"),
          "spawn"),
-        (pos(serial, "[RT-ELF-LOAD] pid=28", "spawn workload"),
+        (pos(serial, "[RT-ELF-LOAD] pid=29", "spawn workload"),
          "spawn workload"),
-        (pos(serial, "[RT-REAP] pid=28 parent=1 status=42",
+        (pos(serial, "[RT-REAP] pid=29 parent=1 status=42",
              "spawn exit"), "spawn exit status"),
         (pos(serial, "spawn: exit=42", "spawn reply"), "spawn reply"),
         (pos(serial, "[RT-OP-CMD] seq=6 cmd=kill", "kill cmd"),
          "kill"),
-        (pos(serial, "[RT-SVC-START] svc=4 name=killsvc", "killsvc start"),
+        (pos(serial, "[RT-SVC-START] svc=5 name=killsvc", "killsvc start"),
          "killsvc start"),
-        (pos(serial, "[RT-KILL] pid=29", "kill killsvc"), "kill killsvc"),
-        (pos(serial, "[RT-SVC-EXIT] svc=4 name=killsvc pid=29 "
+        (pos(serial, "[RT-KILL] pid=30", "kill killsvc"), "kill killsvc"),
+        (pos(serial, "[RT-SVC-EXIT] svc=5 name=killsvc pid=30 "
                      "status=265 class=failure action=restart",
              "killsvc restart decision"), "restart decision"),
-        (pos(serial, "[RT-SVC-START] svc=4 name=killsvc image=9 "
-                     "pid=30 start=2 restart=1", "killsvc restarted"),
+        (pos(serial, "[RT-SVC-START] svc=5 name=killsvc image=9 "
+                     "pid=31 start=2 restart=1", "killsvc restarted"),
          "supervisor restart"),
-        (pos(serial, "[RT-KILL] pid=30", "kill restarted"), "kill restarted"),
-        (pos(serial, "[RT-SVC-FAILED] svc=4 name=killsvc starts=2 "
+        (pos(serial, "[RT-KILL] pid=31", "kill restarted"), "kill restarted"),
+        (pos(serial, "[RT-SVC-FAILED] svc=5 name=killsvc starts=2 "
                      "restarts=1 class=budget-exhausted node=up",
              "killsvc failed node up"), "node stays up"),
         (pos(serial, "kill: status=265 restarted=1", "kill reply"),
          "kill reply"),
+        (pos(serial, "[RT-OP-CMD] seq=7 cmd=net-status",
+             "net status cmd"), "net status command"),
+        (pos(serial, "[RT-OP-CMD] seq=8 cmd=ping", "ping cmd"),
+         "ping command"),
+        (pos(serial, "[RT-OP-CMD] seq=9 cmd=kill-net",
+             "kill net cmd"), "kill net command"),
+        (pos(serial, "kill net: status=265 restarted=1",
+             "kill net reply"), "kill net reply"),
+        (pos(serial, "[RT-OP-CMD] seq=10 cmd=ping", "ping again"),
+         "ping after restart"),
         (pos(serial, first_read, "first note read"), "first note read"),
         (pos(serial, "[RT-STORE-WRITE]", "write note"), "write note"),
         (serial.rfind("note: hello-zyros"), "read note after write"),
-        (pos(serial, "[RT-OP-CMD] seq=10 cmd=shutdown", "shutdown cmd"),
+        (pos(serial, "[RT-OP-CMD] seq=14 cmd=shutdown", "shutdown cmd"),
          "shutdown"),
         (pos(serial, "[RT-POWER] request=shutdown", "power"), "power"),
         (result.start(), "terminal clean"),

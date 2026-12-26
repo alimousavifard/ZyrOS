@@ -741,6 +741,7 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         child_kills: snapshot.child_kills,
         child_preemptions: snapshot.child_preemptions,
         ipc_blocks: snapshot.ipc_blocks,
+        net_blocks: snapshot.net_blocks,
         ipc_send_ok: snapshot.ipc_send_ok,
         ipc_recv_ok: snapshot.ipc_recv_ok,
         ipc_kernel_sends: snapshot.ipc_kernel_sends,
@@ -787,6 +788,7 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         net_drops: snapshot.net_drops,
         net_eperm: snapshot.net_eperm,
         net_status_queries: snapshot.net_status_queries,
+        net_mac_queries: snapshot.net_mac_queries,
         net_dma_frames: snapshot.net_dma_frames,
         buddy_delta_frames: buddy_delta,
         init_preemptions: snapshot.preempts[4],
@@ -922,6 +924,7 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (" child_preemptions=", snapshot.child_preemptions),
         (" buddy_child_frames=", snapshot.buddy_child_frames),
         (" ipc_blocks=", snapshot.ipc_blocks),
+        (" net_blocks=", snapshot.net_blocks),
         (" ipc_send_ok=", snapshot.ipc_send_ok),
         (" ipc_recv_ok=", snapshot.ipc_recv_ok),
         (" ipc_kernel_sends=", snapshot.ipc_kernel_sends),
@@ -973,6 +976,7 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (" net_drops=", snapshot.net_drops),
         (" net_eperm=", snapshot.net_eperm),
         (" net_status=", snapshot.net_status_queries),
+        (" net_mac=", snapshot.net_mac_queries),
         (" net_dma_frames=", snapshot.net_dma_frames),
     ] {
         serial::write_str(key);

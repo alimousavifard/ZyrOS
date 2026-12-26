@@ -1654,7 +1654,7 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
   fi
   # NV-03..NV-07: IPC + console + ELF + supervision +
   # operator command + storage counts.
-  for RT_COUNT in '[RT-INIT-WRITE] 11' '[RT-IPC-SEND] 193' '[RT-IPC-RECV] 193' '[RT-CONSOLE-OUT] 110' '[RT-CONSOLE-LINE] 11' '[RT-SPAWN] 29' '[RT-REAP] 29' '[RT-ELF-LOAD] 2' '[RT-ELF-REJECT] 1' '[RT-SVC-START] 8' '[RT-SVC-EXIT] 8' '[RT-SVC-HEARTBEAT] 2' '[RT-SVC-FAILED] 2' '[RT-SVC-REJECT] 2' '[RT-SVC-STATUS] 6' '[RT-OP-CMD] 10' '[RT-POWER-STOP] 5' '[RT-STORE-READ] 2' '[RT-KILL] 2'; do
+  for RT_COUNT in '[RT-INIT-WRITE] 15' '[RT-IPC-SEND] 254' '[RT-IPC-RECV] 254' '[RT-CONSOLE-OUT] 162' '[RT-CONSOLE-LINE] 15' '[RT-SPAWN] 31' '[RT-REAP] 31' '[RT-ELF-LOAD] 2' '[RT-ELF-REJECT] 1' '[RT-SVC-START] 10' '[RT-SVC-EXIT] 10' '[RT-SVC-HEARTBEAT] 2' '[RT-SVC-FAILED] 2' '[RT-SVC-REJECT] 2' '[RT-SVC-STATUS] 8' '[RT-OP-CMD] 14' '[RT-POWER-STOP] 6' '[RT-STORE-READ] 2' '[RT-KILL] 3'; do
     RT_RECORD="${RT_COUNT% *}"
     RT_EXPECTED="${RT_COUNT##* }"
     if [[ "$(grep -Fc "$RT_RECORD" "$SERIAL_LOG" 2>/dev/null || true)" -ne "$RT_EXPECTED" ]]; then
@@ -1670,12 +1670,30 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
     echo "BOOT DIAGNOSIS: NV-04 ELF workload console output is missing." >&2
     exit 1
   fi
-  for OP_TEXT in 'unknown command' 'commands: help health status spawn kill read write reboot shutdown' 'status: faultsvc=failed oksvc=stopped oncesvc=stopped killsvc=idle' 'spawn: exit=42' 'kill: status=265 restarted=1' 'health: id=' 'node: id=' 'note: stored' 'note: hello-zyros' '[RT-POWER] request=shutdown mechanism=debug-exit port=0x501 deferred=finalize'; do
+  for OP_TEXT in 'unknown command' 'commands: help health status spawn kill net ping read write reboot shutdown' 'status: faultsvc=failed oksvc=stopped oncesvc=stopped netsvc=running killsvc=idle' 'kill net: status=265 restarted=1' 'spawn: exit=42' 'kill: status=265 restarted=1' 'health: id=' 'node: id=' 'note: stored' 'note: hello-zyros' '[RT-POWER] request=shutdown mechanism=debug-exit port=0x501 deferred=finalize'; do
     if ! grep -Fq "$OP_TEXT" "$SERIAL_LOG" 2>/dev/null; then
       echo "BOOT DIAGNOSIS: NV-07 operator output missing: $OP_TEXT" >&2
       exit 1
     fi
   done
+  # NW-03: present NIC proves 22 frame records and two
+  # 4/4 pings; the no-NIC control proves zero frames and
+  # two classed 0/4 pings with the demo intact.
+  if [[ "${QEMU_TEST_NO_NIC:-0}" == "1" ]]; then
+    if [[ "$(grep -Fc '[RT-NET-FRAME]' "$SERIAL_LOG" 2>/dev/null || true)" -ne 0 ]] \
+        || [[ "$(grep -Fc 'ping: replies=0/4 arp=no drops=0' "$SERIAL_LOG" 2>/dev/null || true)" -ne 2 ]] \
+        || ! grep -Fq 'net: mac=00:00:00:00:00:00 ip=10.0.2.15 gw=10.0.2.2 present=0' "$SERIAL_LOG" 2>/dev/null; then
+      echo "BOOT DIAGNOSIS: NW-03 absent-NIC net evidence is missing or inconsistent." >&2
+      exit 1
+    fi
+  else
+    if [[ "$(grep -Fc '[RT-NET-FRAME]' "$SERIAL_LOG" 2>/dev/null || true)" -ne 22 ]] \
+        || [[ "$(grep -Fc 'ping: replies=4/4 arp=ok drops=0' "$SERIAL_LOG" 2>/dev/null || true)" -ne 2 ]] \
+        || ! grep -Fq 'net: mac=52:54:00:12:34:56 ip=10.0.2.15 gw=10.0.2.2 present=1' "$SERIAL_LOG" 2>/dev/null; then
+      echo "BOOT DIAGNOSIS: NW-03 present-NIC net evidence is missing or inconsistent." >&2
+      exit 1
+    fi
+  fi
   if grep -Fq -e '[RT-FAIL]' -e '[RT-SKIP]' -e '[RT-INIT-KILL]' -e '[RT-INIT-LIVE]' -e 'terminal=watchdog' "$SERIAL_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: NV-01b failure, skip, init-kill, watchdog or stale init-live record present in normal boot." >&2
     exit 1

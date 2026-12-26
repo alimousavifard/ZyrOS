@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""NW-02 network checker tests (ADR-095).
+"""NW-02/NW-03 network checker tests (ADR-095/096).
 
 GOOD is the present-NIC runtime fixture; the absent
 variant rewrites exactly the net records, result net
@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from check_network import CheckError, check_network, queue_frames
-from check_runtime_gate import check_runtime
+from check_runtime_gate import check_runtime, fnv1a64, msg
 from test_runtime_gate import GOOD
 
 
@@ -41,10 +41,54 @@ def absent_variant(serial):
         "buddy_free_after=64783 buddy_delta=116",
         "buddy_free_after=64799 buddy_delta=100")
     serial = serial.replace(
-        "net_present=1 net_tx=1 net_rx=1 net_drops=0 "
-        "net_eperm=2 net_status=1 net_dma_frames=16",
+        "net_present=1 net_tx=13 net_rx=11 net_drops=0 "
+        "net_eperm=2 net_status=1 net_mac=2 net_dma_frames=16",
         "net_present=0 net_tx=0 net_rx=0 net_drops=0 "
-        "net_eperm=2 net_status=1 net_dma_frames=0")
+        "net_eperm=2 net_status=1 net_mac=2 net_dma_frames=0")
+    # NW-03 absent class: no frame records, classed 0/4
+    # ping and zero-MAC net status replies (same lengths,
+    # checksums recomputed), health inventory net0, and
+    # the exact absent transition totals (net_blocks 0,
+    # resumes/dispatches/switches/trans_cc reduced by the
+    # 10 frame waits and 12 fewer resumes).
+    serial = "".join(
+        line for line in serial.splitlines(True)
+        if not line.startswith("[RT-NET-FRAME]"))
+    payload_pairs = [
+        (b"net: mac=52:54:00:12:34:56 ip=10.0.2.15 "
+         b"gw=10.0.2.2 present=1\n",
+         b"net: mac=00:00:00:00:00:00 ip=10.0.2.15 "
+         b"gw=10.0.2.2 present=0\n"),
+        (b"ping: replies=4/4 arp=ok drops=0\n",
+         b"ping: replies=0/4 arp=no drops=0\n"),
+        (msg(0xD0, 28, bytes([1])), msg(0xD0, 28, bytes([0]))),
+        (msg(0xD0, 32, bytes([1])), msg(0xD0, 32, bytes([0]))),
+        (bytes([0xE1, 1]) + bytes([0x52, 0x54, 0, 0x12, 0x34, 0x56]),
+         bytes([0xE1, 0]) + bytes(6)),
+        (msg(0xE2, 4, bytes([1, 0])), msg(0xE2, 0, bytes([0, 0]))),
+    ]
+    for present_payload, absent_payload in payload_pairs:
+        serial = serial.replace(fnv1a64(present_payload),
+                                fnv1a64(absent_payload))
+        if present_payload.isascii():
+            serial = serial.replace(present_payload.decode(),
+                                    absent_payload.decode())
+    health = re.search(r"health: id=[^\n]*net1", serial)
+    absent_health = health.group(0)[:-1] + "0"
+    serial = serial.replace(fnv1a64((health.group(0) + "\n").encode()),
+                            fnv1a64((absent_health + "\n").encode()))
+    serial = serial.replace(health.group(0), absent_health)
+    serial = serial.replace("dev=blk,com1,lapic,net1",
+                            "dev=blk,com1,lapic,net0")
+    for old_total, new_total in [
+            ("net_blocks=10", "net_blocks=0"),
+            ("resumes=579", "resumes=567"),
+            ("dispatches=836", "dispatches=814"),
+            ("switches=1672", "switches=1628"),
+            ("trans_cc=484", "trans_cc=462"),
+            ("syscalls=729", "syscalls=707")]:
+        assert old_total in serial, old_total
+        serial = serial.replace(old_total, new_total)
     lines = []
     for line in serial.splitlines(True):
         if line.startswith("[RT-SPAWN]") or line.startswith("[RT-REAP]"):
@@ -108,9 +152,13 @@ class NetworkCheckerTests(unittest.TestCase):
             ("status_word=0x0000000000010101",
              "status_word=0x0000000000010100"),
             ("net_send_eperm=1", "net_send_eperm=0"),
-            ("net_tx=1", "net_tx=2"),
+            ("net_tx=13", "net_tx=12"),
             ("net_dma_frames=16", "net_dma_frames=0"),
             ("buddy_delta=116", "buddy_delta=110"),
+            ("net_mac=2", "net_mac=1"),
+            ("[RT-NET-FRAME] pid=32 dir=rx len=74",
+             "[RT-NET-FRAME] pid=32 dir=rx len=73"),
+            ("ping: replies=4/4", "ping: replies=3/4"),
         ]
         for old, new in mutations:
             with self.subTest(old=old):

@@ -7,8 +7,9 @@ use core::sync::atomic::Ordering;
 /// virtio-blk pattern with a second device class and
 /// two queues (RX 0, TX 1). The kernel owns the device
 /// and the DMA pool; the protocol stack stays in the
-/// future ring-3 net service, which will reach frames
-/// only through the grant-gated ABI v0.8 frame pipe.
+/// supervised ring-3 net service (NW-03), which reaches
+/// frames only through the grant-gated ABI v0.8 frame
+/// pipe plus the v0.9 `net_mac` query.
 /// DMA frames are Buddy claims retained by
 /// `run_production` (4 or 8 frames per queue plus
 /// 8 packet-buffer frames, exact delta in
@@ -51,6 +52,9 @@ pub(crate) struct VirtioNet {
     pub(crate) recv_eperm: u64,
     /// Init `net_status` queries.
     pub(crate) status_queries: u64,
+    /// Net-service `net_mac` queries (NW-03).
+    pub(crate) mac_queries: u64,
+    pub(crate) mac_eperm: u64,
 }
 
 impl VirtioNet {
@@ -76,6 +80,8 @@ impl VirtioNet {
             send_eperm: 0,
             recv_eperm: 0,
             status_queries: 0,
+            mac_queries: 0,
+            mac_eperm: 0,
         }
     }
 

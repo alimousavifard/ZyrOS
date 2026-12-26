@@ -54,11 +54,11 @@ pub const TICK_CAP: u64 = 1024;
 pub const INIT_PID: u64 = 1;
 /// Init GATE-02b sleep request in ticks.
 pub const INIT_SLEEP_TICKS: u64 = 32;
-/// Total init sleep request: 32 + NV-05 backoffs 4+4+2;
+/// Total init sleep request: 32 + backoffs 4+4+2+2+2;
 /// observed total must be >= this.
-pub const INIT_SLEEP_REQUESTED: u64 = INIT_SLEEP_TICKS + 4 + 4 + 2 + 2;
-/// Init sleeps: GATE-02b sleep + 3 supervision backoffs.
-pub const INIT_SLEEPS: u64 = 5;
+pub const INIT_SLEEP_REQUESTED: u64 = INIT_SLEEP_TICKS + 4 + 4 + 2 + 2 + 2;
+/// Init sleeps: GATE-02b sleep + 5 supervision backoffs.
+pub const INIT_SLEEPS: u64 = 6;
 /// Init yields in the production script.
 pub const INIT_YIELDS: u64 = 1;
 /// Minimum preemptions per entity (floor, not exact).
@@ -117,21 +117,24 @@ pub const fn expected_buddy_delta(
 pub const GUARD_PAGES: u64 = WORKERS + 1;
 /// Exact script totals (schedpol workers + GATE-02b init).
 pub const YIELDS_TOTAL: u64 = 33;
-/// Exact sleep/wake total: workers 8 + init 4.
-pub const SLEEPS_TOTAL: u64 = 13;
-/// Exact requested sleep ticks: workers 2*(4+8+12+16) + init 42.
-pub const SLEEP_REQUESTED_TOTAL: u64 = 124;
-/// Resumable syscalls plus blocking waits/ipc/opcmd blocks
-/// across init and children through NW-02; each blocking
-/// wait/recv/opcmd replaces its immediate resume.
-pub const RESUMES_PLUS_WAIT_BLOCKS: u64 = 533;
-/// Entity exits: workers + init + 28 children.
-pub const EXITS_TOTAL: u64 = 34;
+/// Exact sleep/wake total: workers 8 + init 6.
+pub const SLEEPS_TOTAL: u64 = 14;
+/// Exact requested sleep ticks: workers 2*(4+8+12+16) + init 46.
+pub const SLEEP_REQUESTED_TOTAL: u64 = 126;
+/// Resumable syscalls plus blocking waits/ipc/opcmd/net
+/// blocks across init and children through NW-03 with a
+/// NIC; each blocking wait/recv/opcmd/net_recv replaces
+/// its immediate resume.
+pub const RESUMES_PLUS_WAIT_BLOCKS: u64 = 697;
+/// Same total with the NIC absent.
+pub const RESUMES_PLUS_WAIT_BLOCKS_ABSENT: u64 = 675;
+/// Entity exits: workers + init + 31 children.
+pub const EXITS_TOTAL: u64 = 36;
 /// Total init syscalls including supervision, the operator
-/// phase, the NW-02 net probes and exit.
-pub const INIT_SYSCALLS_TOTAL: u64 = 127;
+/// phase, the NW-02 net probes, NW-03 net commands and exit.
+pub const INIT_SYSCALLS_TOTAL: u64 = 152;
 /// Children spawned/reaped in the production script.
-pub const CHILDREN_TOTAL: u64 = 29;
+pub const CHILDREN_TOTAL: u64 = 31;
 /// Locked heap blocks per worker (schedpol script).
 pub const HEAP_BLOCKS_PER_WORKER: u64 = 16;
 
@@ -241,6 +244,7 @@ pub struct RuntimeEvidence {
     pub child_kills: u64,
     pub child_preemptions: u64,
     pub ipc_blocks: u64,
+    pub net_blocks: u64,
     pub ipc_send_ok: u64,
     pub ipc_recv_ok: u64,
     pub ipc_kernel_sends: u64,
@@ -287,6 +291,7 @@ pub struct RuntimeEvidence {
     pub net_drops: u64,
     pub net_eperm: u64,
     pub net_status_queries: u64,
+    pub net_mac_queries: u64,
     pub net_dma_frames: u64,
     pub buddy_delta_frames: u64,
     pub init_preemptions: u64,
@@ -337,6 +342,7 @@ impl RuntimeEvidence {
                     + self.resumes
                     + self.wait_blocks
                     + self.ipc_blocks
+                    + self.net_blocks
                     + self.exits
                     - self.op_kills
             && self.sleeps == self.wakes
@@ -385,7 +391,12 @@ impl RuntimeEvidence {
             && self.wakes == SLEEPS_TOTAL
             && self.sleep_requested == SLEEP_REQUESTED_TOTAL
             && self.sleep_observed >= self.sleep_requested
-            && self.resumes + self.wait_blocks + self.ipc_blocks == RESUMES_PLUS_WAIT_BLOCKS
+            && self.resumes + self.wait_blocks + self.ipc_blocks + self.net_blocks
+                == if self.net_present == 1 {
+                    RESUMES_PLUS_WAIT_BLOCKS
+                } else {
+                    RESUMES_PLUS_WAIT_BLOCKS_ABSENT
+                }
             && self.exits == EXITS_TOTAL
             && self.spawn_ok == CHILDREN_TOTAL
             && self.spawn_enoent == 1
@@ -393,23 +404,23 @@ impl RuntimeEvidence {
             && self.wait_ok == CHILDREN_TOTAL
             && self.wait_echild == 1
             && self.reaps == CHILDREN_TOTAL
-            && self.child_exits == 23
-            && self.child_kills == 6
-            && self.ipc_send_ok == 82
-            && self.ipc_recv_ok == 193
-            && self.ipc_kernel_sends == 98
+            && self.child_exits == 24
+            && self.child_kills == 7
+            && self.ipc_send_ok == 91
+            && self.ipc_recv_ok == 254
+            && self.ipc_kernel_sends == 146
             && self.ipc_send_eagain == 1
             && self.ipc_send_epipe == 1
-            && self.console_out_msgs == 110
-            && ((self.store_note_at_boot == 0 && self.console_out_bytes == 513)
-                || (self.store_note_at_boot == 1 && self.console_out_bytes == 519))
+            && self.console_out_msgs == 162
+            && ((self.store_note_at_boot == 0 && self.console_out_bytes == 753)
+                || (self.store_note_at_boot == 1 && self.console_out_bytes == 759))
             && self.console_line_len == 8
-            && self.console_lines == 11
-            && self.console_injected_bytes == 97
+            && self.console_lines == 15
+            && self.console_injected_bytes == 145
             && self.console_serial_bytes == 0
-            && self.op_cmds == 10
+            && self.op_cmds == 14
             && self.op_unknown == 1
-            && self.op_kills == 2
+            && self.op_kills == 3
             && self.kill_esrch == 1
             && self.kill_eperm == 1
             && self.power_shutdown == 1
@@ -417,13 +428,13 @@ impl RuntimeEvidence {
             && self.init_write_epipe == 1
             && self.elf_loads == 2
             && self.elf_rejects == 1
-            && self.svc_starts == 8
-            && self.svc_restarts == 4
+            && self.svc_starts == 10
+            && self.svc_restarts == 5
             && self.svc_failed == 2
-            && self.svc_stopped == 2
+            && self.svc_stopped == 3
             && self.svc_heartbeats == 2
             && self.svc_rejects == 2
-            && self.svc_status_queries == 6
+            && self.svc_status_queries == 8
             && self.store_boot_count >= 1
             && self.store_seq > self.store_boot_count
             && self.store_seq <= 2 * self.store_boot_count
@@ -436,14 +447,17 @@ impl RuntimeEvidence {
             && self.node_health_queries == 1
             && self.net_eperm == 2
             && self.net_status_queries == 1
+            && self.net_mac_queries == 2
             && ((self.net_present == 1
-                && self.net_tx_frames == 1
-                && self.net_rx_frames == 1
-                && self.net_drops == 0)
+                && self.net_tx_frames == 13
+                && self.net_rx_frames == 11
+                && self.net_drops == 0
+                && self.net_blocks == 10)
                 || (self.net_present == 0
                     && self.net_tx_frames == 0
                     && self.net_rx_frames == 0
                     && self.net_drops == 0
+                    && self.net_blocks == 0
                     && self.net_dma_frames == 0))
             && self.init_preemptions >= MIN_PREEMPTIONS_PER_ENTITY
             && self.init_dispatches
@@ -457,7 +471,7 @@ impl RuntimeEvidence {
             && self.init_sleeps == INIT_SLEEPS
             && self.init_wakes == INIT_SLEEPS
             && self.init_sleep_observed >= INIT_SLEEP_REQUESTED
-            && self.init_write_ok == 11
+            && self.init_write_ok == 15
             && self.init_write_efault == 1
             && self.init_enosys == 1
             && self.init_getpid == 1
@@ -661,14 +675,14 @@ mod tests {
             deferred_preemptions: 0,
             preempt_min: 4,
             dispatches: 40 + YIELDS_TOTAL + SLEEPS_TOTAL + RESUMES_PLUS_WAIT_BLOCKS + EXITS_TOTAL
-                - 2,
+                - 3,
             yields: YIELDS_TOTAL,
             sleeps: SLEEPS_TOTAL,
             wakes: SLEEPS_TOTAL,
             sleep_requested: SLEEP_REQUESTED_TOTAL,
             sleep_observed: SLEEP_REQUESTED_TOTAL,
             exits: EXITS_TOTAL,
-            resumes: RESUMES_PLUS_WAIT_BLOCKS,
+            resumes: RESUMES_PLUS_WAIT_BLOCKS - 10,
             wait_blocks: 0,
             spawn_ok: CHILDREN_TOTAL,
             spawn_enoent: 1,
@@ -676,24 +690,25 @@ mod tests {
             wait_ok: CHILDREN_TOTAL,
             wait_echild: 1,
             reaps: CHILDREN_TOTAL,
-            child_exits: 23,
-            child_kills: 6,
+            child_exits: 24,
+            child_kills: 7,
             child_preemptions: 0,
             ipc_blocks: 0,
-            ipc_send_ok: 82,
-            ipc_recv_ok: 193,
-            ipc_kernel_sends: 98,
+            net_blocks: 10,
+            ipc_send_ok: 91,
+            ipc_recv_ok: 254,
+            ipc_kernel_sends: 146,
             ipc_send_eagain: 1,
             ipc_send_epipe: 1,
-            console_out_msgs: 110,
-            console_out_bytes: 519,
+            console_out_msgs: 162,
+            console_out_bytes: 759,
             console_line_len: 8,
-            console_lines: 11,
-            console_injected_bytes: 97,
+            console_lines: 15,
+            console_injected_bytes: 145,
             console_serial_bytes: 0,
-            op_cmds: 10,
+            op_cmds: 14,
             op_unknown: 1,
-            op_kills: 2,
+            op_kills: 3,
             kill_esrch: 1,
             kill_eperm: 1,
             power_shutdown: 1,
@@ -701,13 +716,13 @@ mod tests {
             init_write_epipe: 1,
             elf_loads: 2,
             elf_rejects: 1,
-            svc_starts: 8,
-            svc_restarts: 4,
+            svc_starts: 10,
+            svc_restarts: 5,
             svc_failed: 2,
-            svc_stopped: 2,
+            svc_stopped: 3,
             svc_heartbeats: 2,
             svc_rejects: 2,
-            svc_status_queries: 6,
+            svc_status_queries: 8,
             store_boot_count: 2,
             store_seq: 4,
             store_note_len: 11,
@@ -721,11 +736,12 @@ mod tests {
             node_id_present: 1,
             node_health_queries: 1,
             net_present: 1,
-            net_tx_frames: 1,
-            net_rx_frames: 1,
+            net_tx_frames: 13,
+            net_rx_frames: 11,
             net_drops: 0,
             net_eperm: 2,
             net_status_queries: 1,
+            net_mac_queries: 2,
             net_dma_frames: NET_DMA_FRAMES,
             buddy_delta_frames: BUDDY_DELTA_FRAMES,
             init_preemptions: 10,
@@ -739,7 +755,7 @@ mod tests {
             init_sleeps: INIT_SLEEPS,
             init_wakes: INIT_SLEEPS,
             init_sleep_observed: INIT_SLEEP_REQUESTED,
-            init_write_ok: 11,
+            init_write_ok: 15,
             init_write_efault: 1,
             init_enosys: 1,
             init_getpid: 1,
@@ -774,6 +790,9 @@ mod tests {
         evidence.net_present = 0;
         evidence.net_tx_frames = 0;
         evidence.net_rx_frames = 0;
+        evidence.net_blocks = 0;
+        evidence.resumes -= RESUMES_PLUS_WAIT_BLOCKS - RESUMES_PLUS_WAIT_BLOCKS_ABSENT - 10;
+        evidence.dispatches -= RESUMES_PLUS_WAIT_BLOCKS - RESUMES_PLUS_WAIT_BLOCKS_ABSENT;
         evidence.net_dma_frames = 0;
         evidence.buddy_delta_frames = BUDDY_DELTA_ABSENT_FRAMES;
         assert!(evidence.is_clean());
