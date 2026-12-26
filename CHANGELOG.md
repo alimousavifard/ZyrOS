@@ -12,6 +12,12 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- PERF-01+02 performance baseline and full Production/Validation
+  separation (ADR-100, candidate): `[RT-PERF]` count-based
+  time-to-console and trace-volume record in every scenario; the init
+  validation script and faultsvc/oksvc/oncesvc run only in the `demo`
+  validation scenario, so production boots straight to the operator
+  prompt. Baseline in `docs/PERFORMANCE_BASELINE.md`.
 - AD-07 (ADR-099, exact commit `94b9e65`, CI Run #474): independent Rust userspace workspace, `zyros-hello` multi-page W^X ELF, per-process quota enforcement and proportional frame allocation. Kernel package version remains `0.2.0`.
 
 - AD-05+06 persistent runtime and production isolation (ADR-098, PR #37,

@@ -41,6 +41,11 @@ for action in shutdown reboot; do
   grep -Fq "[RT-POWER] request=$action " "$log"
   grep -Fq '[RT-STORE-FLUSH]' "$log"
   grep -Fq '[RT-RESULT] terminal=clean ' "$log"
+  grep -Fq '[RT-PERF] mode=diagnostic ' "$log"
+  if grep -Fq -e '[RT-SVC-START] svc=1 ' -e '[RT-SVC-START] svc=2 ' -e '[RT-SVC-START] svc=3 ' -e '[RT-ELF-REJECT]' "$log"; then
+    echo "diagnostic $action leaked validation services" >&2
+    exit 1
+  fi
   grep -Fq 'workers=0 users=1 entities=1 quantum=4 tick_cap=0' "$log"
   grep -Fq 'mode=diagnostic watchdog=progress' "$log"
   grep -Fq '[RT-LOAD] id=1 kind=user_process pid=1 ' "$log"

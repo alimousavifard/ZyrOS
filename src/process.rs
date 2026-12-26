@@ -2650,6 +2650,12 @@ pub struct ServiceDef {
     pub max_restarts: u64,
     pub backoff_ticks: u64,
     pub heartbeat: bool,
+    /// PERF-02 (ADR-100): validation-only services
+    /// (faultsvc/oksvc/oncesvc) exist to prove supervision
+    /// semantics in the demo; operational boots never
+    /// start them and they never block a later service's
+    /// first start.
+    pub validation_only: bool,
 }
 
 /// The static service table, in start order. First starts must
@@ -2682,6 +2688,7 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         max_restarts: 2,
         backoff_ticks: 4,
         heartbeat: false,
+        validation_only: true,
     },
     ServiceDef {
         id: 2,
@@ -2692,6 +2699,7 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         max_restarts: 1,
         backoff_ticks: 2,
         heartbeat: true,
+        validation_only: true,
     },
     ServiceDef {
         id: 3,
@@ -2702,6 +2710,7 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         max_restarts: 0,
         backoff_ticks: 0,
         heartbeat: false,
+        validation_only: true,
     },
     ServiceDef {
         id: 4,
@@ -2712,6 +2721,7 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         max_restarts: 1,
         backoff_ticks: 2,
         heartbeat: false,
+        validation_only: false,
     },
     ServiceDef {
         id: 5,
@@ -2722,6 +2732,7 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         max_restarts: 1,
         backoff_ticks: 2,
         heartbeat: false,
+        validation_only: false,
     },
 ];
 
@@ -2810,6 +2821,10 @@ impl ServiceRuntime {
 /// the child pid exists, `heartbeat` on a heartbeat message
 /// from the running pid, and `terminate` on exit/kill.
 pub struct Supervisor {
+    /// Scenario class (ADR-100): validation starts every
+    /// table service in order; operational refuses
+    /// validation-only services outright.
+    validation: bool,
     services: [ServiceRuntime; SERVICE_TABLE.len()],
     starts: u64,
     restarts: u64,
@@ -2825,7 +2840,12 @@ impl Default for Supervisor {
 
 impl Supervisor {
     pub const fn new() -> Self {
+        Self::for_scenario(true)
+    }
+
+    pub const fn for_scenario(validation: bool) -> Self {
         Self {
+            validation,
             services: [ServiceRuntime::new(); SERVICE_TABLE.len()],
             starts: 0,
             restarts: 0,
@@ -2895,14 +2915,23 @@ impl Supervisor {
         if image != def.image || grants != def.grants {
             return Err(ServiceError::NoEnt);
         }
+        if def.validation_only && !self.validation {
+            return Err(ServiceError::Policy);
+        }
         let slot = Self::slot(id).ok_or(ServiceError::NoEnt)?;
         let runtime = self.services[slot];
         match runtime.state {
             ServiceState::Idle => {
                 // First starts follow table order.
-                if self.services[..slot]
+                // Operationally, validation-only services
+                // stay Idle forever and never block netsvc
+                // or killsvc (ADR-100).
+                if SERVICE_TABLE[..slot]
                     .iter()
-                    .any(|svc| svc.state == ServiceState::Idle)
+                    .zip(&self.services[..slot])
+                    .any(|(def, svc)| {
+                        svc.state == ServiceState::Idle && (self.validation || !def.validation_only)
+                    })
                 {
                     return Err(ServiceError::Order);
                 }
@@ -4390,6 +4419,27 @@ mod tests {
         let (_, action, _, _) = sup.terminate(22, 0, false, 1).unwrap();
         assert_eq!(action, ServiceAction::Stopped);
         assert!(!sup.all_terminal());
+    }
+    #[test]
+    fn supervisor_operational_skips_validation_services() {
+        // PERF-02: operational boots refuse svc 1-3 and
+        // start netsvc/killsvc without them; validation
+        // keeps strict table order.
+        let mut sup = Supervisor::for_scenario(false);
+        assert_eq!(
+            sup.check_start(1, IMAGE_FAULT, 0, 0),
+            Err(ServiceError::Policy)
+        );
+        let net_grants = grant_send(CHAN_CONSOLE_IN) | grant_recv(CHAN_PONG) | GRANT_NET;
+        assert!(sup.check_start(4, IMAGE_NET, net_grants, 0).is_ok());
+        assert_eq!(sup.commit_start(4, 3, 0), Ok(0));
+        assert_eq!(sup.state(1), Some(ServiceState::Idle));
+        assert_eq!(sup.status_word(1), Some(0));
+        let val = Supervisor::for_scenario(true);
+        assert_eq!(
+            val.check_start(4, IMAGE_NET, net_grants, 0),
+            Err(ServiceError::Order)
+        );
     }
     #[test]
     fn operator_command_parsing_is_exact() {

@@ -27,6 +27,13 @@ zyros_init_blob_start:
         int 0x80
         cmp rax, 1
         jne zyros_init_blob_bad
+        .if {DEMO}
+        // PERF-02 (ADR-100): everything in this block is
+        // validation evidence, never production load:
+        // error probes, compute/sleep/yield script, net
+        // probes, spawn/wait/cap proofs. Production and
+        // diagnostic boots skip straight to starting the
+        // console service below.
         // NV-03: write before the console service exists
         // -> -EPIPE (write is IPC to console, no ambient sink).
         mov eax, {SYS_WRITE}
@@ -215,6 +222,7 @@ zyros_init_blob_cap_wait:
         inc qword ptr [r12 + 56]
         cmp qword ptr [r12 + 56], 7
         jne zyros_init_blob_cap_wait
+        .endif
         // NV-03: spawn console service (image 3, recv grant
         // channel 0 = mask 16), then banner write is IPC to it.
         xor edx, edx
@@ -231,6 +239,11 @@ zyros_init_blob_cap_wait:
         int 0x80
         cmp rax, 11
         jne zyros_init_blob_bad
+        .if {DEMO}
+        // PERF-02: IPC scenarios, malformed/quota/hello ELF
+        // proofs and the faultsvc/oksvc/oncesvc supervised
+        // phase are validation-only. Production starts
+        // netsvc directly after the console banner.
         // Fill channel 2 queue (depth 4) before its receiver
         // exists; the fifth send is -EAGAIN.
         mov qword ptr [r12 + 56], 0
@@ -450,6 +463,7 @@ zyros_init_blob_oksvc_done:
         int 0x80
         cmp rax, -1
         jne zyros_init_blob_bad
+        .endif
         // netsvc (svc 4, NW-03): supervised ring-3 net
         // service, image 10, mask 386 (send ch1, recv ch3,
         // GRANT_NET), on-failure max 1 backoff 2. It acks
@@ -472,8 +486,12 @@ zyros_init_blob_oksvc_done:
         ja zyros_init_blob_bad
         // Status data source: exact packed words (state |
         // restarts<<8 | starts<<16 | heartbeats<<24 |
-        // last_status<<32).
+        // last_status<<32). Validation only: production
+        // never started svc 1-3 and must not pin their
+        // words (or netsvc's, after a kill-net restart).
+        .if {DEMO}
         call zyros_init_blob_svc_status_exact
+        .endif
         // NV-06/NV-07/NV-08/NW-03 operator phase
         // (ADR-091/092/093/096). The boot is
         // non-terminating here: init parks in opcmd for
@@ -542,11 +560,17 @@ zyros_init_blob_op_health:
         call zyros_init_blob_write_exact
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_status:
-        // Re-verify the exact packed status words, then
-        // report them to the operator through the console.
+        // Validation re-verifies the exact packed status
+        // words; production reports the operational line
+        // (svc 1-3 idle, never started) without pinning.
+        .if {DEMO}
         call zyros_init_blob_svc_status_exact
         lea rdi, [r12 + 1280]
         mov esi, 82
+        .else
+        lea rdi, [r12 + 1280]
+        mov esi, 74
+        .endif
         call zyros_init_blob_write_exact
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_spawn:

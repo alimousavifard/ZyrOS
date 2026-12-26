@@ -470,7 +470,7 @@ def check_runtime(serial):
     require(serial.count("[RT-STORE-READ]") == 2,
             "wrong store-read count")
     require(serial.count("[RT-KILL]") == 3, "wrong kill count")
-    require(serial.count("[RT-") in (940, 986),
+    require(serial.count("[RT-") in (941, 987),
             "unexpected extra [RT- records")
 
     base = BASE.search(serial)
@@ -663,7 +663,7 @@ def check_runtime(serial):
                 else RESUMES_PLUS_WAIT_BLOCKS_ABSENT)
             and v["net_blocks"] == (26 if v["net_present"] else 0)
             and serial.count("[RT-")
-            == (986 if v["net_present"] else 940)
+            == (987 if v["net_present"] else 941)
             and v["first_runs"] == EXITS_TOTAL
             and ENTITIES <= v["queue_max_len"] <= 12,
             "exit/resume/first-run/queue totals wrong")
@@ -1188,6 +1188,7 @@ def check_runtime(serial):
         "preemptions": v["preemptions"],
         "deferred": v["deferred_preemptions"],
         "idle_ticks": v["idle_ticks"],
+        "perf": check_perf(serial, "validation", v),
         "buddy_delta": v["buddy_delta"],
         "initial_count": initial,
         "dispatches": v["dispatches"],
@@ -1201,6 +1202,37 @@ def check_runtime(serial):
         "net_present": net_present,
     }
 
+
+
+PERF = re.compile(
+    r"\[RT-PERF\] mode=(\w+) console_tick=(\d+) "
+    r"console_dispatches=(\d+) console_trace_bytes=(\d+) "
+    r"trace_bytes=(\d+) dispatches=(\d+) ticks=(\d+)")
+
+
+def check_perf(serial, mode, fields):
+    """PERF-01 baseline record: exactly one, consistent."""
+    require(serial.count("[RT-PERF]") == 1,
+            f"{mode} log must carry exactly one [RT-PERF]")
+    match = PERF.search(serial)
+    require(match is not None, f"{mode} [RT-PERF] record malformed")
+    perf_mode = match.group(1)
+    console_tick, console_dispatches, console_trace, \
+        trace, dispatches, ticks = (int(x) for x in match.groups()[1:])
+    require(perf_mode == mode, f"[RT-PERF] mode {perf_mode} != {mode}")
+    require(0 < console_dispatches <= dispatches
+            and console_tick <= ticks
+            and 0 < console_trace <= trace,
+            f"{mode} [RT-PERF] baseline inconsistent")
+    require(dispatches == fields["dispatches"]
+            and ticks == fields["ticks"],
+            f"{mode} [RT-PERF] totals differ from [RT-RESULT]")
+    require(serial.index("[RT-PERF]") < serial.index("[RT-RESULT]"),
+            f"{mode} [RT-PERF] must precede [RT-RESULT]")
+    return {"console_tick": console_tick,
+            "console_dispatches": console_dispatches,
+            "console_trace_bytes": console_trace,
+            "trace_bytes": trace}
 
 
 def check_operational(serial, mode, power):
@@ -1219,7 +1251,11 @@ def check_operational(serial, mode, power):
     for forbidden in ("[RT-FAIL]", "[RT-SKIP]", "[PANIC]",
                       "[RT-INIT-KILL]", "[RT-INIT-LIVE]",
                       "terminal=watchdog", "kind=kernel_worker",
-                      "[RT-WAKE]"):
+                      "[RT-WAKE]",
+                      # PERF-02: validation-only services and
+                      # ELF reject proofs never run operationally.
+                      "[RT-SVC-START] svc=1 ", "[RT-SVC-START] svc=2 ",
+                      "[RT-SVC-START] svc=3 ", "[RT-ELF-REJECT]"):
         require(forbidden not in serial,
                 f"operational {mode} log contains {forbidden}")
     for record in ("[RT-BASE]", "[RT-LIVE]", "[RT-RESULT]",
@@ -1301,6 +1337,7 @@ def check_operational(serial, mode, power):
             "dispatches": f["dispatches"],
             "buddy_delta": f["buddy_delta"],
             "idle_ticks": f["idle_ticks"],
+            "perf": check_perf(serial, mode, f),
             "fields": f}
 
 

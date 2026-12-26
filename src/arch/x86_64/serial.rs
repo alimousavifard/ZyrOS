@@ -3,6 +3,16 @@
 
 use core::arch::asm;
 use core::hint::spin_loop;
+use core::sync::atomic::{AtomicU64, Ordering};
+
+/// PERF-01 (ADR-100): total COM1 bytes written this boot.
+/// The trace-volume baseline; counting is one relaxed
+/// increment per byte on the existing polled path.
+static BYTES_WRITTEN: AtomicU64 = AtomicU64::new(0);
+
+pub fn bytes_written() -> u64 {
+    BYTES_WRITTEN.load(Ordering::Relaxed)
+}
 
 const COM1: u16 = 0x3F8;
 const INTERRUPT_ENABLE: u16 = COM1 + 1;
@@ -89,6 +99,7 @@ pub fn write_dec_u64(mut value: u64) {
 }
 
 fn write_byte(byte: u8) {
+    BYTES_WRITTEN.fetch_add(1, Ordering::Relaxed);
     unsafe {
         while read_port(LINE_STATUS) & 0x20 == 0 {
             spin_loop();
