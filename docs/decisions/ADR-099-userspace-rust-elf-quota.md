@@ -1,7 +1,9 @@
 # ADR-099: Independent Rust userspace program, multi-page ELF loader and per-process quota (AD-07)
 
-Status: AD-07 candidate pending exact-commit CI (34
-profiles, version stays `0.2.0`). AD-05+06 is accepted:
+Status: AD-07 accepted at exact commit `94b9e65` by CI Run
+[#474](https://github.com/alimousavifard/ZyrOS/actions/runs/51980094239)
+(run ID `51980094239`; full workflow and QEMU runtime replay
+passed, 34-profile baseline; version stays `0.2.0`). AD-05+06 is accepted:
 PR #37, merged to `main` as `a09df2d`, version `0.2.0`
 (no CI run number is recorded here; none was available
 to this package). This package is based on `a09df2d`
