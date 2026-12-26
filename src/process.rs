@@ -1719,6 +1719,11 @@ pub struct ElfImage {
     pub entry: u64,
     pub segments: [Option<ElfSegment>; ELF_MAX_SEGMENTS],
     pub segment_count: usize,
+    /// PERF-08 (ADR-104): distinct segment pages, computed
+    /// once by `parse_elf`. `page_count`/`child_frames` and
+    /// the quota check used to rescan every segment page
+    /// (quadratic via `page_at`) on each call.
+    pub pages: u64,
 }
 
 impl ElfImage {
@@ -1744,7 +1749,51 @@ impl ElfImage {
     /// multi-page segment contributes every page it spans,
     /// a page shared by two segments counts once.
     pub fn page_count(&self) -> u64 {
-        elf_page_count(&self.segments, self.segment_count)
+        self.pages
+    }
+
+    /// Every distinct segment page as (page base VA,
+    /// flags) in segment order, computed in one pass
+    /// (PERF-08): the guest leaf plan used to call
+    /// `page_at(index)` per page, rescanning all earlier
+    /// segments each time. Slots past `pages` are zero.
+    pub fn page_plan(&self) -> [(u64, u32); ELF_QUOTA_PAGES as usize] {
+        let mut plan = [(0u64, 0u32); ELF_QUOTA_PAGES as usize];
+        let mut count = 0usize;
+        for (position, segment) in self
+            .segments
+            .iter()
+            .filter_map(|segment| *segment)
+            .enumerate()
+        {
+            let first = segment.vaddr & !0xfff;
+            let last = (segment.vaddr + segment.memsz - 1) & !0xfff;
+            let mut page = first;
+            loop {
+                if !elf_page_seen_before(&self.segments, position, page) && count < plan.len() {
+                    plan[count] = (page, segment.flags);
+                    count += 1;
+                }
+                if page == last {
+                    break;
+                }
+                page += 4096;
+            }
+        }
+        plan
+    }
+
+    /// True when segment file bytes cover every byte of
+    /// `page` (PERF-08): the guest segment copy then
+    /// overwrites the whole claimed frame, so pre-zeroing
+    /// it is redundant. Partial pages (bss tail, segment
+    /// edges) still need the zero for the uncovered part,
+    /// so this is exact-cover only, never approximate.
+    pub fn page_fully_file_backed(&self, page: u64) -> bool {
+        self.segments
+            .iter()
+            .filter_map(|segment| *segment)
+            .any(|segment| segment.vaddr <= page && page + 4096 <= segment.vaddr + segment.filesz)
     }
 
     /// The `index`-th distinct segment page as
@@ -1820,6 +1869,7 @@ fn elf_page_count(segments: &[Option<ElfSegment>; ELF_MAX_SEGMENTS], segment_cou
         entry: 0,
         segments: *segments,
         segment_count,
+        pages: 0,
     };
     let mut count = 0u64;
     while image.page_at(count).is_some() {
@@ -1955,6 +2005,7 @@ pub fn parse_elf(bytes: &[u8]) -> Result<ElfImage, ElfError> {
         entry,
         segments,
         segment_count,
+        pages: elf_page_count(&segments, segment_count),
     };
     if mem_total > ELF_QUOTA_MEM_BYTES
         || candidate.page_count() > ELF_QUOTA_PAGES
@@ -2015,11 +2066,7 @@ pub fn parse_elf(bytes: &[u8]) -> Result<ElfImage, ElfError> {
     if !entry_ok {
         return Err(ElfError::Entry);
     }
-    Ok(ElfImage {
-        entry,
-        segments,
-        segment_count,
-    })
+    Ok(candidate)
 }
 
 /// Embedded ELF image table: image id to file bytes. The
@@ -4467,6 +4514,39 @@ mod tests {
         assert_eq!(image.page_at(0), Some((0x410000, 5)));
         assert_eq!(image.page_at(4), Some((0x414000, 5)));
         assert_eq!(image.page_at(5), None);
+        // PERF-08: one-pass page plan equals page_at order,
+        // cached page count equals the plan length, and
+        // exact-cover detection is conservative: interior
+        // pages fully inside filesz skip pre-zeroing, edge
+        // and bss pages never do.
+        let plan = image.page_plan();
+        for index in 0..image.page_count() {
+            assert_eq!(Some(plan[index as usize]), image.page_at(index));
+        }
+        assert_eq!(plan[image.page_count() as usize], (0, 0));
+        let workload = parse_elf(&ELF_WORKLOAD_IMAGE).unwrap();
+        assert!(!workload.page_fully_file_backed(CODE_VA));
+        assert!(!workload.page_fully_file_backed(DATA_VA));
+        let synthetic = ElfImage {
+            entry: 0x410000,
+            segments: [
+                Some(ElfSegment {
+                    offset: 0,
+                    vaddr: 0x410800,
+                    filesz: 0x2000,
+                    memsz: 0x2800,
+                    flags: 5,
+                }),
+                None,
+                None,
+                None,
+            ],
+            segment_count: 1,
+            pages: 3,
+        };
+        assert!(!synthetic.page_fully_file_backed(0x410000));
+        assert!(synthetic.page_fully_file_backed(0x411000));
+        assert!(!synthetic.page_fully_file_backed(0x412000));
         // Exactly at the byte quota passes; one byte over
         // is quota, not placement.
         let mut mutated = ELF_QUOTA_IMAGE;

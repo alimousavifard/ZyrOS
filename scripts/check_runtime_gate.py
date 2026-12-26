@@ -1212,7 +1212,13 @@ PERF = re.compile(
     r"log_ring_drains=(\d+) io_timeouts=(\d+) "
     r"io_last_success_tick=(\d+) "
     r"console_echo_batches=(\d+) console_echo_bytes=(\d+) "
-    r"ipc_wake_coalesced=(\d+) sched_wake_scan_skips=(\d+)")
+    r"ipc_wake_coalesced=(\d+) sched_wake_scan_skips=(\d+) "
+    r"spawn_frames=(\d+) spawn_zero_bytes=(\d+) "
+    r"spawn_zero_skipped_bytes=(\d+) frames_freed=(\d+) "
+    r"child_frames_max=(\d+) net_rx_polls=(\d+) "
+    r"net_rx_harvested=(\d+) net_rx_batches=(\d+) "
+    r"net_rx_held_max=(\d+) net_rx_isr_reads=(\d+) "
+    r"net_rx_notifies=(\d+) tx_reap_skips=(\d+)")
 
 PHASE = re.compile(
     r"\[RT-PHASE\] mode=(\w+) console_tick=(\d+) "
@@ -1325,7 +1331,11 @@ def check_perf(serial, mode, fields):
         trace, dispatches, ticks, suppressed_records, \
         suppressed_bytes, ring_drains, io_timeouts, \
         io_last_success, echo_batches, echo_bytes, \
-        ipc_coalesced, wake_scan_skips = \
+        ipc_coalesced, wake_scan_skips, spawn_frames, \
+        spawn_zero, spawn_zero_skipped, frames_freed, \
+        child_frames_max, net_rx_polls, net_rx_harvested, \
+        net_rx_batches, net_rx_held_max, net_rx_isr_reads, \
+        net_rx_notifies, tx_reap_skips = \
         (int(x) for x in match.groups()[1:])
     require(perf_mode == mode, f"[RT-PERF] mode {perf_mode} != {mode}")
     require(0 < console_dispatches <= dispatches
@@ -1373,6 +1383,41 @@ def check_perf(serial, mode, fields):
             f"{mode} [RT-PERF] sleeper scan never skipped")
     require(ipc_coalesced >= 0,
             f"{mode} [RT-PERF] coalesced count broken")
+    # PERF-08 (ADR-104): every spawned child frame is
+    # either pre-zeroed or provably overwritten in full
+    # (root clone + stack fill alone skip 5 frames per
+    # spawn); freed never exceeds claimed, and the live
+    # high-water covers at least one whole child.
+    require(spawn_frames > 0
+            and spawn_zero + spawn_zero_skipped
+            == spawn_frames * 4096,
+            f"{mode} [RT-PERF] spawn zeroing accounting broken")
+    require(spawn_zero_skipped >= fields["spawn_ok"] * 5 * 4096,
+            f"{mode} [RT-PERF] spawn zero-skip below root+stack")
+    require(0 <= frames_freed <= spawn_frames
+            and 10 <= child_frames_max <= spawn_frames,
+            f"{mode} [RT-PERF] frame reuse accounting broken")
+    if mode == "validation":
+        require(frames_freed == spawn_frames,
+                "validation must free every spawned frame")
+    # PERF-09 (ADR-104): batch RX harvest accounting.
+    # Harvested frames are delivered (net_rx) or still
+    # held; batches never exceed polls; ISR reads are
+    # one per non-empty drain, never per frame; held
+    # depth is bounded by the 8-buffer pool. Without a
+    # NIC every RX counter stays zero.
+    if fields.get("net_present", 1):
+        require(net_rx_batches <= net_rx_polls
+                and net_rx_isr_reads <= net_rx_polls
+                and net_rx_held_max <= 8
+                and net_rx_harvested >= fields["net_rx"],
+            f"{mode} [RT-PERF] batch RX accounting broken")
+    else:
+        require(net_rx_polls == 0 and net_rx_harvested == 0
+                and net_rx_batches == 0 and net_rx_held_max == 0
+                and net_rx_isr_reads == 0
+                and net_rx_notifies == 0,
+            f"{mode} [RT-PERF] RX counters without a NIC")
     return {"console_tick": console_tick,
             "console_dispatches": console_dispatches,
             "console_trace_bytes": console_trace,
@@ -1386,6 +1431,18 @@ def check_perf(serial, mode, fields):
             "console_echo_bytes": echo_bytes,
             "ipc_wake_coalesced": ipc_coalesced,
             "sched_wake_scan_skips": wake_scan_skips,
+            "spawn_frames": spawn_frames,
+            "spawn_zero_bytes": spawn_zero,
+            "spawn_zero_skipped_bytes": spawn_zero_skipped,
+            "frames_freed": frames_freed,
+            "child_frames_max": child_frames_max,
+            "net_rx_polls": net_rx_polls,
+            "net_rx_harvested": net_rx_harvested,
+            "net_rx_batches": net_rx_batches,
+            "net_rx_held_max": net_rx_held_max,
+            "net_rx_isr_reads": net_rx_isr_reads,
+            "net_rx_notifies": net_rx_notifies,
+            "tx_reap_skips": tx_reap_skips,
             "phase": check_phase(serial, mode, fields, console_tick)}
 
 

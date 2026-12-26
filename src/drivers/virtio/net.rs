@@ -55,6 +55,29 @@ pub(crate) struct VirtioNet {
     /// Net-service `net_mac` queries (NW-03).
     pub(crate) mac_queries: u64,
     pub(crate) mac_eperm: u64,
+    /// PERF-09 (ADR-104) batch RX: completed frames held
+    /// in their DMA buffers (pool state Filled) in FIFO
+    /// order as (buffer index, frame length), harvested
+    /// in one used-ring drain and delivered one per
+    /// net_recv park without re-polling the device or
+    /// copying through a stack buffer.
+    rx_held: [(u8, u16); crate::net::RX_BUFFERS],
+    rx_held_head: usize,
+    rx_held_count: usize,
+    /// Device polls (used-ring drains), frames harvested
+    /// into the held queue, harvests that found at least
+    /// one frame, deepest held queue, ISR reads (one per
+    /// non-empty drain, was one per frame), RX repost
+    /// notifies, and TX reap polls skipped because no TX
+    /// buffer is outstanding.
+    pub(crate) rx_polls: u64,
+    pub(crate) rx_harvested: u64,
+    pub(crate) rx_batches: u64,
+    pub(crate) rx_held_max: u64,
+    pub(crate) rx_isr_reads: u64,
+    pub(crate) rx_notifies: u64,
+    pub(crate) tx_reap_skips: u64,
+    tx_outstanding: u64,
 }
 
 impl VirtioNet {
@@ -82,6 +105,17 @@ impl VirtioNet {
             status_queries: 0,
             mac_queries: 0,
             mac_eperm: 0,
+            rx_held: [(0, 0); crate::net::RX_BUFFERS],
+            rx_held_head: 0,
+            rx_held_count: 0,
+            rx_polls: 0,
+            rx_harvested: 0,
+            rx_batches: 0,
+            rx_held_max: 0,
+            rx_isr_reads: 0,
+            rx_notifies: 0,
+            tx_reap_skips: 0,
+            tx_outstanding: 0,
         }
     }
 
@@ -102,38 +136,52 @@ impl VirtioNet {
     }
 }
 
-/// Post (or repost) RX buffer `index` to the device:
-/// model transition first, then descriptor + avail.
-fn net_post_rx(dev: &mut VirtioNet, index: usize) -> bool {
-    if dev.pool.post_rx(index).is_err() {
-        return false;
+/// Post (or repost) RX buffers to the device: model
+/// transition first, then descriptors + one batched
+/// avail publish / notify (PERF-09). A buffer the model
+/// refuses is skipped, never double-posted.
+fn net_post_rx_batch(dev: &mut VirtioNet, indices: &[usize]) -> usize {
+    let mut posted = [0u64; crate::net::RX_BUFFERS];
+    let mut count = 0usize;
+    for &index in indices {
+        if dev.pool.post_rx(index).is_err() {
+            continue;
+        }
+        write_desc(
+            dev.hhdm_offset,
+            dev.rx_queue_phys,
+            index as u64,
+            dev.rx_buffer_phys(index),
+            crate::net::BUFFER_BYTES as u32,
+            2, // VIRTQ_DESC_F_WRITE
+            0,
+        );
+        posted[count] = index as u64;
+        count += 1;
     }
-    let buffer = dev.rx_buffer_phys(index);
-    write_desc(
-        dev.hhdm_offset,
-        dev.rx_queue_phys,
-        index as u64,
-        buffer,
-        crate::net::BUFFER_BYTES as u32,
-        2, // VIRTQ_DESC_F_WRITE
-        0,
-    );
-    let (io_base, hhdm, queue_phys, queue_size) = (
-        dev.io_base,
-        dev.hhdm_offset,
-        dev.rx_queue_phys,
-        dev.rx_queue_size,
-    );
-    publish(
-        io_base,
-        hhdm,
-        queue_phys,
-        queue_size,
-        0,
-        &mut dev.rx_avail_idx,
-        index as u64,
-    );
-    true
+    if count > 0 {
+        let (io_base, hhdm, queue_phys, queue_size) = (
+            dev.io_base,
+            dev.hhdm_offset,
+            dev.rx_queue_phys,
+            dev.rx_queue_size,
+        );
+        publish_many(
+            io_base,
+            hhdm,
+            queue_phys,
+            queue_size,
+            0,
+            &mut dev.rx_avail_idx,
+            &posted[..count],
+        );
+        dev.rx_notifies += 1;
+    }
+    count
+}
+
+fn net_post_rx(dev: &mut VirtioNet, index: usize) -> bool {
+    net_post_rx_batch(dev, &[index]) == 1
 }
 
 pub(crate) struct NetSetup {
@@ -271,10 +319,9 @@ pub(crate) fn virtio_net_init(
     if port_in8(io_base + 0x12) & 0x07 != 0x07 {
         return Err(3);
     }
-    for index in 0..crate::net::RX_BUFFERS {
-        if !net_post_rx(&mut dev, index) {
-            return Err(4);
-        }
+    let all: [usize; crate::net::RX_BUFFERS] = core::array::from_fn(|index| index);
+    if net_post_rx_batch(&mut dev, &all) != crate::net::RX_BUFFERS {
+        return Err(4);
     }
     Ok(dev)
 }
@@ -287,6 +334,13 @@ pub(crate) fn virtio_net_init(
 /// remaining completions reap on later polls, so the
 /// exact tx_frames total is unchanged.
 pub(crate) fn net_reap_tx(dev: &mut VirtioNet) -> u64 {
+    // PERF-09: no outstanding TX buffer means the used
+    // ring cannot advance; skip the volatile poll the
+    // dispatcher used to pay on every pass.
+    if dev.tx_outstanding == 0 {
+        dev.tx_reap_skips += 1;
+        return 0;
+    }
     let mut reaped = 0u64;
     let mut budget = crate::net::TX_BUFFERS as u64;
     let used = dev.tx_queue_phys + used_offset(dev.tx_queue_size);
@@ -298,6 +352,7 @@ pub(crate) fn net_reap_tx(dev: &mut VirtioNet) -> u64 {
             core::ptr::read_volatile((dev.hhdm_offset + used + 4 + slot * 8) as *const u32)
         };
         dev.tx_used_idx = dev.tx_used_idx.wrapping_add(1);
+        dev.tx_outstanding = dev.tx_outstanding.saturating_sub(1);
         if used_id >= crate::net::TX_BUFFERS as u32
             || dev.pool.complete_tx(used_id as usize).is_err()
         {
@@ -367,21 +422,28 @@ pub(crate) fn net_tx(dev: &mut VirtioNet, frame: &[u8]) -> Result<(), ()> {
         &mut dev.tx_avail_idx,
         index as u64,
     );
+    dev.tx_outstanding += 1;
     Ok(())
 }
 
-/// Poll one completed RX frame into `out` (bounded:
-/// at most one full ring of completions per call,
-/// classed drops counted and reposted, never a spin).
-/// `Err(())` is the caller's -EAGAIN.
-pub(crate) fn net_rx(
-    dev: &mut VirtioNet,
-    out: &mut [u8; crate::net::MAX_FRAME_BYTES],
-) -> Result<usize, ()> {
+/// PERF-09 batch RX harvest (ADR-104): drain every
+/// completed RX buffer from the used ring in one poll
+/// (bounded by the ring size, never a spin), holding
+/// good frames in their DMA buffers in FIFO order for
+/// one-per-park delivery. Classed drops are reposted
+/// with a single batched notify; the ISR is read once
+/// per non-empty drain instead of once per frame.
+/// Returns the held-frame count after the drain.
+pub(crate) fn net_harvest_rx(dev: &mut VirtioNet) -> usize {
+    dev.rx_polls += 1;
     let used = dev.rx_queue_phys + used_offset(dev.rx_queue_size);
+    let mut harvested = 0u64;
+    let mut completions = 0u64;
+    let mut repost = [0usize; crate::net::RX_BUFFERS];
+    let mut repost_count = 0usize;
     for _ in 0..crate::net::RX_BUFFERS {
         if dma_read16(dev.hhdm_offset, used + 2) == dev.rx_used_idx {
-            return Err(());
+            break;
         }
         let slot = u64::from(dev.rx_used_idx % dev.rx_queue_size);
         // SAFETY: used ring in the retained queue frame.
@@ -392,7 +454,7 @@ pub(crate) fn net_rx(
             )
         };
         dev.rx_used_idx = dev.rx_used_idx.wrapping_add(1);
-        let _isr = port_in8(dev.io_base + 0x13);
+        completions += 1;
         if used_id >= crate::net::RX_BUFFERS as u32 {
             dev.drops += 1;
             continue;
@@ -402,36 +464,114 @@ pub(crate) fn net_rx(
             .checked_sub(crate::net::VIRTIO_NET_HEADER_BYTES)
             .unwrap_or(0);
         match dev.pool.complete_rx(index, frame_len) {
-            Ok(None) => {}
+            Ok(None) => {
+                // Hold in the DMA buffer; the pool keeps
+                // it Filled until delivery copies it out.
+                if dev.rx_held_count >= crate::net::RX_BUFFERS {
+                    // Cannot happen: held + device-owned
+                    // is bounded by the buffer count, and
+                    // this buffer just left device-owned.
+                    dev.drops += 1;
+                    let _ = dev.pool.drop_rx(index);
+                    repost[repost_count] = index;
+                    repost_count += 1;
+                    continue;
+                }
+                let tail = (dev.rx_held_head + dev.rx_held_count) % crate::net::RX_BUFFERS;
+                dev.rx_held[tail] = (index as u8, frame_len as u16);
+                dev.rx_held_count += 1;
+                harvested += 1;
+            }
             Ok(Some(_class)) => {
                 // Runt/oversize: classed drop, repost.
                 dev.drops += 1;
-                let _ = net_post_rx(dev, index);
-                continue;
+                repost[repost_count] = index;
+                repost_count += 1;
             }
             Err(_) => {
                 dev.drops += 1;
-                continue;
             }
         }
-        let buffer = dev.rx_buffer_phys(index);
-        // SAFETY: filled RX buffer via HHDM; length was
-        // class-checked by the ownership model above.
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                (dev.hhdm_offset + buffer + crate::net::VIRTIO_NET_HEADER_BYTES as u64)
-                    as *const u8,
-                out.as_mut_ptr(),
-                frame_len,
-            );
-        }
-        if dev.pool.copy_out_rx(index).is_err() || dev.pool.release_rx(index).is_err() {
-            dev.drops += 1;
-            continue;
-        }
-        dev.rx_frames += 1;
-        let _ = net_post_rx(dev, index);
-        return Ok(frame_len);
     }
-    Err(())
+    if completions > 0 {
+        let _isr = port_in8(dev.io_base + 0x13);
+        dev.rx_isr_reads += 1;
+    }
+    if repost_count > 0 {
+        net_post_rx_batch(dev, &repost[..repost_count]);
+    }
+    if harvested > 0 {
+        dev.rx_batches += 1;
+        dev.rx_harvested += harvested;
+        if dev.rx_held_count as u64 > dev.rx_held_max {
+            dev.rx_held_max = dev.rx_held_count as u64;
+        }
+    }
+    dev.rx_held_count
+}
+
+/// Frames currently held for delivery (PERF-09).
+pub(crate) fn net_rx_held_len(dev: &VirtioNet) -> usize {
+    dev.rx_held_count
+}
+
+/// Oldest held frame as (DMA physical address of the
+/// frame bytes, length), without consuming it: the
+/// dispatcher copies straight from the DMA buffer into
+/// the receiver, eliminating the intermediate stack
+/// buffer copy (and its per-poll zero-init).
+pub(crate) fn net_rx_held_frame(dev: &VirtioNet) -> Option<(u64, usize)> {
+    if dev.rx_held_count == 0 {
+        return None;
+    }
+    let (index, len) = dev.rx_held[dev.rx_held_head];
+    Some((
+        dev.rx_buffer_phys(index as usize) + crate::net::VIRTIO_NET_HEADER_BYTES as u64,
+        len as usize,
+    ))
+}
+
+/// Consume the oldest held frame after the caller has
+/// copied it out: pool CopiedOut -> Free, repost, count
+/// the delivered frame. Returns its length.
+pub(crate) fn net_rx_consume_held(dev: &mut VirtioNet) -> Option<usize> {
+    if dev.rx_held_count == 0 {
+        return None;
+    }
+    let (index, len) = dev.rx_held[dev.rx_held_head];
+    dev.rx_held_head = (dev.rx_held_head + 1) % crate::net::RX_BUFFERS;
+    dev.rx_held_count -= 1;
+    let index = index as usize;
+    if dev.pool.copy_out_rx(index).is_err() || dev.pool.release_rx(index).is_err() {
+        dev.drops += 1;
+        return None;
+    }
+    dev.rx_frames += 1;
+    let _ = net_post_rx(dev, index);
+    Some(len as usize)
+}
+
+/// Poll one completed RX frame into `out` (self-test
+/// path; the frame pipe delivers held frames directly).
+/// `Err(())` is the caller's -EAGAIN.
+pub(crate) fn net_rx(
+    dev: &mut VirtioNet,
+    out: &mut [u8; crate::net::MAX_FRAME_BYTES],
+) -> Result<usize, ()> {
+    if dev.rx_held_count == 0 {
+        net_harvest_rx(dev);
+    }
+    let Some((physical, len)) = net_rx_held_frame(dev) else {
+        return Err(());
+    };
+    // SAFETY: held RX buffer via HHDM; length was
+    // class-checked by the ownership model at harvest.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            (dev.hhdm_offset + physical) as *const u8,
+            out.as_mut_ptr(),
+            len,
+        );
+    }
+    net_rx_consume_held(dev).ok_or(())
 }

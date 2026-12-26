@@ -227,6 +227,17 @@ struct UnifiedContext {
     perf_console_tick: u64,
     perf_console_dispatches: u64,
     perf_console_trace_bytes: u64,
+    /// PERF-08 (ADR-104): child frame claim/free totals,
+    /// spawn pre-zero bytes actually written vs skipped
+    /// because a later write overwrites the whole frame
+    /// (root clone, stack fill, exact-cover ELF page),
+    /// and live/max child frames (reuse measurement).
+    perf_spawn_frames: u64,
+    perf_spawn_zero_bytes: u64,
+    perf_spawn_zero_skipped_bytes: u64,
+    perf_frames_freed: u64,
+    perf_child_frames_live: u64,
+    perf_child_frames_max: u64,
     /// PERF-04/05 (ADR-102): storage I/O deadline tracker
     /// and validation phase accounting (milestones,
     /// segment budgets, exact net-wait ticks).
@@ -1084,8 +1095,11 @@ fn record_net_frame(pid: u64, dir: &str, len: u64) {
 /// completions so `tx_frames` is exact, and if the net
 /// service is parked in blocking net_recv, deliver at
 /// most one frame or wake it with -EAGAIN at its tick
-/// deadline. Bounded per pass; only the single parked
-/// waiter is served and RX drops stay classed.
+/// deadline. PERF-09: completions are batch-harvested
+/// into held DMA buffers, so a burst costs one device
+/// drain, not one poll per frame. Bounded per pass;
+/// only the single parked waiter is served and RX
+/// drops stay classed.
 fn poll_net_input(context: &mut UnifiedContext) {
     if !context.production || !context.net_dev.present() {
         return;
@@ -1094,10 +1108,17 @@ fn poll_net_input(context: &mut UnifiedContext) {
     if context.net_recv_pid == 0 {
         return;
     }
-    let mut buffer = [0u8; crate::net::MAX_FRAME_BYTES];
-    let delivered = net_rx(&mut context.net_dev, &mut buffer).ok();
+    // PERF-09 (ADR-104): batch-harvest only when no
+    // frame is already held; a held frame delivers with
+    // no device poll and no stack-buffer copy. The old
+    // path also zero-initialised a 1514-byte stack buffer
+    // on every poll pass while parked.
+    if net_rx_held_len(&context.net_dev) == 0 {
+        net_harvest_rx(&mut context.net_dev);
+    }
+    let held = net_rx_held_frame(&context.net_dev);
     let now = exceptions::userpreempt::tick_cell();
-    if delivered.is_none() && now < context.net_recv_deadline {
+    if held.is_none() && now < context.net_recv_deadline {
         return;
     }
     let pid = context.net_recv_pid;
@@ -1113,9 +1134,18 @@ fn poll_net_input(context: &mut UnifiedContext) {
         Some(slot) => slot,
         None => fail("net-deliver", pid),
     };
-    match delivered {
-        Some(len) => {
-            copyout(context, context.user_roots[slot], ptr, &buffer[..len]);
+    match held {
+        Some((physical, len)) => {
+            // SAFETY: held DMA frame via HHDM, length
+            // class-checked at harvest; consumed (and
+            // reposted) only after the copy completes.
+            let bytes = unsafe {
+                core::slice::from_raw_parts((context.hhdm_offset + physical) as *const u8, len)
+            };
+            copyout(context, context.user_roots[slot], ptr, bytes);
+            if net_rx_consume_held(&mut context.net_dev) != Some(len) {
+                fail("net-deliver", pid);
+            }
             context.phase.mark(crate::unified::Phase::NetFirstRx, now);
             record_net_frame(pid, "rx", len as u64);
             context.user_frames[slot].rax = len as u64;
@@ -2052,6 +2082,12 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
             perf_console_tick: 0,
             perf_console_dispatches: 0,
             perf_console_trace_bytes: 0,
+            perf_spawn_frames: 0,
+            perf_spawn_zero_bytes: 0,
+            perf_spawn_zero_skipped_bytes: 0,
+            perf_frames_freed: 0,
+            perf_child_frames_live: 0,
+            perf_child_frames_max: 0,
             io_tracker: crate::unified::IoTracker::new(),
             phase: crate::unified::PhaseTracker::new(),
             store: crate::storage::StoreState::mount(&crate::storage::MountScan {
@@ -3162,6 +3198,12 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             perf_console_tick: 0,
             perf_console_dispatches: 0,
             perf_console_trace_bytes: 0,
+            perf_spawn_frames: 0,
+            perf_spawn_zero_bytes: 0,
+            perf_spawn_zero_skipped_bytes: 0,
+            perf_frames_freed: 0,
+            perf_child_frames_live: 0,
+            perf_child_frames_max: 0,
             io_tracker: crate::unified::IoTracker::new(),
             phase: crate::unified::PhaseTracker::new(),
             store: store_state,
@@ -3305,14 +3347,12 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                         }
                         frames[index] = allocation.physical_start();
                         allocations[index] = Some(allocation);
-                        // SAFETY: exclusively claimed frame, HHDM.
-                        unsafe {
-                            core::ptr::write_bytes(
-                                (hhdm_offset + frames[index]) as *mut u8,
-                                0,
-                                PAGE_BYTES as usize,
-                            );
-                        }
+                        // PERF-08 (ADR-104): no pre-zero here.
+                        // Frames a later write overwrites in
+                        // full (root clone, stack fill,
+                        // exact-cover ELF page) never need it;
+                        // the rest are zeroed once the leaf
+                        // plan below names them.
                     }
                     let (pid, slot) = match context.spawn.commit_spawn(1, image, grants) {
                         Ok(pair) => pair,
@@ -3333,8 +3373,12 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                     let mut data_frame = 0u64;
                     let mut stack_frames = [0u64; 4];
                     if let Some((_, parsed)) = &elf {
-                        let mut page_index = 0u64;
-                        while let Some((page, flags)) = parsed.page_at(page_index) {
+                        // PERF-08: one-pass page plan instead
+                        // of rescanning per page via page_at.
+                        for (page, flags) in parsed.page_plan()[..parsed.page_count() as usize]
+                            .iter()
+                            .copied()
+                        {
                             let pte = if flags & 0x1 != 0 {
                                 0x5
                             } else if flags & 0x2 != 0 {
@@ -3348,7 +3392,6 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                             }
                             leaf_count += 1;
                             next_frame += 1;
-                            page_index += 1;
                         }
                         if data_frame == 0 {
                             data_frame = frames[next_frame];
@@ -3378,6 +3421,49 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                     if next_frame as u64 != frames_needed {
                         return false;
                     }
+                    // PERF-08 zeroing, exact set only: the
+                    // three lower tables (few entries written
+                    // below), the data page and partial
+                    // segment/blob pages (bss/edges). Skipped:
+                    // root (all 512 entries written below),
+                    // stack (STACK_FILL overwrites), and
+                    // exact-cover ELF pages (segment copy
+                    // overwrites). No frame reaches the child
+                    // with stale bytes: every byte is either
+                    // zeroed here or written before first run.
+                    let mut zeroed_frames = 0u64;
+                    let mut zero_frame = |physical: u64| {
+                        zeroed_frames += 1;
+                        // SAFETY: exclusively claimed frame, HHDM.
+                        unsafe {
+                            core::ptr::write_bytes(
+                                (hhdm_offset + physical) as *mut u8,
+                                0,
+                                PAGE_BYTES as usize,
+                            );
+                        }
+                    };
+                    zero_frame(cpdpt);
+                    zero_frame(cpd);
+                    zero_frame(cpt);
+                    for (va, physical, _) in leaves[..leaf_count].iter().copied() {
+                        let stack_page = (STACK_BASE..STACK_TOP).contains(&va);
+                        let exact_cover = match &elf {
+                            Some((_, parsed)) => parsed.page_fully_file_backed(va),
+                            None => false,
+                        };
+                        if !stack_page && !exact_cover {
+                            zero_frame(physical);
+                        }
+                    }
+                    context.perf_spawn_frames += frames_needed;
+                    context.perf_spawn_zero_bytes += zeroed_frames * PAGE_BYTES;
+                    context.perf_spawn_zero_skipped_bytes +=
+                        (frames_needed - zeroed_frames) * PAGE_BYTES;
+                    context.perf_child_frames_live += frames_needed;
+                    if context.perf_child_frames_live > context.perf_child_frames_max {
+                        context.perf_child_frames_max = context.perf_child_frames_live;
+                    }
                     for index in 0..512u64 {
                         let value = if index >= 256 {
                             hhdm_read_u64(hhdm_offset, production_root, index * 8)
@@ -3399,8 +3485,10 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                     }
                     if let Some((bytes, parsed)) = &elf {
                         // Segment copy page by page into the
-                        // claimed frames (zeroed above, so
-                        // the memsz tail is bss). Placement
+                        // claimed frames (partial pages zeroed
+                        // above, so the memsz tail is bss;
+                        // exact-cover pages fully overwritten).
+                        // Placement
                         // and quota were validated by parse_elf.
                         for segment in parsed.segments.iter().filter_map(|s| *s) {
                             let mut done = 0u64;
@@ -3636,6 +3724,9 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                         return false;
                     }
                     child_frame_counts[slot - 1] = 0;
+                    context.perf_frames_freed += frames_freed;
+                    context.perf_child_frames_live =
+                        context.perf_child_frames_live.saturating_sub(frames_freed);
                     for allocation in allocations.into_iter().take(frames_freed as usize) {
                         let Some(allocation) = allocation else {
                             return false;
@@ -4040,6 +4131,18 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             perf_echo_bytes: context.echo_batch.bytes(),
             perf_ipc_coalesced: context.ipc.wake_coalesced(),
             perf_wake_scan_skips: context.table.wake_scan_skips(),
+            perf_spawn_frames: context.perf_spawn_frames,
+            perf_spawn_zero_bytes: context.perf_spawn_zero_bytes,
+            perf_spawn_zero_skipped_bytes: context.perf_spawn_zero_skipped_bytes,
+            perf_frames_freed: context.perf_frames_freed,
+            perf_child_frames_max: context.perf_child_frames_max,
+            perf_net_rx_polls: context.net_dev.rx_polls,
+            perf_net_rx_harvested: context.net_dev.rx_harvested,
+            perf_net_rx_batches: context.net_dev.rx_batches,
+            perf_net_rx_held_max: context.net_dev.rx_held_max,
+            perf_net_rx_isr_reads: context.net_dev.rx_isr_reads,
+            perf_net_rx_notifies: context.net_dev.rx_notifies,
+            perf_tx_reap_skips: context.net_dev.tx_reap_skips,
             io_timeouts: context.io_tracker.timeouts(),
             io_last_success_tick: context.io_tracker.last_success_any_tick(),
             phase_tick: [

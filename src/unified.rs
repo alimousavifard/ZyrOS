@@ -2094,6 +2094,21 @@ pub struct ProdSnapshot {
     pub perf_echo_bytes: u64,
     pub perf_ipc_coalesced: u64,
     pub perf_wake_scan_skips: u64,
+    /// PERF-08 (ADR-104): child frame reuse + spawn
+    /// zeroing accounting.
+    pub perf_spawn_frames: u64,
+    pub perf_spawn_zero_bytes: u64,
+    pub perf_spawn_zero_skipped_bytes: u64,
+    pub perf_frames_freed: u64,
+    pub perf_child_frames_max: u64,
+    /// PERF-09 (ADR-104): batch RX harvest accounting.
+    pub perf_net_rx_polls: u64,
+    pub perf_net_rx_harvested: u64,
+    pub perf_net_rx_batches: u64,
+    pub perf_net_rx_held_max: u64,
+    pub perf_net_rx_isr_reads: u64,
+    pub perf_net_rx_notifies: u64,
+    pub perf_tx_reap_skips: u64,
 }
 
 // PERF-04/05 (ADR-102): the I/O-deadline and phase

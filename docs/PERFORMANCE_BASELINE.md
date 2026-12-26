@@ -127,3 +127,27 @@ ticks, 587 dispatches); present-NIC still reaches
 the local cap at the net phase (`kernel_ticks`
 ~510, remainder net wait), so no present-NIC local
 total is claimed.
+
+## After PERF-08+09 (ADR-104, candidate)
+
+Exact spawn zero set (root/stack/exact-cover ELF
+pages skip redundant pre-zeroing), cached ELF page
+accounting with one-pass page plan, page-chunk user
+copies, frame-reuse counters, batch RX harvest into
+held DMA buffers with direct delivery, TX reap skip.
+Same local method, before = `1266df5`:
+
+| Boot | Before | After |
+|---|---:|---:|
+| Diagnostic spawn zeroing (20 frames) | 81,920 B | 40,960 B |
+| Validation spawn zeroing (326 frames) | 1,335,296 B | 663,552 B |
+| Validation frames freed / claimed | — | 326 / 326 |
+| RX ring init notifies | 8 | 1 |
+
+Slirp ping: replies 4/4, `net_rx_polls=6`,
+`net_rx_harvested=5`, held depth 1 (peer answers
+singly; no burst claim), `tx_reap_skips=548`.
+No-NIC validation demo completes locally;
+present-NIC still reaches the local cap at the net
+phase as on the base, so no present-NIC local total
+is claimed.

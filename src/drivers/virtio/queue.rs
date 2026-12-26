@@ -65,3 +65,32 @@ pub(super) fn publish(
     core::sync::atomic::fence(Ordering::SeqCst);
     port_out16(io_base + 0x10, queue_index);
 }
+
+/// PERF-09 (ADR-104): publish several descriptors on
+/// one avail ring with a single fence pair and a single
+/// queue notify, instead of one notify (a port write /
+/// VM exit) per descriptor. Ring order is the slice
+/// order; the device sees the same avail sequence.
+pub(super) fn publish_many(
+    io_base: u16,
+    hhdm_offset: u64,
+    queue_phys: u64,
+    queue_size: u16,
+    queue_index: u16,
+    avail_idx: &mut u16,
+    indices: &[u64],
+) {
+    if indices.is_empty() {
+        return;
+    }
+    let avail = queue_phys + avail_offset(queue_size);
+    for (offset, index) in indices.iter().enumerate() {
+        let slot = ring_slot(avail_idx.wrapping_add(offset as u16), queue_size);
+        dma_write16(hhdm_offset, avail + 4 + slot * 2, *index as u16);
+    }
+    core::sync::atomic::fence(Ordering::SeqCst);
+    *avail_idx = avail_idx.wrapping_add(indices.len() as u16);
+    dma_write16(hhdm_offset, avail + 2, *avail_idx);
+    core::sync::atomic::fence(Ordering::SeqCst);
+    port_out16(io_base + 0x10, queue_index);
+}

@@ -52,6 +52,13 @@ def absent_variant(serial):
         "net_present=0 net_wait_ticks=0 ticks=680 "
         "kernel_ticks=680",
         serial)
+    # PERF-09 absent class: batch-RX counters stay zero
+    # without a NIC.
+    for field in ("net_rx_polls", "net_rx_harvested",
+                  "net_rx_batches", "net_rx_held_max",
+                  "net_rx_isr_reads", "net_rx_notifies",
+                  "tx_reap_skips"):
+        serial = re.sub(field + r"=\d+", field + "=0", serial)
     serial = serial.replace(
         "buddy_free_after=64783 buddy_delta=116",
         "buddy_free_after=64799 buddy_delta=100")

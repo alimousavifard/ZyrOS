@@ -1,4 +1,37 @@
-## PERF-06+07 — console/IPC batching, scheduler efficiency (candidate)
+## PERF-08+09 — memory/ELF efficiency, batch RX (candidate)
+
+PERF-06+07 accepted: merged to `main` as `1266df5`,
+version `0.2.0`.
+
+[ADR-104](decisions/ADR-104-perf-memory-elf-network-rx.md)
+documents PERF-08+09. Spawn pre-zeroing is now the
+exact set only: root clone, stack fill and
+exact-cover ELF pages skip the redundant zero (every
+byte is overwritten before first run), halving spawn
+zeroing locally (validation 1,335,296 -> 663,552 B
+over 326 claimed frames, 164 frames skipped).
+`ElfImage` caches its page count and returns a
+one-pass page plan; user copy-in/out copy per
+page-chunk instead of byte-at-a-time volatile.
+Frame reuse is measured in `[RT-PERF]`
+(claimed/freed/high-water; validation frees all 326).
+RX completions batch-harvest into held DMA buffers
+in one used-ring drain (one ISR read per drain,
+drops reposted with one notify, init posts the ring
+with one notify instead of eight), deliver directly
+DMA-to-receiver with no stack-buffer copy or
+per-poll zero-init, and TX reap polls skip when
+nothing is outstanding. Slirp ping evidence:
+replies 4/4, polls 6, harvested 5, held depth 1
+(the peer answers singly; no burst claim),
+tx_reap_skips 548. No-NIC validation demo completes
+locally; present-NIC still reaches the local cap at
+the net phase as on the base. Inventory context
+8,728 -> 8,888 B. Exact-commit CI is the acceptance
+gate. No `ci.yml` change; 34 profiles; version
+stays `0.2.0`.
+
+## PERF-06+07 — console/IPC batching, scheduler efficiency (accepted)
 
 PERF-04+05 accepted: merged to `main` as `84e8d6d`,
 version `0.2.0`.
