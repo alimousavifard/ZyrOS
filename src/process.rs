@@ -297,11 +297,7 @@ pub const INIT_GRANTS: u64 =
 /// CR-terminated. The first `read note` proves persistence:
 /// empty on a fresh disk, the stored note after a reboot on
 /// the same disk.
-/// The guest polls COM1 first and only consumes these bytes,
-/// labelled `source=injected`, when no serial byte is present
-/// and init is parked waiting for that line (ack-based, never
-/// sleep-based); CI has no serial injection without a
-/// workflow change.
+/// Only the explicit demo consumes these bytes. Serial sessions never fall back to injected input.
 pub const CONSOLE_INJECTED: &[u8] =
     b"statux\x7fs\rbogus\rhelp\rhealth\rstatus\rspawn\rkill\rread note\rwrite note hello-zyros\rread note\rshutdown\r";
 /// Line the script must produce after line discipline.
@@ -2691,6 +2687,16 @@ impl Supervisor {
 
     /// Exact end-of-script shape: every service terminal
     /// (stopped or failed), none running or in backoff.
+    /// Optional services that never started have no resources to stop.
+    pub fn quiescent(&self) -> bool {
+        self.services.iter().all(|s| {
+            matches!(
+                s.state,
+                ServiceState::Idle | ServiceState::Stopped | ServiceState::Failed
+            )
+        })
+    }
+
     pub fn all_terminal(&self) -> bool {
         self.services
             .iter()
@@ -2783,7 +2789,7 @@ pub fn note_text(line: &[u8]) -> Option<&[u8]> {
 /// (`spawn` runs the ELF workload, `kill` runs the waiter
 /// kill demo, `write note <text>` / `read note` are the
 /// NV-07 storage commands). Anything else is `Unknown`.
-pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
+pub fn operator_line(line: &[u8]) -> &[u8] {
     let mut start = 0;
     let mut end = line.len();
     while start < end && line[start] == b' ' {
@@ -2792,7 +2798,11 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
     while end > start && line[end - 1] == b' ' {
         end -= 1;
     }
-    let trimmed = &line[start..end];
+    &line[start..end]
+}
+
+pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
+    let trimmed = operator_line(line);
     match trimmed {
         b"" => OperatorCommand::Empty,
         b"help" => OperatorCommand::Help,
@@ -2946,7 +2956,7 @@ impl OperatorState {
     /// Record the power request (`POWER_SHUTDOWN` or
     /// `POWER_REBOOT`). False when one is already recorded.
     pub fn note_power(&mut self, request: u64) -> bool {
-        if self.power.is_some() {
+        if self.power.is_some() || !matches!(request, POWER_REBOOT | POWER_SHUTDOWN) {
             return false;
         }
         self.power = Some(request);
@@ -2958,6 +2968,17 @@ impl OperatorState {
 mod tests {
     use super::*;
 
+    #[test]
+    fn operator_input_and_power_contract() {
+        let line = operator_line(b"  write note sample  ");
+        assert_eq!(parse_operator_command(line), OperatorCommand::WriteNote);
+        assert_eq!(note_text(line), Some(&b"sample"[..]));
+        assert!(Supervisor::new().quiescent());
+        let mut op = OperatorState::new();
+        assert!(!op.note_power(2));
+        assert!(op.note_power(POWER_REBOOT));
+        assert!(!op.note_power(POWER_SHUTDOWN));
+    }
     fn table3() -> ProcessTable {
         let mut table = ProcessTable::new();
         for pid in 1..=3u64 {

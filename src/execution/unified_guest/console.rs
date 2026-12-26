@@ -1,24 +1,24 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
-/// Console input step, run by the boot dispatcher before
-/// each dispatch (production only): poll COM1 (counted);
-/// consume one byte only while init is parked waiting for
-/// that line -- the NV-03 first-line recv, then each
-/// NV-06 `opcmd` prompt -- and the console-out queue is
-/// empty (echo can never overflow). A real serial byte is
-/// preferred; otherwise one deterministic injected byte,
-/// labelled as such. Echo goes through IPC to the console
-/// service; the first completed line goes to init on
-/// channel 1, later lines are copied into the parked
-/// opcmd buffer, parsed, recorded and returned as a
-/// command code (ack-based script, never sleep-based).
+/// Select the input source for the entire boot. Never splice serial bytes into a test.
+fn script() -> Option<&'static [u8]> {
+    if cfg!(zyros_demo) {
+        Some(CONSOLE_INJECTED)
+    } else if cfg!(zyros_reboot) {
+        Some(b"reboot\r")
+    } else if cfg!(zyros_shutdown) {
+        Some(b"shutdown\r")
+    } else {
+        None
+    }
+}
 pub(super) fn poll_console_input(context: &mut UnifiedContext) {
     if !context.production {
         return;
     }
     context.console_polls += 1;
-    let ready = serial::data_ready();
-    let waiting_for_line = if context.console_lines == 0 {
+
+    let waiting_for_line = if cfg!(zyros_demo) && context.console_lines == 0 {
         context.input_armed
     } else {
         context.opcmd_ptr != 0
@@ -29,21 +29,22 @@ pub(super) fn poll_console_input(context: &mut UnifiedContext) {
     if context.ipc.queue_len(CHAN_CONSOLE_OUT) != 0 {
         return;
     }
-    let byte = if ready {
-        match serial::read_byte_nonblocking() {
-            Some(byte) => {
-                context.serial_bytes += 1;
-                byte
-            }
-            None => return,
+    let byte = match script() {
+        Some(bytes) => {
+            let Some(&byte) = bytes.get(context.injected_index) else {
+                return;
+            };
+            context.injected_index += 1;
+            context.injected_bytes += 1;
+            byte
         }
-    } else if context.injected_index < CONSOLE_INJECTED.len() {
-        let byte = CONSOLE_INJECTED[context.injected_index];
-        context.injected_index += 1;
-        context.injected_bytes += 1;
-        byte
-    } else {
-        return;
+        None => {
+            let Some(byte) = serial::read_byte_nonblocking() else {
+                return;
+            };
+            context.serial_bytes += 1;
+            byte
+        }
     };
     match context.line.feed(byte) {
         LineEvent::Ignored => {}
@@ -87,7 +88,7 @@ pub(super) fn poll_console_input(context: &mut UnifiedContext) {
             serial::write_str(" serial_bytes=");
             serial::write_dec_u64(context.serial_bytes);
             serial::write_str("\r\n");
-            if context.console_lines == 1 {
+            if cfg!(zyros_demo) && context.console_lines == 1 {
                 // NV-03 first line: IPC to init on
                 // channel 1, exactly as before.
                 if line_len > 0 {
@@ -114,8 +115,11 @@ pub(super) fn poll_console_input(context: &mut UnifiedContext) {
                 // Zero-padded full frame: init scans for
                 // the NUL terminator to size `write note`
                 // text (NV-07).
-                copyout(context, context.user_roots[0], ptr, &line_bytes);
-                let command = parse_operator_command(&line_bytes[..line_len]);
+                let input = crate::process::operator_line(&line_bytes[..line_len]);
+                let command = parse_operator_command(input);
+                let mut canonical = [0u8; IPC_MSG_BYTES];
+                canonical[..input.len()].copy_from_slice(input);
+                copyout(context, context.user_roots[0], ptr, &canonical);
                 if !context.operator.note_command(command) {
                     fail("opcmd", command.code());
                 }

@@ -8,6 +8,7 @@ reads it back with boot_count incremented).
 """
 
 import sys
+import re
 import tempfile
 import tomllib
 import unittest
@@ -1642,10 +1643,12 @@ class RuntimeGateCheckerTests(unittest.TestCase):
                 f"{name} does not imply an excluded feature; the "
                 "runtime cfg would leak into its profile",
             )
-        # The cfg text itself must name exactly the excluded set.
-        orchestrator = (ROOT / "src/boot/orchestrator/mod.rs").read_text()
-        for name in excluded:
-            self.assertIn(f'feature = "{name}"', orchestrator)
+        selection = (ROOT / "build.rs").read_text()
+        roots = set(re.findall(r'"QEMU_[A-Z_]+_TEST"', selection))
+        self.assertEqual(roots, {'"' + name.upper().replace("-", "_") + '"'
+                                 for name in excluded | {"qemu-unified-sched-test"}})
+        for file in ("src/main.rs", "src/boot/orchestrator/mod.rs"):
+            self.assertIn("#[cfg(zyros_runtime)]\nmod runtime;", (ROOT / file).read_text())
 
 
 if __name__ == "__main__":

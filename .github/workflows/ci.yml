@@ -144,6 +144,13 @@ jobs:
         run: bash scripts/format-rust-workspaces.sh --check
 
       # Fail on lifecycle regressions before building the QEMU images.
+      - name: Test ABI compatibility and legacy queue layout
+        run: |
+          cargo test --locked -p zyros-abi --target x86_64-unknown-linux-gnu
+          mkdir -p build
+          rustc --edition=2021 --test -D warnings src/drivers/virtio/layout.rs -o build/test-layout
+          build/test-layout
+
       - name: Test LAPIC decoders, one-shot and periodic ownership on the host
         run: |
           MODEL=src/arch/x86_64/interrupts/active_apic_transaction/timer_lifecycle.rs
@@ -378,7 +385,7 @@ jobs:
       - name: Build normal QEMU telemetry kernel
         shell: bash
         run: |
-          cargo build --locked --release --features qemu-runtime-memory-telemetry
+          ZYROS_SCENARIO=demo cargo build --locked --release --features qemu-runtime-memory-telemetry
           strings target/x86_64-unknown-none/release/zyros-kernel | grep -F '[ALLOCATOR-TELEMETRY]'
 
       - name: Build normal QEMU telemetry ISO
@@ -400,6 +407,9 @@ jobs:
           QEMU_EXPECT_ACPI_ROOT_TABLE: "1"
           QEMU_EXPECT_ACPI_PLATFORM_TABLES: "1"
         run: bash ./scripts/test-qemu.sh
+
+      - name: Exercise local shutdown with an offline NIC and reboot without a NIC
+        run: bash scripts/test-runtime-actions.sh
 
       - name: Build exception-test kernel
         shell: bash

@@ -523,7 +523,7 @@ pub(in crate::execution) fn on_user_event(event: UserEvent) {
                 frame.rax = (-EPERM) as u64;
             } else if frame.rdi != POWER_SHUTDOWN && frame.rdi != POWER_REBOOT {
                 frame.rax = (-EINVAL) as u64;
-            } else if !context.supervisor.all_terminal() {
+            } else if !context.supervisor.quiescent() {
                 frame.rax = (-EBUSY) as u64;
             } else if !context.operator.note_power(frame.rdi) {
                 frame.rax = (-EAGAIN) as u64;

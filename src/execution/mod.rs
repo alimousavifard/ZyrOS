@@ -169,11 +169,7 @@ fn fail(class: &str, detail: u64) -> ! {
     // Normal boot (no isolated test feature; every such feature
     // implies one of the three below): every failure in this
     // module is a production runtime failure, retained.
-    #[cfg(not(any(
-        feature = "qemu-buddy-page-table-test",
-        feature = "qemu-irq-entry-test",
-        feature = "qemu-pm-clock-test"
-    )))]
+    #[cfg(zyros_runtime)]
     {
         serial::write_str("[RT-FAIL] class=");
         serial::write_str(class);
@@ -225,35 +221,15 @@ extern "C" {
     fn zyros_unified_blob_start();
     #[cfg(feature = "qemu-unified-sched-test")]
     fn zyros_unified_blob_end();
-    #[cfg(not(any(
-        feature = "qemu-buddy-page-table-test",
-        feature = "qemu-irq-entry-test",
-        feature = "qemu-pm-clock-test"
-    )))]
+    #[cfg(zyros_runtime)]
     fn zyros_init_blob_start();
-    #[cfg(not(any(
-        feature = "qemu-buddy-page-table-test",
-        feature = "qemu-irq-entry-test",
-        feature = "qemu-pm-clock-test"
-    )))]
+    #[cfg(zyros_runtime)]
     fn zyros_child_exit7_blob_start();
-    #[cfg(not(any(
-        feature = "qemu-buddy-page-table-test",
-        feature = "qemu-irq-entry-test",
-        feature = "qemu-pm-clock-test"
-    )))]
+    #[cfg(zyros_runtime)]
     fn zyros_child_exit7_blob_end();
-    #[cfg(not(any(
-        feature = "qemu-buddy-page-table-test",
-        feature = "qemu-irq-entry-test",
-        feature = "qemu-pm-clock-test"
-    )))]
+    #[cfg(zyros_runtime)]
     fn zyros_child_fault_blob_start();
-    #[cfg(not(any(
-        feature = "qemu-buddy-page-table-test",
-        feature = "qemu-irq-entry-test",
-        feature = "qemu-pm-clock-test"
-    )))]
+    #[cfg(zyros_runtime)]
     fn zyros_child_fault_blob_end();
     fn zyros_console_blob_start();
     fn zyros_console_blob_end();
@@ -261,35 +237,15 @@ extern "C" {
     fn zyros_ping_blob_end();
     fn zyros_pong_blob_start();
     fn zyros_pong_blob_end();
-    #[cfg(not(any(
-        feature = "qemu-buddy-page-table-test",
-        feature = "qemu-irq-entry-test",
-        feature = "qemu-pm-clock-test"
-    )))]
+    #[cfg(zyros_runtime)]
     fn zyros_svc_ok_blob_start();
-    #[cfg(not(any(
-        feature = "qemu-buddy-page-table-test",
-        feature = "qemu-irq-entry-test",
-        feature = "qemu-pm-clock-test"
-    )))]
+    #[cfg(zyros_runtime)]
     fn zyros_svc_ok_blob_end();
-    #[cfg(not(any(
-        feature = "qemu-buddy-page-table-test",
-        feature = "qemu-irq-entry-test",
-        feature = "qemu-pm-clock-test"
-    )))]
+    #[cfg(zyros_runtime)]
     fn zyros_waiter_blob_start();
-    #[cfg(not(any(
-        feature = "qemu-buddy-page-table-test",
-        feature = "qemu-irq-entry-test",
-        feature = "qemu-pm-clock-test"
-    )))]
+    #[cfg(zyros_runtime)]
     fn zyros_waiter_blob_end();
-    #[cfg(not(any(
-        feature = "qemu-buddy-page-table-test",
-        feature = "qemu-irq-entry-test",
-        feature = "qemu-pm-clock-test"
-    )))]
+    #[cfg(zyros_runtime)]
     fn zyros_init_blob_end();
     fn zyros_uproc_enter(args: *const EnterArgs) -> u64;
     fn zyros_uproc_return_to_dispatcher() -> !;
@@ -438,14 +394,7 @@ pub(crate) fn dispatch_user_event(event: UserEvent) {
     // its context is installed (isolated unified-sched profile
     // and, since NV-01b, normal boot); the UM-02 handler cell
     // is never installed in those runs.
-    #[cfg(any(
-        feature = "qemu-unified-sched-test",
-        not(any(
-            feature = "qemu-buddy-page-table-test",
-            feature = "qemu-irq-entry-test",
-            feature = "qemu-pm-clock-test"
-        ))
-    ))]
+    #[cfg(zyros_unified)]
     if unified_guest::is_installed() {
         unified_guest::on_user_event(event);
         return;
@@ -510,14 +459,7 @@ pub(crate) fn dispatch_user_event(event: UserEvent) {
                     fail("state", pid);
                 }
             }
-            #[cfg(any(
-                feature = "qemu-user-preempt-test",
-                not(any(
-                    feature = "qemu-buddy-page-table-test",
-                    feature = "qemu-irq-entry-test",
-                    feature = "qemu-pm-clock-test"
-                ))
-            ))]
+            #[cfg(any(feature = "qemu-user-preempt-test", zyros_runtime))]
             SYS_SLEEP => {
                 let ticks = frame.rdi;
                 if ticks == 0 || ticks > SLEEP_MAX_TICKS {
@@ -578,25 +520,11 @@ pub(crate) fn dispatch_user_event(event: UserEvent) {
 /// kernel); preemption saves the frame and switches to the
 /// dispatcher, never returning. Kernel code is never preempted:
 /// a CPL0 non-idle tick only counts (asserted zero at RESULT).
-#[cfg(any(
-    feature = "qemu-user-preempt-test",
-    not(any(
-        feature = "qemu-buddy-page-table-test",
-        feature = "qemu-irq-entry-test",
-        feature = "qemu-pm-clock-test"
-    ))
-))]
+#[cfg(any(feature = "qemu-user-preempt-test", zyros_runtime))]
 pub(crate) fn dispatch_timer_event(event: UserEvent, now: u64, stop: bool) -> bool {
     // NV-01: unified tick classification (worker/user/idle)
     // whenever the unified context is installed.
-    #[cfg(any(
-        feature = "qemu-unified-sched-test",
-        not(any(
-            feature = "qemu-buddy-page-table-test",
-            feature = "qemu-irq-entry-test",
-            feature = "qemu-pm-clock-test"
-        ))
-    ))]
+    #[cfg(zyros_unified)]
     if unified_guest::is_installed() {
         return unified_guest::on_timer(event, now, stop);
     }
@@ -871,11 +799,7 @@ pub(crate) fn execute_unified(
 /// NV-01b production unified engine entry from the runtime:
 /// workers + init concurrent in one queue on the production
 /// root, single arming, controlled stop, all retained.
-#[cfg(not(any(
-    feature = "qemu-buddy-page-table-test",
-    feature = "qemu-irq-entry-test",
-    feature = "qemu-pm-clock-test"
-)))]
+#[cfg(zyros_runtime)]
 #[inline(never)]
 pub(crate) fn execute_production_unified<S: MemoryRegionSource>(
     manager: &mut crate::memory::ClaimedBuddyZoneManager<'_, '_, '_, '_, '_, S>,
@@ -1877,14 +1801,7 @@ fn run_inner<S: MemoryRegionSource>(
 /// setup/teardown loads, all recomputed by the checker from
 /// the transition matrix. The kernel root carries zero user
 /// leaves; user roots inherit its kernel half byte-exact.
-#[cfg(any(
-    feature = "qemu-unified-sched-test",
-    not(any(
-        feature = "qemu-buddy-page-table-test",
-        feature = "qemu-irq-entry-test",
-        feature = "qemu-pm-clock-test"
-    ))
-))]
+#[cfg(zyros_unified)]
 mod unified_guest;
 
 /// UM-02b one-shot context: orchestrator installs erased pointers

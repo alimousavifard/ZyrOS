@@ -1382,6 +1382,60 @@ impl UnifiedTable {
                     + self.transitions[2][1]
     }
 
+    /// Workload-independent terminal identities. No command, image or probe totals.
+    pub fn closed_runtime(&self, ticks: u64) -> bool {
+        let init = PROD_WORKERS + 1;
+        if self.workers() != PROD_WORKERS
+            || self.users() != PROD_USERS
+            || self.exits < self.killed_nonrunning
+        {
+            return false;
+        }
+        self.all_exited()
+            && self.validate()
+            && ticks > 0
+            && ticks < TICK_CAP
+            && ticks
+                == self.kernel_worker_ticks
+                    + self.user_quantum_ticks
+                    + self.user_preempt_ticks
+                    + self.idle_ticks
+            && self.dispatcher_ticks == 0
+            && self.irq_ticks == 0
+            && self.kernel_worker_ticks > 0
+            && self.user_quantum_ticks > 0
+            && self.idle_dispatches <= self.idle_entries
+            && self.user_preempt_ticks == self.user_preemptions_total
+            && self.deferred_preemptions <= self.preemptions
+            && self.dispatches
+                == self.preemptions
+                    + self.yields
+                    + self.sleep_switches
+                    + self.resumes
+                    + self.wait_switches
+                    + self.ipc_switches
+                    + self.exits
+                    - self.killed_nonrunning
+            && self.wait_wakes == self.wait_switches
+            && self.ipc_wakes + self.killed_nonrunning == self.ipc_switches
+            && self.created_total == self.exits
+            && self.first_runs == self.exits
+            && self.sleeps_total() == self.wakes_total()
+            && self.sleep_observed_total() >= self.sleep_requested_total()
+            && self.entity_exit_code(init) == 0
+            && self.queue_len == 0
+            && self.current.is_none()
+            && !self.need_resched
+            && self.transitions.iter().flatten().sum::<u64>() == self.dispatches
+            && self.cr3_loads
+                == self.transitions[0][1]
+                    + self.transitions[0][2]
+                    + self.transitions[1][0]
+                    + self.transitions[1][2]
+                    + self.transitions[2][0]
+                    + self.transitions[2][1]
+                    + self.user_user_loads
+    }
     /// NV-01b clean-run identities over the production table:
     /// schedpol worker totals and GATE-02b init totals exact,
     /// every tick classified exactly once, dispatcher/IRQ zero,
@@ -1411,33 +1465,7 @@ impl UnifiedTable {
                 && self.entity_dispatches(id)
                     == self.entity_preemptions(id) + PROD_WORKER_YIELDS + PROD_WORKER_SLEEPS + 1
         });
-        self.all_exited()
-            && self.validate()
-            && workers_exact
-            && ticks > 0
-            && ticks < TICK_CAP
-            && ticks
-                == self.kernel_worker_ticks
-                    + self.user_quantum_ticks
-                    + self.user_preempt_ticks
-                    + self.idle_ticks
-            && self.dispatcher_ticks == 0
-            && self.irq_ticks == 0
-            && self.kernel_worker_ticks > 0
-            && self.user_quantum_ticks > 0
-            && self.idle_dispatches <= self.idle_entries
-            && preempt_min >= MIN_PREEMPTIONS
-            && self.user_preempt_ticks == self.user_preemptions_total
-            && self.deferred_preemptions <= self.preemptions
-            && self.dispatches
-                == self.preemptions
-                    + self.yields
-                    + self.sleep_switches
-                    + self.resumes
-                    + self.wait_switches
-                    + self.ipc_switches
-                    + self.exits
-                    - self.killed_nonrunning
+        self.closed_runtime(ticks) && workers_exact && preempt_min>=MIN_PREEMPTIONS
             && self.killed_nonrunning == 2
             && self.yields == PROD_YIELDS_TOTAL
             && PROD_WORKER_HEAP_BLOCKS * PROD_WORKERS == 64
@@ -1461,19 +1489,6 @@ impl UnifiedTable {
             && self.entity_wakes(init) == PROD_INIT_SLEEPS
             && self.entity_sleep_requested(init) == PROD_INIT_SLEEP_REQUESTED
             && self.entity_sleep_observed(init) >= PROD_INIT_SLEEP_REQUESTED
-            && self.entity_exit_code(init) == 0
-            && self.queue_len == 0
-            && self.current.is_none()
-            && !self.need_resched
-            && self.transitions.iter().flatten().sum::<u64>() == self.dispatches
-            && self.cr3_loads
-                == self.transitions[0][1]
-                    + self.transitions[0][2]
-                    + self.transitions[1][0]
-                    + self.transitions[1][2]
-                    + self.transitions[2][0]
-                    + self.transitions[2][1]
-                    + self.user_user_loads
     }
 }
 

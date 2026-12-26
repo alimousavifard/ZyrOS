@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Independent controls. The normal two-boot CI trace remains strict.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p build
+work=$(mktemp -d build/runtime-actions.XXXXXXXX)
+echo "Runtime action evidence in $work"
+for action in shutdown reboot; do
+  ZYROS_SCENARIO="$action" cargo build --locked --release
+  ISO_ROOT="$work/root" ISO_OUTPUT="$work/$action.iso" bash scripts/make-iso.sh
+  # The device exists but there is no peer, DHCP server or gateway.
+  net=(-netdev hubport,id=offline,hubid=0
+       -device virtio-net-pci,netdev=offline,disable-modern=on,mac=52:54:00:12:34:56)
+  expected=33
+  marker=ZYROS_DEBUG_EXIT
+  if [[ "$action" == reboot ]]; then
+    net=(-nic none)
+    # -no-reboot exits on reset. A bare exit code alone is insufficient.
+    expected=0
+    marker=ZYROS_KEYBOARD_RESET
+  fi
+  log="$work/$action.serial"
+  dbg="$work/$action.debug"
+  truncate -s 16M "$work/$action.img"
+  result=0
+  timeout 30s qemu-system-x86_64 -machine q35 -smp 1 -m 256M \
+    -cdrom "$work/$action.iso" -boot d -display none -monitor none -no-reboot \
+    -serial "file:$log" -debugcon "file:$dbg" -global isa-debugcon.iobase=0xe9 \
+    -device isa-debug-exit,iobase=0x501,iosize=0x04 \
+    -drive "file=$work/$action.img,format=raw,if=none,id=store,cache=writethrough" \
+    -device virtio-blk-pci,drive=store,disable-modern=on "${net[@]}" || result=$?
+  [[ $result == "$expected" ]] || { tail -n 10 "$log"; exit 1; }
+  grep -Fq "[RT-POWER] request=$action " "$log"
+  grep -Fq '[RT-STORE-FLUSH]' "$log"
+  grep -Fq '[RT-RESULT] terminal=clean ' "$log"
+  grep -Fq "ZYROS_BOOT_MESSAGE_COMPLETE" "$dbg"
+  grep -Fq "$marker" "$dbg"
+  if [[ "$action" == shutdown ]]; then
+    grep -Fq '[RT-NET-BASE] present=1' "$log"
+    grep -Fq '[RT-NET-SELFTEST] result=skipped reason=local-boot' "$log"
+    grep -Eq '^\[RT-RESULT\].*power_shutdown=1 power_reboot=0 .*net_tx=0 net_rx=0 ' "$log"
+  else
+    grep -Fq '[RT-NET-BASE] present=0' "$log"
+    grep -Eq '^\[RT-RESULT\].*power_shutdown=0 power_reboot=1 ' "$log"
+  fi
+  echo "$action passed (exit $result, $marker)"
+done

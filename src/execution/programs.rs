@@ -4,11 +4,7 @@
 // sleep(32), yield, -EFAULT and -ENOSYS probes, exit(0). Data
 // slots: +0 magic, +8 pid, +16 yield counter, +24 error mask,
 // +32 spin counter, +40 sleep requested, +64 banner.
-#[cfg(not(any(
-    feature = "qemu-buddy-page-table-test",
-    feature = "qemu-irq-entry-test",
-    feature = "qemu-pm-clock-test"
-)))]
+#[cfg(zyros_runtime)]
 core::arch::global_asm!(
     r#"
     .section .text.zyros_init_blob,"ax"
@@ -83,7 +79,7 @@ zyros_init_blob_start:
         // (init never touches frames) -> -EPERM.
         mov eax, {SYS_NET_STATUS}
         int 0x80
-        cmp rax, 0x10101
+        cmp rax, {EXPECTED_NET}
         je zyros_init_blob_net_ok
         test rax, rax
         jne zyros_init_blob_bad
@@ -273,6 +269,7 @@ zyros_init_blob_fill:
         int 0x80
         cmp rax, -32
         jne zyros_init_blob_bad
+        .if {DEMO}
         // Console input line (COM1 polling + labelled
         // injected script) arrives on channel 1: "status".
         mov eax, {SYS_RECV}
@@ -286,6 +283,7 @@ zyros_init_blob_fill:
         jne zyros_init_blob_bad
         cmp word ptr [r12 + 516], 0x7375
         jne zyros_init_blob_bad
+        .endif
         // NV-04: malformed ELF image 7 (RWX text) -> -EINVAL,
         // init survives; ELF workload image 6 (send grant
         // channel 0 = mask 1) writes through the console and
@@ -741,6 +739,8 @@ zyros_init_blob_end:
     .size zyros_init_blob_start, .-zyros_init_blob_start
     .previous
     "#,
+    DEMO = const cfg!(zyros_demo) as u8,
+    EXPECTED_NET = const if cfg!(zyros_demo) {0x10101u64}else{1u64},
     SYS_GETPID = const zyros_abi::SYS_GETPID,
     SYS_KILL = const zyros_abi::SYS_KILL,
     SYS_NET_RECV = const zyros_abi::SYS_NET_RECV,
@@ -763,11 +763,7 @@ zyros_init_blob_end:
 // NV-02 child blobs: exit-7 (getpid verified, exit 7) and fault
 // (getpid verified, read a supervisor kernel page -> #PF error 5,
 // killed as zombie; init survives and reaps status 270).
-#[cfg(not(any(
-    feature = "qemu-buddy-page-table-test",
-    feature = "qemu-irq-entry-test",
-    feature = "qemu-pm-clock-test"
-)))]
+#[cfg(zyros_runtime)]
 core::arch::global_asm!(
     r#"
     .section .text.zyros_child_exit7_blob,"ax"
@@ -796,11 +792,7 @@ zyros_child_exit7_blob_end:
     "#,
     SYS_GETPID = const zyros_abi::SYS_GETPID,
 );
-#[cfg(not(any(
-    feature = "qemu-buddy-page-table-test",
-    feature = "qemu-irq-entry-test",
-    feature = "qemu-pm-clock-test"
-)))]
+#[cfg(zyros_runtime)]
 core::arch::global_asm!(
     r#"
     .section .text.zyros_child_fault_blob,"ax"
@@ -835,11 +827,7 @@ zyros_child_fault_blob_end:
 // magic/pid, getpid, send one 8-byte heartbeat [0xb0, pid]
 // on channel 1 (console-in; init is the receiver), exit 0.
 // Spawned only under supervision (svc 2, send grant ch1).
-#[cfg(not(any(
-    feature = "qemu-buddy-page-table-test",
-    feature = "qemu-irq-entry-test",
-    feature = "qemu-pm-clock-test"
-)))]
+#[cfg(zyros_runtime)]
 core::arch::global_asm!(
     r#"
     .section .text.zyros_svc_ok_blob,"ax"
@@ -886,11 +874,7 @@ zyros_svc_ok_blob_end:
 // ack [0xc0, pid] on channel 1, then block in recv on
 // channel 2 until the operator kill terminates it (status
 // 265). It never exits on its own in the script.
-#[cfg(not(any(
-    feature = "qemu-buddy-page-table-test",
-    feature = "qemu-irq-entry-test",
-    feature = "qemu-pm-clock-test"
-)))]
+#[cfg(zyros_runtime)]
 core::arch::global_asm!(
     r#"
     .section .text.zyros_waiter_blob,"ax"
@@ -949,11 +933,7 @@ zyros_waiter_blob_end:
 // capability probes, 16 ping-pong rounds, then 32 producer
 // messages in 8 acked batches of 4 (queue depth), exact
 // checksum sum 11440, exit 21/22.
-#[cfg(not(any(
-    feature = "qemu-buddy-page-table-test",
-    feature = "qemu-irq-entry-test",
-    feature = "qemu-pm-clock-test"
-)))]
+#[cfg(zyros_runtime)]
 core::arch::global_asm!(
     r#"
     .section .text.zyros_console_blob,"ax"
@@ -1008,11 +988,7 @@ zyros_console_blob_end:
     SYS_RECV = const zyros_abi::SYS_RECV,
     SYS_WRITE = const zyros_abi::SYS_WRITE,
 );
-#[cfg(not(any(
-    feature = "qemu-buddy-page-table-test",
-    feature = "qemu-irq-entry-test",
-    feature = "qemu-pm-clock-test"
-)))]
+#[cfg(zyros_runtime)]
 core::arch::global_asm!(
     r#"
     .section .text.zyros_ping_blob,"ax"
@@ -1161,11 +1137,7 @@ zyros_ping_blob_end:
     SYS_RECV = const zyros_abi::SYS_RECV,
     SYS_SEND = const zyros_abi::SYS_SEND,
 );
-#[cfg(not(any(
-    feature = "qemu-buddy-page-table-test",
-    feature = "qemu-irq-entry-test",
-    feature = "qemu-pm-clock-test"
-)))]
+#[cfg(zyros_runtime)]
 core::arch::global_asm!(
     r#"
     .section .text.zyros_pong_blob,"ax"

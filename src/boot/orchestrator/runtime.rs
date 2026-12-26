@@ -988,10 +988,14 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_DONE\r\n");
     // NV-06: only a clean terminal executes the recorded
     // power mechanism, in finalize after the final marker.
-    if snapshot.terminal == 0 && snapshot.power_shutdown == 1 {
-        super::terminal_checks::request_power_exit(1);
-    } else if snapshot.terminal == 0 && snapshot.power_reboot == 1 {
-        super::terminal_checks::request_power_exit(2);
+    if snapshot.terminal == 0 {
+        use crate::runtime::PowerAction;
+        let action = match evidence.power_action() {
+            Some(PowerAction::Shutdown) => 1,
+            Some(PowerAction::Reboot) => 2,
+            None => fail("invalid-power", 0),
+        };
+        super::terminal_checks::request_power_exit(action);
     }
 
     // Retained permanently: arena, table-frame and init-frame

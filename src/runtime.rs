@@ -286,13 +286,14 @@ pub struct RuntimeEvidence {
     pub init_faults: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerAction {
+    Shutdown,
+    Reboot,
+}
 impl RuntimeEvidence {
-    /// Count-based identities and floors. Host stalls add ticks
-    /// and preemptions; every identity still holds, so nothing
-    /// here bounds elapsed time. Idle is not floored (see the
-    /// unified model: concurrency does not force an
-    /// all-blocked window).
-    pub const fn is_clean(self) -> bool {
+    /// Structural evidence shared by interactive, shutdown, reboot and demo sessions.
+    pub const fn consistent(self) -> bool {
         self.ticks > 0
             && self.ticks < TICK_CAP
             && self.eois == self.ticks
@@ -310,6 +311,7 @@ impl RuntimeEvidence {
             && self.user_quantum_ticks > 0
             && self.user_preempt_ticks == self.init_preemptions + self.child_preemptions
             && self.preempt_min >= MIN_PREEMPTIONS_PER_ENTITY
+            && self.op_kills <= self.exits
             && self.dispatches
                 == self.preemptions
                     + self.yields
@@ -319,6 +321,49 @@ impl RuntimeEvidence {
                     + self.ipc_blocks
                     + self.exits
                     - self.op_kills
+            && self.sleeps == self.wakes
+            && self.sleep_observed >= self.sleep_requested
+            && self.spawn_ok == self.reaps
+            && self.wait_ok == self.reaps
+            && self.child_exits + self.child_kills == self.reaps
+            && self.exits == WORKERS + 1 + self.reaps
+            && self.init_exit_code == 0
+            && self.init_faults == 0
+            && self.init_dispatches == self.init_preemptions + self.init_syscalls
+            && self.init_wakes == self.init_sleeps
+            && (self.console_serial_bytes == 0 || self.console_injected_bytes == 0)
+            && self.power_action().is_some()
+            && self.store_boot_count > 0
+            && self.store_seq >= self.store_boot_count
+            && self.store_flushes == self.store_writes + 2
+            && self.store_requests == 19 + self.store_writes * 2
+            && self.store_dma_frames == DMA_FRAMES
+            && self.node_id_present == 1
+            && ((self.net_present == 1
+                && self.net_dma_frames == NET_DMA_FRAMES
+                && self.buddy_delta_frames == BUDDY_DELTA_FRAMES)
+                || (self.net_present == 0
+                    && self.net_dma_frames == 0
+                    && self.net_tx_frames == 0
+                    && self.net_rx_frames == 0
+                    && self.net_drops == 0
+                    && self.buddy_delta_frames == BUDDY_DELTA_ABSENT_FRAMES))
+    }
+    pub const fn power_action(self) -> Option<PowerAction> {
+        match (self.power_shutdown, self.power_reboot) {
+            (1, 0) => Some(PowerAction::Shutdown),
+            (0, 1) => Some(PowerAction::Reboot),
+            _ => None,
+        }
+    }
+
+    /// Count-based identities and floors. Host stalls add ticks
+    /// and preemptions; every identity still holds, so nothing
+    /// here bounds elapsed time. Idle is not floored (see the
+    /// unified model: concurrency does not force an
+    /// all-blocked window).
+    pub const fn is_clean(self) -> bool {
+        self.consistent()
             && self.yields == YIELDS_TOTAL
             && self.sleeps == SLEEPS_TOTAL
             && self.wakes == SLEEPS_TOTAL
@@ -534,7 +579,10 @@ impl RuntimeModel {
             self.state = RuntimeState::Fail;
             return Err(RuntimeError::IllegalTransition);
         }
-        if evidence.ticks != self.ticks || !evidence.is_clean() {
+        if evidence.ticks != self.ticks
+            || !evidence.consistent()
+            || (cfg!(zyros_demo) && !evidence.is_clean())
+        {
             self.state = RuntimeState::Fail;
             return Err(RuntimeError::Accounting);
         }
@@ -816,6 +864,43 @@ mod tests {
         assert_eq!(model.state().as_str(), "terminal-watchdog");
     }
 
+    #[test]
+    fn power_actions_obey_structural_accounting() {
+        let good = clean_evidence(100);
+        let reboot = RuntimeEvidence {
+            power_shutdown: 0,
+            power_reboot: 1,
+            ..good
+        };
+        assert_eq!(reboot.power_action(), Some(PowerAction::Reboot));
+        assert!(reboot.consistent());
+        assert!(!reboot.is_clean());
+        assert!(!RuntimeEvidence {
+            power_shutdown: 0,
+            ..good
+        }
+        .consistent());
+        assert!(!RuntimeEvidence {
+            power_reboot: 1,
+            ..good
+        }
+        .consistent());
+        assert!(!RuntimeEvidence { eois: 0, ..reboot }.consistent());
+        assert!(!RuntimeEvidence { reaps: 0, ..reboot }.consistent());
+        assert!(!RuntimeEvidence {
+            net_dma_frames: 0,
+            ..reboot
+        }
+        .consistent());
+        assert!(!RuntimeEvidence {
+            console_serial_bytes: 1,
+            ..reboot
+        }
+        .consistent());
+        let mut model = live_model(100);
+        model.stop().unwrap();
+        model.finish(reboot).unwrap();
+    }
     #[test]
     fn evidence_mutations_rejected() {
         let good = clean_evidence(200);

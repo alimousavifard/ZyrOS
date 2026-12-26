@@ -33,11 +33,7 @@ pub mod pat;
     feature = "qemu-kernel-sched-test",
     feature = "qemu-kernel-sched-policy-test",
     feature = "qemu-user-preempt-test",
-    not(any(
-        feature = "qemu-buddy-page-table-test",
-        feature = "qemu-irq-entry-test",
-        feature = "qemu-pm-clock-test"
-    ))
+    zyros_runtime
 ))]
 pub mod pm_clock;
 pub mod serial;
@@ -58,12 +54,5 @@ pub fn halt_forever() -> ! {
     }
 }
 
-#[cfg(any(
-    feature = "qemu-unified-sched-test",
-    not(any(
-        feature = "qemu-buddy-page-table-test",
-        feature = "qemu-irq-entry-test",
-        feature = "qemu-pm-clock-test"
-    ))
-))]
+#[cfg(zyros_unified)]
 pub(crate) mod port_io;
