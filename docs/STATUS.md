@@ -1,55 +1,3 @@
-## AD-07 — Rust userspace program, multi-page ELF, per-process quota candidate pending CI
-
-AD-05+06 accepted: PR #37, merged to `main` as
-`a09df2d`, version `0.2.0` (no CI run number
-recorded; none was available to this package).
-
-[ADR-099](decisions/ADR-099-userspace-rust-elf-quota.md)
-documents AD-07: an independent `userspace/` Cargo
-workspace whose first program, `zyros-hello`
-(`no_std`, own linker script, text RX at `0x410000`,
-rodata R, data/bss RW), is built by the kernel
-`build.rs` (explicit `RUSTFLAGS`, because the root
-Cargo config is kernel-only; no `ci.yml` change) and
-embedded as image 11. The ELF loader now places
-multi-page segments anywhere in the widened user
-window `0x400000..0x500000` except guard/stack pages
-and the reserved data-page slots, enforces a
-per-process quota (32 KiB mapped bytes, 15 segment
-pages, 24 child frames; quota is the one `-ENOMEM`
-rejection, class `quota`, image 12 fixture) and
-allocates proportionally: tables + stack + data
-page + exactly the distinct segment pages (blob and
-hand-laid ELF children still claim 10 frames, hello
-claims 16 for 7 pages). Init spawns the quota
-fixture (expects `-ENOMEM`, zero frames) and hello
-(pid 22) in every normal boot; hello verifies the
-magic/pid slots, `getpid`, its multi-page rodata
-checksum and bss pattern, writes `rust-ok` through
-the console service and exits 43. Exact totals:
-children 32, exits 37, init syscalls 169, ELF loads
-3 / rejects 2, console out 175 messages (887/893
-bytes), total syscalls 805 with NIC / 759 absent;
-pids after hello shift by one (netsvc 29, operator
-ELF 30, killsvc 31/32, netsvc restart 33). Init and
-services remain blobs; they migrate one crate at a
-time under the same totals (ADR-099). Local QEMU
-8.2.2 evidence: serial production passed
-(ticks=4091, dispatches=1702, buddy_delta=84, zero
-injected bytes), diagnostic shutdown/reboot and
-storage-failure controls passed, and the demo boot
-shows the quota reject, hello load (segments=3,
-pages=7, frames=16), `rust-ok` and exit 43; the
-bounded demo harness nevertheless reached
-`terminal=watchdog` at the UDP phase locally in
-present- and absent-NIC runs, reproduced
-identically on unmodified `a09df2d`, so a clean
-local demo boot is not claimed. Version stays
-`0.2.0`; 34 profiles. Honest bound: still a single
-native node in QEMU, not a usable server OS.
-Require exact-commit CI with all 34 profiles before
-accepting AD-07.
-
 ## AD-05+06 — persistent runtime and production isolation (accepted, PR #37)
 
 NW-04 accepted: PR #36, exact-commit CI green,
@@ -96,9 +44,10 @@ passed. No `ci.yml` change; 34 profiles; version
 stays `0.2.0`. Honest bound: still a single native
 node in QEMU, not a usable server OS; persistence
 is removal of the test bound plus late-command
-evidence, not soak/uptime proof. Require
-exact-commit CI with all 34 profiles before
-accepting AD-05+06.
+evidence, not soak/uptime proof. AD-05+06 is
+accepted: PR #37, exact-commit CI green (all 34
+profiles), squash-merged to `main` as `a09df2d`,
+version stays `0.2.0`.
 
 ## NW-04 — UDP echo and Node v0.1 demo gate (accepted, PR #36)
 

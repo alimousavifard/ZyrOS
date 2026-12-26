@@ -34,6 +34,8 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [decisions/](decisions/README.md) | Architecture Decision Records, including ADR-038 resource efficiency, ADR-047 detached APIC mapping and proposed ADR-048 staged APIC discovery |
 | [REFERENCE/PROJECT_HISTORY.md](REFERENCE/PROJECT_HISTORY.md) | Historical implementation and release notes |
 | [REFERENCE/BUDDY_RUNTIME_HISTORY.md](REFERENCE/BUDDY_RUNTIME_HISTORY.md) | Detailed history of the global Buddy runtime work |
+| [RESOURCE_RUNTIME_ALLOCATOR_TELEMETRY.md](RESOURCE_RUNTIME_ALLOCATOR_TELEMETRY.md) | Runtime allocator high-water telemetry contract |
+| [RESOURCE_STACK_HIGH_WATER.md](RESOURCE_STACK_HIGH_WATER.md) | Bootstrap stack high-water reporting contract |
 
 ## Documentation authority
 
