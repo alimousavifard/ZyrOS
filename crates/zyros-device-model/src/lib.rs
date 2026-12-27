@@ -27,9 +27,13 @@
 //! and the per-run evidence manifest are recorded design
 //! inputs for the Fabric/policy layer; see ADR-119 for
 //! attribution. No mechanism is copied from any external
-//! protocol and no wire format is defined here.
+//! protocol. FAB-01 (ADR-121) adds the first wire
+//! format in `fabric`: HMAC-authenticated, replay-
+//! guarded inventory exchange; remote observe only.
 
 #![no_std]
+
+pub mod fabric;
 
 #[cfg(test)]
 extern crate std;
