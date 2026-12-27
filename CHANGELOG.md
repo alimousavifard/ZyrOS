@@ -12,8 +12,24 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- FIX-05..08 health/status contract, quota errno
+  handling, signed spawn and dynamic status
+  (ADR-113, candidate): ABI v0.13 appends the
+  256-byte node-line contract with health/status
+  selectors, variable-length lines with a provable
+  bound, init acceptance up to 256 bytes and kernel
+  write chunking; init note read/write reply
+  `note: refused`/`busy`/`error`/`empty` on expected
+  errnos and continue; spawn results signed-checked
+  before PID use with `spawn: error`/`svc: error`
+  replies; operator `status` formatted live from
+  the supervisor with restart count and last cause;
+  net requests to a stopped netsvc reply
+  `net: stopped`.
+
 - NET-01 independent RX, overall deadlines, link
-  state and Rust netsvc (ADR-112, candidate):
+  state and Rust netsvc (ADR-112, accepted
+  `9d523b3`):
   dispatcher-harvested bounded 16-frame kernel RX
   ring with classed ring-full/TX-full/TX-link
   backpressure counters in `[RT-PERF]`; overall

@@ -116,10 +116,15 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             let grants = context.spawn.grants_of(pid);
             let is_console = context.ipc.receiver_live(CHAN_CONSOLE_OUT)
                 && context.ipc.receiver(CHAN_CONSOLE_OUT) == pid;
-            if len == 0 || len > IPC_MSG_BYTES as u64 {
+            // FIX-05 (ADR-113): a write may carry one
+            // whole node line (<=256 bytes); the kernel
+            // chunks it into <=128-byte console messages
+            // below, so a long health/status line is
+            // never truncated or refused for length.
+            if len == 0 || len > NODE_LINE_BYTES as u64 {
                 context.write_einval += 1;
                 frame.rax = (-EINVAL) as u64;
-            } else if let Some(buffer) = copyin128(context, root, frame.rdi, len) {
+            } else if let Some(buffer) = copyin256(context, root, frame.rdi, len) {
                 let bytes = &buffer[..len as usize];
                 if is_console
                     && !context
@@ -148,14 +153,35 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     context.console_out_bytes += len;
                     frame.rax = len;
                 } else {
-                    match context.ipc.console_write(
-                        pid,
-                        quota_key(context, pid, slot),
-                        grants,
-                        bytes,
-                    ) {
-                        Ok(wake) => {
-                            record_ipc_send(pid, CHAN_CONSOLE_OUT, bytes, "write");
+                    // Chunk into <=128-byte console messages
+                    // (one chunk for every pre-FIX-05 write,
+                    // so demo accounting is unchanged; a
+                    // long node line takes two). Each chunk
+                    // is quota-charged and recorded; the
+                    // init-write record stays whole-line.
+                    let mut result = Ok(());
+                    for chunk in bytes.chunks(IPC_MSG_BYTES) {
+                        match context.ipc.console_write(
+                            pid,
+                            quota_key(context, pid, slot),
+                            grants,
+                            chunk,
+                        ) {
+                            Ok(wake) => {
+                                record_ipc_send(pid, CHAN_CONSOLE_OUT, chunk, "write");
+                                frame.rax = len;
+                                context.user_frames[slot] = frame;
+                                deliver_woken(context, CHAN_CONSOLE_OUT, wake);
+                                frame = context.user_frames[slot];
+                            }
+                            Err(error) => {
+                                result = Err(error);
+                                break;
+                            }
+                        }
+                    }
+                    match result {
+                        Ok(()) => {
                             if pid == 1 {
                                 serial::write_str("[RT-INIT-WRITE] pid=1 len=");
                                 serial::write_dec_u64(len);
@@ -165,9 +191,6 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                                 context.write_ok += 1;
                             }
                             frame.rax = len;
-                            context.user_frames[slot] = frame;
-                            deliver_woken(context, CHAN_CONSOLE_OUT, wake);
-                            frame = context.user_frames[slot];
                         }
                         Err(IpcError::Pipe) => {
                             context.write_epipe += 1;
@@ -835,16 +858,37 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             resume(context, id, slot, frame);
         }
         SYS_NODE if context.production => {
-            // NV-08 health: init-only. Sample the tick
-            // once; the record and the console line carry
-            // the same stamp, so freshness age is 0 by
-            // construction at the sample instant.
+            // NV-08 health / FIX-08 status: init-only.
+            // Selector 0 samples the tick once; the
+            // [RT-HEALTH] record and the console line
+            // carry the same stamp. Selector 1 formats
+            // the dynamic supervisor status line from
+            // live state (no record: the console line
+            // itself is the operator evidence, and the
+            // demo record counts stay exact).
             if pid != 1 {
                 frame.rax = (-EPERM) as u64;
-            } else if frame.rsi != IPC_MSG_BYTES as u64 {
+            } else if frame.rsi != NODE_LINE_BYTES as u64
+                || (frame.rdx != NODE_OP_HEALTH && frame.rdx != NODE_OP_STATUS)
+            {
                 frame.rax = (-EINVAL) as u64;
-            } else if !recv_buffer_valid(context, root, frame.rdi) {
+            } else if !node_buffer_valid(context, root, frame.rdi) {
                 frame.rax = (-EFAULT) as u64;
+            } else if frame.rdx == NODE_OP_STATUS {
+                let mut services = [(
+                    crate::process::ServiceState::Idle,
+                    0u64,
+                    crate::process::FailureClass::None,
+                ); 5];
+                for (index, svc) in services.iter_mut().enumerate() {
+                    *svc = context
+                        .supervisor
+                        .service_snapshot(index as u64 + 1)
+                        .unwrap_or_else(|| fail("node-status", index as u64));
+                }
+                let (line, len) = format_status_line(services);
+                copyout(context, root, frame.rdi, &line[..len]);
+                frame.rax = len as u64;
             } else {
                 let now = exceptions::userpreempt::tick_cell();
                 let mut services = [(crate::process::ServiceState::Idle, 0u64); 5];

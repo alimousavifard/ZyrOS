@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.12. NET-01 appends
+//! Append-only user/kernel ABI v0.13. FIX-05..08 append
+//! the `node` line selector and 256-byte line cap;
+//! NET-01 appends
 //! `net_info` (20) and ETIMEDOUT. AD-08 appends
 //! `svc_control` (19) for operator service lifecycle
 //! control. NW-04 appended no syscall number: it
@@ -17,7 +19,7 @@
 #[allow(dead_code)]
 pub const ABI_VERSION_MAJOR: u64 = 0;
 #[allow(dead_code)]
-pub const ABI_VERSION_MINOR: u64 = 12;
+pub const ABI_VERSION_MINOR: u64 = 13;
 /// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
 /// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
 /// publishes magic at `DATA_VA` and pid at
@@ -49,6 +51,17 @@ pub const SYS_STORE: u64 = 13;
 pub const STORE_WRITE_NOTE: u64 = 0;
 pub const STORE_READ_NOTE: u64 = 1;
 pub const SYS_NODE: u64 = 14;
+/// FIX-05/FIX-08 (ADR-113): node(rdi = ptr, rsi = cap,
+/// rdx = selector) -> line length. Selector 0 is the
+/// health line, selector 1 the dynamic supervisor
+/// status line. Cap must equal `NODE_LINE_BYTES`; the
+/// line is variable-length and never truncated (the
+/// 256-byte bound covers full 64-bit boot/uptime/RAM
+/// plus supervisor-bounded restart counts). Unknown
+/// selector is -EINVAL, wrong cap is -EINVAL.
+pub const NODE_LINE_BYTES: usize = 256;
+pub const NODE_OP_HEALTH: u64 = 0;
+pub const NODE_OP_STATUS: u64 = 1;
 pub const SYS_NET_SEND: u64 = 15;
 pub const SYS_NET_RECV: u64 = 16;
 pub const SYS_NET_STATUS: u64 = 17;

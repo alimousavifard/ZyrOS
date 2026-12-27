@@ -1,7 +1,7 @@
 # ZyrOS ABI & SDK (AD-09)
 
-The user/kernel contract is **frozen at ABI v0.12**
-(ADR-107, appended by ADR-112). The single source of truth is the
+The user/kernel contract is **frozen at ABI v0.13**
+(ADR-107, appended by ADR-112 and ADR-113). The single source of truth is the
 `zyros-abi` crate (`crates/zyros-abi`): the kernel and
 every ring-3 program compile against the same
 constants, so the two sides cannot drift.
@@ -47,7 +47,7 @@ by per-process grants (`CHAN_CONSOLE_OUT` 0,
 | # | Name | Arguments |
 |---|---|---|
 | 0 | `exit` | rdi = code |
-| 1 | `write` | rdi = ptr, rsi = len (console) |
+| 1 | `write` | rdi = ptr, rsi = len up to 256, kernel-chunked (console) |
 | 2 | `yield` | — |
 | 3 | `getpid` | — |
 | 4 | `sleep` | rdi = ticks |
@@ -60,7 +60,7 @@ by per-process grants (`CHAN_CONSOLE_OUT` 0,
 | 11 | `kill` | rdi = pid (init) |
 | 12 | `power` | rdi = shutdown/reboot (init) |
 | 13 | `store` | rdi = op, note write/read (init) |
-| 14 | `node` | node identity/health (init) |
+| 14 | `node` | rdi = ptr, rsi = cap 256, rdx = selector 0 health / 1 status (init) |
 | 15 | `net_send` | frame pipe, grant-gated |
 | 16 | `net_recv` | rdx = deadline ticks |
 | 17 | `net_status` | rdi = version, rsi = selector |

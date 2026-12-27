@@ -3026,16 +3026,11 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             ),
             (
                 1280,
-                // SVC-01: oksvc runs in every scenario.
-                // Validation keeps the exact 82-byte
-                // script line (oksvc running); operational
-                // names faultsvc/oncesvc idle (never
-                // started), 77 bytes.
-                if validation {
-                    b"status: faultsvc=failed oksvc=running oncesvc=stopped netsvc=running killsvc=idle\n".as_slice()
-                } else {
-                    b"status: faultsvc=idle oksvc=running oncesvc=idle netsvc=running killsvc=idle\n".as_slice()
-                },
+                // FIX-08: `status` is generated dynamically
+                // by the kernel (SYS_NODE selector 1), so
+                // this slot now carries the FIX-07 spawn
+                // refusal reply (reply index 2).
+                b"spawn: error\n".as_slice(),
             ),
             (1408, b"spawn: exit=42\n".as_slice()),
             (1536, b"kill: status=265 restarted=1\n".as_slice()),
@@ -3061,6 +3056,12 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             // SVC-01 generic svc lifecycle reply (net
             // keeps its exact AD-08 replies above).
             (3328, b"svc: ok\n".as_slice()),
+            // FIX-06 quota/error note replies and the
+            // FIX-08 stopped-netsvc reply (indices
+            // 19/20/21); init keeps serving after each.
+            (3456, b"note: busy\n".as_slice()),
+            (3584, b"note: error\n".as_slice()),
+            (3712, b"net: stopped\n".as_slice()),
         ] {
             core::ptr::copy_nonoverlapping(
                 text.as_ptr(),

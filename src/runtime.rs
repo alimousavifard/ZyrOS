@@ -625,16 +625,16 @@ pub const SLEEP_REQUESTED_TOTAL: u64 = 192;
 /// blocks across init and children through AD-07 with a
 /// NIC; each blocking wait/recv/opcmd/net_recv replaces
 /// its immediate resume.
-pub const RESUMES_PLUS_WAIT_BLOCKS: u64 = 527;
+pub const RESUMES_PLUS_WAIT_BLOCKS: u64 = 528;
 /// Same total with the NIC absent.
-pub const RESUMES_PLUS_WAIT_BLOCKS_ABSENT: u64 = 450;
+pub const RESUMES_PLUS_WAIT_BLOCKS_ABSENT: u64 = 451;
 /// Entity exits: workers + init + 31 children (SVC-01:
 /// oksvc runs once and is stopped at shutdown).
 pub const EXITS_TOTAL: u64 = 36;
 /// Total init syscalls including supervision, the operator
 /// phase, the NW-02 net probes, NW-03/NW-04 net
 /// commands and exit.
-pub const INIT_SYSCALLS_TOTAL: u64 = 167;
+pub const INIT_SYSCALLS_TOTAL: u64 = 168;
 /// Children spawned/reaped in the production script.
 pub const CHILDREN_TOTAL: u64 = 31;
 /// Locked heap blocks per worker (schedpol script).
@@ -948,8 +948,8 @@ impl RuntimeEvidence {
             && self.ipc_send_eagain == 1
             && self.ipc_send_epipe == 1
             && self.console_out_msgs == 39
-            && ((self.store_note_at_boot == 0 && self.console_out_bytes == 937)
-                || (self.store_note_at_boot == 1 && self.console_out_bytes == 943))
+            && ((self.store_note_at_boot == 0 && self.console_out_bytes == 967)
+                || (self.store_note_at_boot == 1 && self.console_out_bytes == 973))
             && self.console_line_len == 8
             && self.console_lines == 17
             && self.console_injected_bytes == 153
@@ -1290,7 +1290,7 @@ mod tests {
             ipc_send_eagain: 1,
             ipc_send_epipe: 1,
             console_out_msgs: 39,
-            console_out_bytes: 943,
+            console_out_bytes: 973,
             console_line_len: 8,
             console_lines: 17,
             console_injected_bytes: 153,

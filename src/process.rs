@@ -195,17 +195,29 @@ pub const STORE_WRITE_NOTE: u64 = abi::STORE_WRITE_NOTE;
 /// Store operation: read the note.
 #[allow(dead_code)]
 pub const STORE_READ_NOTE: u64 = abi::STORE_READ_NOTE;
-/// Syscall number (ABI v0.7 append, NV-08): node(rdi = ptr,
-/// rsi = cap) -> health-line length. Init-only; cap must
-/// equal the 128-byte frame. The kernel formats the node
-/// health line (persistent identity, boot count, uptime
-/// ticks sampled at the call, service states/restarts,
-/// inventory) into the buffer, records `[RT-HEALTH]` with
-/// the same tick stamp, and init writes the line through
-/// the console service. -EPERM non-init, -EINVAL bad cap,
-/// -EFAULT bad buffer.
+/// Syscall number (ABI v0.7 append, NV-08; v0.13
+/// selector, FIX-05/FIX-08): node(rdi = ptr, rsi = cap,
+/// rdx = selector) -> line length. Init-only; cap must
+/// equal `NODE_LINE_BYTES` (256). Selector 0 formats the
+/// health line (identity, boot count, uptime sampled at
+/// the call, service states/restarts, inventory) and
+/// records `[RT-HEALTH]`; selector 1 formats the dynamic
+/// supervisor status line (state/restarts/last cause per
+/// service, from live supervisor state, never a template).
+/// Lines are variable-length and never truncated: 256
+/// bytes covers full 64-bit boot/uptime/RAM plus the
+/// supervisor-bounded restart counts (max 3). Init writes
+/// the line through the console in <=128-byte chunks.
+/// -EPERM non-init, -EINVAL bad cap/selector, -EFAULT
+/// bad buffer.
 #[allow(dead_code)]
 pub const SYS_NODE: u64 = abi::SYS_NODE;
+#[allow(dead_code)]
+pub const NODE_LINE_BYTES: usize = abi::NODE_LINE_BYTES;
+#[allow(dead_code)]
+pub const NODE_OP_HEALTH: u64 = abi::NODE_OP_HEALTH;
+#[allow(dead_code)]
+pub const NODE_OP_STATUS: u64 = abi::NODE_OP_STATUS;
 /// Syscall number (ABI v0.8 append, NW-02): net_send(rdi =
 /// ptr, rsi = len) -> len, the kernel-owned virtio-net
 /// frame pipe for the future ring-3 net service. Only the
@@ -3942,6 +3954,16 @@ impl Supervisor {
         Some((svc.state, svc.starts, svc.restarts))
     }
 
+    /// FIX-08 (ADR-113): live status snapshot for one
+    /// service (state, restarts, last termination class)
+    /// for the dynamic `status` line; no query counting.
+    #[allow(dead_code)]
+    pub fn service_snapshot(&self, id: u64) -> Option<(ServiceState, u64, FailureClass)> {
+        let slot = Self::slot(id)?;
+        let svc = self.services[slot];
+        Some((svc.state, svc.restarts, svc.last_failure))
+    }
+
     /// Exact end-of-script shape: every service terminal
     /// (stopped or failed), none running or in backoff.
     /// Optional services that never started have no resources to stop.
@@ -3996,6 +4018,13 @@ pub enum OperatorCommand {
         op: ServiceControlOp,
         service: u64,
     },
+    /// FIX-08 (ADR-113): a net request (`net status`,
+    /// `ping`, `udp`, `kill net`) while netsvc is not
+    /// running. The kernel maps the parsed command to
+    /// this code from live supervisor state, so init
+    /// replies `net: stopped` instead of sending a
+    /// request nobody will answer.
+    NetStopped,
     Unknown,
     Empty,
 }
@@ -4040,6 +4069,7 @@ impl OperatorCommand {
                     }
                 }
             }
+            Self::NetStopped => 29,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -4077,6 +4107,7 @@ impl OperatorCommand {
                 (5, ServiceControlOp::Restart) => "svc-restart-kill",
                 _ => "svc-control-unknown",
             },
+            Self::NetStopped => "net-stopped",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -4198,54 +4229,46 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
     }
 }
 
-/// Format the NV-08 node health line into a 128-byte
-/// frame; returns the line length. Fixed-width numeric
-/// fields (identity hex, boot/uptime/ram zero-padded) so
-/// the console byte count is exact in the demo script;
-/// service states/restarts are in table order, abbreviated
-/// (idle/run/back/stop/fail) so the five-service line fits
-/// the 128-byte frame. Inventory is the discovered single
-/// BSP, Buddy RAM frames and the devices the node actually
-/// uses (virtio-blk store, COM1 console, LAPIC timer, and
-/// `net1`/`net0` for the NW-03 NIC present/absent class).
-pub fn format_health_line(
-    node_id: u64,
-    boot_count: u64,
-    uptime_ticks: u64,
-    services: [(ServiceState, u64); SERVICE_TABLE.len()],
-    ram_frames: u64,
-    net_present: bool,
-) -> ([u8; IPC_MSG_BYTES], usize) {
-    fn push(out: &mut [u8; IPC_MSG_BYTES], len: &mut usize, bytes: &[u8]) {
+/// FIX-05 (ADR-113): bounded node-line builder. The
+/// 256-byte frame is provably sufficient and truncation
+/// is impossible for supervisor-reachable values: full
+/// 64-bit boot/uptime/RAM digits plus restart counts
+/// bounded by the service table (max 3) and the longest
+/// state/cause names stay under 180 bytes for both the
+/// health and status lines (host tests pin the extremes).
+struct NodeLine {
+    out: [u8; NODE_LINE_BYTES],
+    len: usize,
+}
+
+impl NodeLine {
+    fn new() -> Self {
+        Self {
+            out: [0u8; NODE_LINE_BYTES],
+            len: 0,
+        }
+    }
+    fn push(&mut self, bytes: &[u8]) {
         for &byte in bytes {
-            if *len < IPC_MSG_BYTES {
-                out[*len] = byte;
-                *len += 1;
+            if self.len < NODE_LINE_BYTES {
+                self.out[self.len] = byte;
+                self.len += 1;
             }
         }
     }
-    fn push_hex16(out: &mut [u8; IPC_MSG_BYTES], len: &mut usize, value: u64) {
+    fn push_hex16(&mut self, value: u64) {
         for shift in (0..16).rev() {
             let digit = ((value >> (shift * 4)) & 0xf) as u8;
-            push(
-                out,
-                len,
-                &[if digit < 10 {
-                    b'0' + digit
-                } else {
-                    b'a' + digit - 10
-                }],
-            );
+            self.push(&[if digit < 10 {
+                b'0' + digit
+            } else {
+                b'a' + digit - 10
+            }]);
         }
     }
     // FIX-04 (ADR-108): `width` is a minimum, never a
-    // modulus. The full 64-bit decimal value is always
-    // emitted (uptime past 999999 ticks, boot_count past
-    // 9999, ram past 999999 frames no longer wrap). The
-    // line lives in one 128-byte IPC message; the uptime
-    // field sits early, so even an extreme value is
-    // complete and only trailing fields could truncate.
-    fn push_padded(out: &mut [u8; IPC_MSG_BYTES], len: &mut usize, value: u64, width: usize) {
+    // modulus; the full 64-bit decimal value is emitted.
+    fn push_padded(&mut self, value: u64, width: usize) {
         let mut digits = [0u8; 20];
         let mut count = 0usize;
         let mut rest = value;
@@ -4258,52 +4281,92 @@ pub fn format_health_line(
             }
         }
         for _ in count..width {
-            push(out, len, b"0");
+            self.push(b"0");
         }
         for index in (0..count).rev() {
-            push(out, len, &[digits[index]]);
+            self.push(&[digits[index]]);
         }
     }
-    let mut out = [0u8; IPC_MSG_BYTES];
-    let mut len = 0usize;
-    push(&mut out, &mut len, b"health: id=");
-    push_hex16(&mut out, &mut len, node_id);
-    push(&mut out, &mut len, b" boot=");
-    push_padded(&mut out, &mut len, boot_count, 4);
-    push(&mut out, &mut len, b" up=");
-    push_padded(&mut out, &mut len, uptime_ticks, 6);
-    push(&mut out, &mut len, b" svc=");
+    fn finish(self) -> ([u8; NODE_LINE_BYTES], usize) {
+        (self.out, self.len)
+    }
+}
+
+/// Format the NV-08 node health line; returns the line
+/// and its variable length. Fixed minimum-width numeric
+/// fields keep the demo shape exact (127 bytes) while
+/// long uptime/boot/RAM values print in full (FIX-04)
+/// and init accepts and writes the whole line (FIX-05).
+/// Service states/restarts are in table order,
+/// abbreviated (idle/run/back/stop/fail/stpg). Inventory
+/// is the discovered single BSP, Buddy RAM frames and
+/// the devices the node actually uses (virtio-blk store,
+/// COM1 console, LAPIC timer, `net1`/`net0` NIC class).
+pub fn format_health_line(
+    node_id: u64,
+    boot_count: u64,
+    uptime_ticks: u64,
+    services: [(ServiceState, u64); SERVICE_TABLE.len()],
+    ram_frames: u64,
+    net_present: bool,
+) -> ([u8; NODE_LINE_BYTES], usize) {
+    let mut line = NodeLine::new();
+    line.push(b"health: id=");
+    line.push_hex16(node_id);
+    line.push(b" boot=");
+    line.push_padded(boot_count, 4);
+    line.push(b" up=");
+    line.push_padded(uptime_ticks, 6);
+    line.push(b" svc=");
     for (index, (state, restarts)) in services.iter().enumerate() {
         if index > 0 {
-            push(&mut out, &mut len, b",");
+            line.push(b",");
         }
-        push(
-            &mut out,
-            &mut len,
-            match state {
-                ServiceState::Idle => b"idle".as_slice(),
-                ServiceState::Running => b"run".as_slice(),
-                ServiceState::Backoff => b"back".as_slice(),
-                ServiceState::Stopped => b"stop".as_slice(),
-                ServiceState::Failed => b"fail".as_slice(),
-                ServiceState::Stopping => b"stpg".as_slice(),
-            },
-        );
-        push(&mut out, &mut len, b"/");
-        push_padded(&mut out, &mut len, *restarts, 1);
+        line.push(match state {
+            ServiceState::Idle => b"idle".as_slice(),
+            ServiceState::Running => b"run".as_slice(),
+            ServiceState::Backoff => b"back".as_slice(),
+            ServiceState::Stopped => b"stop".as_slice(),
+            ServiceState::Failed => b"fail".as_slice(),
+            ServiceState::Stopping => b"stpg".as_slice(),
+        });
+        line.push(b"/");
+        line.push_padded(*restarts, 1);
     }
-    push(&mut out, &mut len, b" cpu=1 ram=");
-    push_padded(&mut out, &mut len, ram_frames, 6);
-    push(
-        &mut out,
-        &mut len,
-        if net_present {
-            b" dev=blk,com1,lapic,net1\n".as_slice()
-        } else {
-            b" dev=blk,com1,lapic,net0\n".as_slice()
-        },
-    );
-    (out, len)
+    line.push(b" cpu=1 ram=");
+    line.push_padded(ram_frames, 6);
+    line.push(if net_present {
+        b" dev=blk,com1,lapic,net1\n".as_slice()
+    } else {
+        b" dev=blk,com1,lapic,net0\n".as_slice()
+    });
+    line.finish()
+}
+
+/// FIX-08 (ADR-113): dynamic supervisor status line,
+/// generated from live state at the call: per service
+/// `name=state/restarts/last-cause` in table order with
+/// short operator names (fault/ok/once/net/kill). This
+/// replaces the static template that claimed netsvc was
+/// running even after `svc stop net`.
+pub fn format_status_line(
+    services: [(ServiceState, u64, FailureClass); SERVICE_TABLE.len()],
+) -> ([u8; NODE_LINE_BYTES], usize) {
+    const NAMES: [&[u8]; SERVICE_TABLE.len()] = [b"fault", b"ok", b"once", b"net", b"kill"];
+    let mut line = NodeLine::new();
+    line.push(b"status:");
+    for (index, (state, restarts, last)) in services.iter().enumerate() {
+        line.push(b" ");
+        line.push(NAMES[index]);
+        line.push(b"=");
+        line.push(state.as_str().as_bytes());
+        line.push(b"/");
+        line.push_padded(*restarts, 1);
+        line.push(b"/");
+        line.push(last.as_str().as_bytes());
+    }
+    line.push(b"\n");
+    line.finish()
 }
 
 /// Operator-phase accounting: exact command counts and the
@@ -6063,6 +6126,83 @@ dev=blk,com1,lapic,net1\n"
         );
         let text = core::str::from_utf8(&line[..len]).expect("health utf8");
         assert!(text.contains("up=18446744073709551615 "), "{text}");
+        // FIX-05: long uptime (1 h / 24 h of 1 ms ticks)
+        // and a stopped netsvc produce a complete,
+        // newline-terminated line past the old 128-byte
+        // frame, never a truncated one; init accepts the
+        // variable length and writes it in chunks.
+        for uptime in [3_600_000u64, 86_400_000] {
+            let (line, len) = format_health_line(
+                0x0123_4567_89ab_cdef,
+                10_000,
+                uptime,
+                [
+                    (ServiceState::Failed, 2),
+                    (ServiceState::Running, 0),
+                    (ServiceState::Stopped, 0),
+                    (ServiceState::Stopped, 1),
+                    (ServiceState::Idle, 0),
+                ],
+                1_048_576,
+                true,
+            );
+            let text = core::str::from_utf8(&line[..len]).expect("health utf8");
+            assert!(text.ends_with("dev=blk,com1,lapic,net1\n"), "{text}");
+            assert!(text.contains("stop/1"), "{text}");
+            assert!(len <= NODE_LINE_BYTES);
+        }
+        // Extreme reachable shape: full 64-bit boot,
+        // uptime and RAM with supervisor-bounded restarts
+        // (max 3) and longest state names still fits.
+        let (line, len) = format_health_line(
+            u64::MAX,
+            u64::MAX,
+            u64::MAX,
+            [(ServiceState::Stopping, 3); SERVICE_TABLE.len()],
+            u64::MAX,
+            true,
+        );
+        assert!(len < NODE_LINE_BYTES, "health len {len}");
+        assert_eq!(line[len - 1], b'\n');
+        // FIX-08: dynamic status line, exact demo shape
+        // (state/restarts/last cause from live state).
+        let (line, len) = format_status_line([
+            (ServiceState::Failed, 2, FailureClass::Killed),
+            (ServiceState::Running, 0, FailureClass::None),
+            (ServiceState::Stopped, 0, FailureClass::NonZeroExit),
+            (ServiceState::Running, 0, FailureClass::None),
+            (ServiceState::Idle, 0, FailureClass::None),
+        ]);
+        assert_eq!(
+            &line[..len],
+            b"status: fault=failed/2/killed ok=running/0/none \
+once=stopped/0/nonzero-exit net=running/0/none kill=idle/0/none\n"
+                .as_slice()
+        );
+        assert_eq!(len, 112);
+        // Stopped netsvc reports stopped with its cause,
+        // never the old static running template.
+        let (line, len) = format_status_line([
+            (ServiceState::Idle, 0, FailureClass::None),
+            (ServiceState::Running, 0, FailureClass::None),
+            (ServiceState::Idle, 0, FailureClass::None),
+            (ServiceState::Stopped, 1, FailureClass::OperatorStop),
+            (ServiceState::Idle, 0, FailureClass::None),
+        ]);
+        let text = core::str::from_utf8(&line[..len]).expect("status utf8");
+        assert!(text.contains("net=stopped/1/operator-stop"), "{text}");
+        // Longest reachable status shape fits untruncated.
+        let (line, len) = format_status_line(
+            [(ServiceState::Stopping, 3, FailureClass::HeartbeatMissing); SERVICE_TABLE.len()],
+        );
+        assert!(len < NODE_LINE_BYTES, "status len {len}");
+        assert_eq!(line[len - 1], b'\n');
+        assert_eq!(OperatorCommand::NetStopped.code(), 29);
+        assert_eq!(OperatorCommand::NetStopped.as_str(), "net-stopped");
+        assert_eq!(
+            (NODE_LINE_BYTES, NODE_OP_HEALTH, NODE_OP_STATUS),
+            (256, 0, 1)
+        );
         // ABI v0.5 numbers append, never renumber.
         assert_eq!((SYS_OPCMD, SYS_KILL, SYS_POWER), (10, 11, 12));
         assert_eq!((IMAGE_WAITER, ESRCH, KILL_SIGNAL), (9, 3, 9));

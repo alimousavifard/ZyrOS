@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 #![no_std]
 //! Stable numeric contract for freestanding callers and the kernel.
-//! AD-09 (ADR-107) freezes ABI v0.11; NET-01 appends v0.12 and adds the typed
+//! AD-09 (ADR-107) freezes ABI v0.11; NET-01 appends v0.12,
+//! FIX-05..08 append v0.13, and AD-09 adds the typed
 //! userspace SDK behind the `sdk` feature; the kernel
 //! builds without it and sees only the numbers.
 mod numbers;
@@ -52,7 +53,11 @@ mod tests {
             (0, 1, 2)
         );
         // AD-09 freeze pins: version, entry ABI, window.
-        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 12));
+        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 13));
+        assert_eq!(
+            (NODE_LINE_BYTES, NODE_OP_HEALTH, NODE_OP_STATUS),
+            (256, 0, 1)
+        );
         assert_eq!(ENTRY_ABI_VERSION, 1);
         assert_eq!(DATA_VA, 0x401000);
         assert_eq!((CHAN_CONSOLE_OUT, CHAN_CONSOLE_IN), (0, 1));

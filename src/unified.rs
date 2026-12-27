@@ -160,10 +160,10 @@ pub const PROD_RESUMES_TOTAL: u64 = 4;
 /// clean netsvc stop at shutdown. The boot is
 /// non-terminating until the shutdown command (or the
 /// tick-cap watchdog). AD-07 adds the over-quota ELF
-/// spawn (-ENOMEM), the Rust hello spawn and its wait:
-/// 169 init syscalls.
+/// spawn (-ENOMEM), the Rust hello spawn and its wait,
+/// FIX-08 dynamic status node query: 168 init syscalls.
 #[allow(dead_code)]
-pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 167;
+pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 168;
 /// Children spawned in the production script (SVC-01:
 /// oksvc starts once and stays running, so one fewer
 /// child than the AD-07 script).
@@ -203,19 +203,22 @@ pub const PROD_WAIT_CALLS: u64 = 32;
 /// NET-01 (ADR-112): the Rust netsvc reads the tick
 /// through net_info for its overall ping/udp deadlines
 /// (status link query 1 + ping 2x6 + udp 2x9 = 31 extra
-/// resumes with a NIC; absent makes none).
-pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 527;
+/// resumes with a NIC; absent makes none). FIX-08
+/// (ADR-113): the dynamic status line adds one init
+/// node syscall resume in both classes.
+pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 528;
 /// Same total with the NIC absent (Node v0 demo still
 /// passes; the net service reports the absent class).
-pub const PROD_RESUMES_PLUS_WAIT_BLOCKS_ABSENT: u64 = 450;
+pub const PROD_RESUMES_PLUS_WAIT_BLOCKS_ABSENT: u64 = 451;
 /// Total user syscalls in the production script with a
 /// NIC (NET-01 adds the 31 net_info tick/link queries
-/// counted above to the SVC-01 total of 528).
+/// and FIX-08 one status node query to the SVC-01
+/// total of 528).
 #[allow(dead_code)]
-pub const PROD_SYSCALLS_TOTAL: u64 = 559;
+pub const PROD_SYSCALLS_TOTAL: u64 = 560;
 /// Total user syscalls with the NIC absent.
 #[allow(dead_code)]
-pub const PROD_SYSCALLS_TOTAL_ABSENT: u64 = 482;
+pub const PROD_SYSCALLS_TOTAL_ABSENT: u64 = 483;
 /// Entity exits: 4 workers + init + 31 children (fault kills
 /// and the operator kills count as exit transitions; the
 /// operator kills terminate non-running entities, so the
@@ -2799,9 +2802,9 @@ mod tests {
                     children_live -= 1;
                     exited += 1;
                 }
-            } else if init_resumes < 159 {
-                // Init resumes/blocks 159 + child transitions
-                // 368 = 527 resumes/wait/ipc/net blocks
+            } else if init_resumes < 160 {
+                // Init resumes/blocks 160 + child transitions
+                // 368 = 528 resumes/wait/ipc/net blocks
                 // (NET-01 net_info tick/link queries +31)
                 // (PERF-06 echo batching removed 272 console
                 // transitions from the child total)

@@ -39,7 +39,8 @@ def main():
     # net (clean) and ok (escalation) in shutdown order.
     stage1 = (b"  write note sample  \rread note\rnet status\r"
               b"ping 10.0.2.2\rsvc restart net\rping 10.0.2.2\r"
-              b"svc stop net\rsvc stop net\rsvc start net\r"
+              b"svc stop net\rping 10.0.2.2\rstatus\r"
+              b"svc stop net\rsvc start net\r"
               b"svc stop ok\rsvc start ok\rsvc restart ok\r"
               b"svc stop fault\rsvc start kill\rsvc stop net\r"
               b"svc restart net\rsvc stop kill\rstatus\rhealth\r")
@@ -117,7 +118,7 @@ def main():
                 or not expected.issubset(results[0])
                 or evidence["ticks"] <= 1024
                 or evidence["dispatches"] <= 400
-                or output.count(b"source=serial ") != 20 + HELP_BURST + 1
+                or output.count(b"source=serial ") != 22 + HELP_BURST + 1
                 or output.count(health_marker) < 2
                 or output.count(b"commands: help health status") != HELP_BURST
                 or b"net: mac=00:00:00:00:00:00 ip=10.0.2.15 gw=10.0.2.2 present=0 link=0" not in output
@@ -131,8 +132,13 @@ def main():
                 or output.count(b"[RT-SVC-START] svc=2 name=oksvc ")
                 != 3
                 or output.count(b"[RT-SVC-HEARTBEAT] svc=2 ") < 3
-                or b"status: faultsvc=idle oksvc=running "
-                   b"oncesvc=idle netsvc=running killsvc=idle"
+                # FIX-08: dynamic status; while netsvc is
+                # stopped, ping is answered `net: stopped`
+                # and status reports the stopped service
+                # with its restart count and last cause.
+                or output.count(b"\nnet: stopped\n") != 1
+                or b"net=stopped/1/operator-stop" not in output
+                or b"status: fault=idle/0/none ok=running/"
                 not in output
                 # AD-08 lifecycle: clean restart, stop,
                 # refused second stop, manual start.

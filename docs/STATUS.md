@@ -1,4 +1,43 @@
-## NET-01 — independent RX, deadlines, link state, Rust netsvc (candidate)
+## FIX-05..08 — health/status contract, quota errnos, signed spawn, dynamic status (candidate)
+
+NET-01 accepted: merged to `main` as `9d523b3`,
+version `0.2.0`.
+
+[ADR-113](decisions/ADR-113-health-status-contract-quota-errno-signed-spawn.md)
+documents FIX-05..08, closing four cross-layer
+contract bugs from the external review of `36098f6`.
+ABI v0.13 appends a 256-byte node-line contract
+(`NODE_LINE_BYTES`, `NODE_OP_HEALTH`,
+`NODE_OP_STATUS`): `SYS_NODE` takes a selector,
+health/status lines are variable-length with a
+provable 256-byte bound (host tests pin long uptime,
+stopped netsvc and extreme u64 fields), init accepts
+any positive length up to 256, and `SYS_WRITE`
+accepts up to 256 bytes with kernel chunking into
+128-byte console IPC messages. Init note read/write
+classify expected errnos as replies (`note: refused`
+/ `note: busy` / `note: error` / `note: empty`) and
+continue instead of faulting on quota refusals.
+Spawn results are signed-checked before PID use:
+operator `spawn` replies `spawn: error`, supervised
+spawn replies `svc: error` on `-ENOMEM`/`-EAGAIN`,
+and init continues. Operator `status` is formatted
+live from the supervisor (state/restarts/last cause
+per service, 112 bytes in the demo), and net
+requests while netsvc is stopped reply
+`net: stopped` (operator code 29). Demo deltas:
+init syscalls 168, syscalls 560/483, resumes
+528/451, console bytes 973/967. Init blob 4,084 B
+demo (12 B spare) / 2,885 B production. Local
+evidence: 14 MODEL steps, ABI compat 3, Python 812,
+no-NIC demo clean, serial production clean including
+stopped-net `ping`/`status` and a 130-byte status
+line chunked 128+2, footprint/inventory OK.
+Present-NIC demo and full 34 profiles are the
+exact-commit CI gate. No `ci.yml` change; version
+stays `0.2.0`.
+
+## NET-01 — independent RX, deadlines, link state, Rust netsvc (accepted)
 
 SVC-01 accepted: merged to `main` as `b688f8a`,
 version `0.2.0`.

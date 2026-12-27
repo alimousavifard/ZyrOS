@@ -189,7 +189,29 @@ pub(super) fn poll_console_input(context: &mut UnifiedContext) {
                     // the NUL terminator to size `write note`
                     // text (NV-07).
                     let input = crate::process::operator_line(&line_bytes[..line_len]);
-                    let command = parse_operator_command(input);
+                    let parsed = parse_operator_command(input);
+                    // FIX-08 (ADR-113): net requests while
+                    // netsvc is not running are answered
+                    // `net: stopped` from live supervisor
+                    // state instead of being sent to a
+                    // service that cannot reply (which
+                    // faulted init on the EPIPE/timeout).
+                    let command = if matches!(
+                        parsed,
+                        crate::process::OperatorCommand::NetStatus
+                            | crate::process::OperatorCommand::Ping
+                            | crate::process::OperatorCommand::Udp
+                            | crate::process::OperatorCommand::KillNet
+                    ) && context
+                        .supervisor
+                        .service_health(4)
+                        .map(|(state, _, _)| state)
+                        != Some(crate::process::ServiceState::Running)
+                    {
+                        crate::process::OperatorCommand::NetStopped
+                    } else {
+                        parsed
+                    };
                     let mut canonical = [0u8; IPC_MSG_BYTES];
                     canonical[..input.len()].copy_from_slice(input);
                     if !context.operator.note_command(command) {
