@@ -1,11 +1,8 @@
 # ADR-110: Complete resource quotas (RES-01)
 
-Status: RES-01 candidate pending exact-commit CI
-(34 profiles, version stays `0.2.0`). STB-01+02 is
-accepted: merged to `main` as `ac7f0bd`. This package
-is based on `ac7f0bd` and bundles that acceptance
-record (decisions index, STATUS, CHANGELOG, ADR-109
-status line).
+Status: RES-01 accepted: merged to `main` as
+`36098f6` (34 profiles, version `0.2.0`). STB-01+02
+is accepted: merged to `main` as `ac7f0bd`.
 
 ## Context
 

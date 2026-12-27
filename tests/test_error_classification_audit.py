@@ -4,7 +4,9 @@
 `src/errors.rs` owns the prefix classification; this
 test mirrors the rules over every literal
 `fail("...")` site in `src/` and pins the audit-table
-counts recorded in ADR-109, so adding a failure site
+counts recorded in ADR-109 (SVC-01/ADR-111 adds two
+`svc-stop-timeout` sites, service domain), so adding a
+failure site
 forces a deliberate classification review instead of
 silently growing an unclassified halt. The Rust host
 tests pin the same representative classes against the
@@ -57,8 +59,8 @@ def literal_fail_sites():
 class AuditTests(unittest.TestCase):
     def test_audit_table_counts(self):
         sites = literal_fail_sites()
-        self.assertEqual(len(sites), 722)
-        self.assertEqual(len({cls for _, cls in sites}), 143)
+        self.assertEqual(len(sites), 724)
+        self.assertEqual(len({cls for _, cls in sites}), 144)
         self.assertEqual(
             Counter(domain_of(cls) for _, cls in sites),
             Counter({
@@ -67,7 +69,7 @@ class AuditTests(unittest.TestCase):
                 "device": 55,
                 "storage": 13,
                 "process": 13,
-                "service": 3,
+                "service": 5,
             }))
         self.assertEqual(
             Counter(domain_of(cls) for cls in {c for _, c in sites}),
@@ -77,7 +79,7 @@ class AuditTests(unittest.TestCase):
                 "device": 11,
                 "storage": 9,
                 "process": 7,
-                "service": 3,
+                "service": 4,
             }))
 
     def test_representative_classes_match_rust_table(self):

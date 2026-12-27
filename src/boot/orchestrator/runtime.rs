@@ -770,6 +770,7 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         yields: snapshot.yields,
         sleeps: snapshot.sleeps,
         wakes: snapshot.wakes,
+        sleep_switches: snapshot.sleep_switches,
         sleep_requested: snapshot.sleep_requested,
         sleep_observed: snapshot.sleep_observed,
         exits: snapshot.exits,

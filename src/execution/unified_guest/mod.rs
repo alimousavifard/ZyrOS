@@ -897,6 +897,18 @@ fn record_svc_exit(context: &mut UnifiedContext, pid: u64, status: u64, killed: 
     }
 }
 
+/// SVC-01: is `pid` a running heartbeat service? Its
+/// heartbeat sends are kernel-consumed (recorded, never
+/// queued to init), so a periodic heartbeat cannot fill
+/// init's inbox or be mistaken for operator input.
+fn is_heartbeat_service(context: &UnifiedContext, pid: u64) -> bool {
+    context
+        .supervisor
+        .service_of_pid(pid)
+        .and_then(Supervisor::def)
+        .is_some_and(|def| def.heartbeat)
+}
+
 fn record_svc_heartbeat(context: &mut UnifiedContext, pid: u64) {
     let Some((id, count)) = context
         .supervisor
@@ -905,9 +917,12 @@ fn record_svc_heartbeat(context: &mut UnifiedContext, pid: u64) {
         // STB-02 (ADR-109): a heartbeat byte from a pid
         // that is not a heartbeat service is that
         // process's misbehaviour, not a kernel invariant.
-        // The IPC message itself was already queued and
-        // is still delivered; only the heartbeat
-        // accounting is refused, and the node continues.
+        // SVC-01 keeps that path exactly: the message
+        // was queued by the ordinary IPC send and is
+        // still delivered; only the heartbeat accounting
+        // is refused, and the node continues. A real
+        // heartbeat service never reaches this branch:
+        // its send is kernel-consumed in the syscall.
         record_contained(
             context,
             "svc-heartbeat",
@@ -1301,10 +1316,65 @@ fn maybe_deliver_pending_kill(context: &mut UnifiedContext, pid: u64) {
     }
     context.kill_pending = 0;
     deliver_operator_kill(context, pid, "deferred");
+    if context.waiting_for == pid {
+        // SVC-01 stop escalation of a Ready target: init
+        // is wait-blocked on it, so deliver the wait
+        // status (265), not the kill-syscall result.
+        wake_waiting_parent(context, pid, WAIT_KILL_BASE + KILL_SIGNAL);
+        return;
+    }
     context.user_frames[0].rax = 0;
     let init_id = context.table.workers() + 1;
     if context.table.wake_waiter(init_id).is_err() {
         fail("kill", init_id);
+    }
+}
+
+/// SVC-01 graceful-stop timeout escalation, run on
+/// every dispatcher pass in both scenarios: a service
+/// still `Stopping` at its deadline is killed through
+/// the existing operator-kill machinery (blocked target
+/// immediately, Ready target deferred to its next
+/// block), recorded once per stop. The termination
+/// class stays operator-stop/operator-restart, and a
+/// wait-blocked init wakes with status 265. This is
+/// the live path for oksvc/killsvc, which have no
+/// clean-stop channel, and the backstop for netsvc.
+fn svc_stop_escalation_check(context: &mut UnifiedContext) {
+    if !context.production {
+        return;
+    }
+    let now = exceptions::userpreempt::tick_cell();
+    while let Some((svc, pid, timeout)) = context.supervisor.stop_escalation(now) {
+        serial::write_str("[RT-SVC-STOP-TIMEOUT] svc=");
+        serial::write_dec_u64(svc);
+        serial::write_str(" name=");
+        serial::write_str(Supervisor::def(svc).map_or("unknown", |def| def.name));
+        serial::write_str(" pid=");
+        serial::write_dec_u64(pid);
+        serial::write_str(" timeout_ticks=");
+        serial::write_dec_u64(timeout);
+        serial::write_str(
+            " class=stop-timeout action=kill
+",
+        );
+        let slot = match context.slot_pid.iter().position(|&p| p == pid) {
+            Some(slot) => slot,
+            None => fail("svc-stop-timeout", pid),
+        };
+        let entity = context.table.workers() + 1 + slot as u64;
+        if context.table.state(entity) == Some(um::EntityState::Blocked) {
+            deliver_operator_kill(context, pid, "stop-timeout");
+            wake_waiting_parent(context, pid, WAIT_KILL_BASE + KILL_SIGNAL);
+        } else if context.kill_pending == 0 {
+            context.kill_pending = pid;
+        } else {
+            // One lifecycle operation at a time by
+            // construction (init executes each stop to
+            // completion); a second pending kill would
+            // be a kernel-state bug, not a service one.
+            fail("svc-stop-timeout", pid);
+        }
     }
 }
 
@@ -1479,6 +1549,7 @@ fn dispatch_loop(
         with_context(io::service);
         with_context(poll_console_input);
         with_context(poll_net_input);
+        with_context(svc_stop_escalation_check);
         if ABORT.load(Ordering::Relaxed) != 0 {
             fail("tick-cap", exceptions::userpreempt::tick_cell());
         }
@@ -2616,6 +2687,7 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
             yields: table.yields(),
             sleeps: table.sleeps_total(),
             wakes: table.wakes_total(),
+            sleep_switches: table.sleep_switches(),
             sleep_requested: table.sleep_requested_total(),
             sleep_observed: table.sleep_observed_total(),
             sleep_slack_max: table.sleep_slack_max(),
@@ -2946,17 +3018,19 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             (1024u64, b"unknown command\n".as_slice()),
             (
                 1152,
-                b"commands: help health status spawn kill net ping udp read write reboot shutdown\n".as_slice(),
+                b"commands: help health status spawn kill svc net ping udp read write reboot shutdown\n".as_slice(),
             ),
             (
                 1280,
-                // PERF-02: operational status names svc 1-3
-                // idle (never started), 74 bytes; validation
-                // keeps the exact 82-byte script line.
+                // SVC-01: oksvc runs in every scenario.
+                // Validation keeps the exact 82-byte
+                // script line (oksvc running); operational
+                // names faultsvc/oncesvc idle (never
+                // started), 77 bytes.
                 if validation {
-                    b"status: faultsvc=failed oksvc=stopped oncesvc=stopped netsvc=running killsvc=idle\n".as_slice()
+                    b"status: faultsvc=failed oksvc=running oncesvc=stopped netsvc=running killsvc=idle\n".as_slice()
                 } else {
-                    b"status: faultsvc=idle oksvc=idle oncesvc=idle netsvc=running killsvc=idle\n".as_slice()
+                    b"status: faultsvc=idle oksvc=running oncesvc=idle netsvc=running killsvc=idle\n".as_slice()
                 },
             ),
             (1408, b"spawn: exit=42\n".as_slice()),
@@ -2980,6 +3054,9 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             (3072, b"svc: error\n".as_slice()),
             // FIX-02 recovery-mount note refusal reply.
             (3200, b"note: refused\n".as_slice()),
+            // SVC-01 generic svc lifecycle reply (net
+            // keeps its exact AD-08 replies above).
+            (3328, b"svc: ok\n".as_slice()),
         ] {
             core::ptr::copy_nonoverlapping(
                 text.as_ptr(),
@@ -3991,6 +4068,13 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                         });
                         serial::write_str(" tick=");
                         serial::write_dec_u64(now);
+                        // SVC-01: exponential-backoff cap and
+                        // graceful-stop deadline for this
+                        // service (append-only record fields).
+                        serial::write_str(" max_backoff_ticks=");
+                        serial::write_dec_u64(def.max_backoff_ticks);
+                        serial::write_str(" stop_timeout_ticks=");
+                        serial::write_dec_u64(def.stop_timeout_ticks);
                         serial::write_str("\r\n");
                     }
                     if let Some((bytes, parsed)) = &elf {
@@ -4309,6 +4393,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             yields: table.yields(),
             sleeps: table.sleeps_total(),
             wakes: table.wakes_total(),
+            sleep_switches: table.sleep_switches(),
             wake_sequence: table.wake_sequence(),
             sleep_requested: table.sleep_requested_total(),
             sleep_observed: table.sleep_observed_total(),
@@ -4547,7 +4632,15 @@ fn progress_watchdog_check(watchdog: &mut crate::runtime::OperationalWatchdog) {
         serial::write_str(" age_ticks=");
         serial::write_dec_u64(now.saturating_sub(last_progress));
         serial::write_str(" window=");
-        serial::write_dec_u64(crate::runtime::PROGRESS_WINDOW_TICKS);
+        // The deadline that fired is the service's own
+        // heartbeat window when it has one (SVC-01
+        // oksvc: four heartbeat periods).
+        serial::write_dec_u64(
+            Supervisor::def(svc)
+                .map(|def| def.heartbeat_window_ticks)
+                .filter(|window| *window > 0)
+                .unwrap_or(crate::runtime::PROGRESS_WINDOW_TICKS),
+        );
         serial::write_str(" retained=1\r\n");
         fail("svc-stalled", svc);
     }

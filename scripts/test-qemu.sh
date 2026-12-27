@@ -1729,7 +1729,7 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
   fi
   # NV-03..NV-07/AD-07: IPC + console + ELF + supervision +
   # operator command + storage counts.
-  for RT_COUNT in '[RT-INIT-WRITE] 19' '[RT-IPC-SEND] 135' '[RT-IPC-RECV] 135' '[RT-CONSOLE-OUT] 39' '[RT-CONSOLE-LINE] 17' '[RT-SPAWN] 32' '[RT-REAP] 32' '[RT-ELF-LOAD] 5' '[RT-ELF-REJECT] 2' '[RT-SVC-START] 10' '[RT-SVC-EXIT] 10' '[RT-SVC-HEARTBEAT] 2' '[RT-SVC-FAILED] 2' '[RT-SVC-REJECT] 2' '[RT-SVC-STATUS] 8' '[RT-OP-CMD] 16' '[RT-POWER-STOP] 6' '[RT-STORE-READ] 2' '[RT-KILL] 3'; do
+  for RT_COUNT in '[RT-INIT-WRITE] 19' '[RT-IPC-SEND] 133' '[RT-IPC-RECV] 133' '[RT-CONSOLE-OUT] 39' '[RT-CONSOLE-LINE] 17' '[RT-SPAWN] 31' '[RT-REAP] 31' '[RT-ELF-LOAD] 4' '[RT-ELF-REJECT] 2' '[RT-SVC-START] 9' '[RT-SVC-EXIT] 9' '[RT-SVC-HEARTBEAT] 1' '[RT-SVC-FAILED] 2' '[RT-SVC-REJECT] 2' '[RT-SVC-STATUS] 8' '[RT-OP-CMD] 16' '[RT-POWER-STOP] 6' '[RT-STORE-READ] 2' '[RT-KILL] 4' '[RT-SVC-CONTROL] 2' '[RT-SVC-STOP-TIMEOUT] 1'; do
     RT_RECORD="${RT_COUNT% *}"
     RT_EXPECTED="${RT_COUNT##* }"
     if [[ "$(grep -Fc "$RT_RECORD" "$SERIAL_LOG" 2>/dev/null || true)" -ne "$RT_EXPECTED" ]]; then
@@ -1753,7 +1753,7 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
     echo "BOOT DIAGNOSIS: AD-07 quota rejection record is missing." >&2
     exit 1
   fi
-  for OP_TEXT in 'unknown command' 'commands: help health status spawn kill net ping udp read write reboot shutdown' 'status: faultsvc=failed oksvc=stopped oncesvc=stopped netsvc=running killsvc=idle' 'kill net: status=265 restarted=1' 'spawn: exit=42' 'kill: status=265 restarted=1' 'health: id=' 'node: id=' 'note: stored' 'note: hello-zyros' '[RT-POWER] request=shutdown mechanism=debug-exit port=0x501 deferred=finalize'; do
+  for OP_TEXT in 'unknown command' 'commands: help health status spawn kill svc net ping udp read write reboot shutdown' 'status: faultsvc=failed oksvc=running oncesvc=stopped netsvc=running killsvc=idle' 'kill net: status=265 restarted=1' 'spawn: exit=42' 'kill: status=265 restarted=1' 'health: id=' 'node: id=' 'note: stored' 'note: hello-zyros' '[RT-POWER] request=shutdown mechanism=debug-exit port=0x501 deferred=finalize'; do
     if ! grep -Fq "$OP_TEXT" "$SERIAL_LOG" 2>/dev/null; then
       echo "BOOT DIAGNOSIS: NV-07 operator output missing: $OP_TEXT" >&2
       exit 1

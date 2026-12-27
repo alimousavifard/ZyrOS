@@ -2908,6 +2908,11 @@ impl EchoBatch {
 pub enum RestartPolicy {
     Never,
     OnFailure,
+    // Retained policy: no current table entry uses it
+    // (SVC-01 made oksvc on-failure), but the supervisor
+    // model keeps the restart-always semantics for
+    // future services and host tests.
+    #[allow(dead_code)]
     Always,
 }
 
@@ -3094,6 +3099,49 @@ pub struct ServiceDef {
     /// service are not in this table and are critical
     /// (exempt) by `ServiceKey::is_critical`.
     pub cpu_budget_ticks: u64,
+    /// SVC-01 (ADR-111): cap for the exponential restart
+    /// backoff. The effective backoff before restart
+    /// `n + 1` is `min(backoff_ticks << n,
+    /// max_backoff_ticks)` where `n` is the restart
+    /// count at termination, so a repeatedly failing
+    /// service backs off geometrically to this bound
+    /// instead of restarting at a fixed rate forever.
+    pub max_backoff_ticks: u64,
+    /// SVC-01 (ADR-111): graceful-stop deadline in
+    /// ticks. An operator stop/restart arms it; a
+    /// service still `Stopping` when it expires is
+    /// escalated to a kill by the dispatcher
+    /// (`[RT-SVC-STOP-TIMEOUT]`), so no service can
+    /// wedge shutdown by ignoring its clean stop.
+    pub stop_timeout_ticks: u64,
+}
+
+/// SVC-01 (ADR-111): oksvc heartbeat period in ticks.
+/// The userspace program sends one heartbeat, sleeps
+/// this long, and repeats; the table heartbeat window
+/// is four periods, so one late or coalesced beat
+/// never trips the stall deadline, and a demo/serial
+/// boot shorter than one period sees exactly the boot
+/// heartbeat.
+pub const HEARTBEAT_PERIOD_TICKS: u64 = 1024;
+
+/// SVC-01: effective restart backoff for a termination
+/// whose restart count is `restarts`: exponential in
+/// the restart count, capped at `max_backoff_ticks`.
+/// The shift is clamped before shifting, so a large
+/// restart count saturates at the cap instead of
+/// overflowing.
+pub const fn effective_backoff_ticks(def: &ServiceDef, restarts: u64) -> u64 {
+    if def.backoff_ticks == 0 || def.max_backoff_ticks == 0 {
+        return 0;
+    }
+    let shift = if restarts > 16 { 16 } else { restarts };
+    let scaled = def.backoff_ticks << shift;
+    if scaled > def.max_backoff_ticks {
+        def.max_backoff_ticks
+    } else {
+        scaled
+    }
 }
 
 /// The static service table, in start order. First starts must
@@ -3101,8 +3149,10 @@ pub struct ServiceDef {
 /// block a later service's first start once it has started.
 /// `faultsvc` is the fault-injection demo: the fault image
 /// dies with status 270 every run, is restarted twice after a
-/// 4-tick backoff, then marked failed. `oksvc` succeeds
-/// (heartbeat + exit 0) and restarts once under `always`.
+/// exponential backoff (4, then 8 ticks), then marked
+/// failed. `oksvc` is the production heartbeat service
+/// (SVC-01): it beats every `HEARTBEAT_PERIOD_TICKS`
+/// and stays running until stopped, in every scenario.
 /// `oncesvc` proves `never`: one run, no restart.
 /// `netsvc` (NW-03) is the supervised ring-3 net service:
 /// on-failure, one restart, 2-tick backoff, holding the
@@ -3132,22 +3182,32 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         depends_on: 0,
         heartbeat_window_ticks: 0,
         cpu_budget_ticks: 128,
+        max_backoff_ticks: 32,
+        stop_timeout_ticks: 64,
     },
     ServiceDef {
         id: 2,
         name: "oksvc",
         image: IMAGE_SVC_OK,
         grants: grant_send(CHAN_CONSOLE_IN),
-        policy: RestartPolicy::Always,
-        max_restarts: 1,
+        // SVC-01 (ADR-111): oksvc is the production
+        // heartbeat service, not a validation fixture:
+        // it starts in every scenario, beats once per
+        // HEARTBEAT_PERIOD_TICKS, and restarts on
+        // failure (a clean exit is itself a failure
+        // for a heartbeat service that must not exit).
+        policy: RestartPolicy::OnFailure,
+        max_restarts: 3,
         backoff_ticks: 2,
         heartbeat: true,
-        validation_only: true,
+        validation_only: false,
         frame_quota: 16,
         ipc_quota: 1,
         depends_on: 0,
-        heartbeat_window_ticks: 512,
+        heartbeat_window_ticks: 4 * HEARTBEAT_PERIOD_TICKS,
         cpu_budget_ticks: 128,
+        max_backoff_ticks: 16,
+        stop_timeout_ticks: 64,
     },
     ServiceDef {
         id: 3,
@@ -3164,6 +3224,8 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         depends_on: 0,
         heartbeat_window_ticks: 0,
         cpu_budget_ticks: 128,
+        max_backoff_ticks: 0,
+        stop_timeout_ticks: 64,
     },
     ServiceDef {
         id: 4,
@@ -3180,6 +3242,8 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         depends_on: 0,
         heartbeat_window_ticks: 0,
         cpu_budget_ticks: 192,
+        max_backoff_ticks: 16,
+        stop_timeout_ticks: 64,
     },
     ServiceDef {
         id: 5,
@@ -3198,6 +3262,8 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         depends_on: 1 << 4,
         heartbeat_window_ticks: 0,
         cpu_budget_ticks: 128,
+        max_backoff_ticks: 16,
+        stop_timeout_ticks: 64,
     },
 ];
 
@@ -3293,6 +3359,12 @@ struct ServiceRuntime {
     last_failure: FailureClass,
     /// AD-08: operator control operations accepted.
     control_ops: u64,
+    /// SVC-01: graceful-stop deadline tick while
+    /// `Stopping` (0 = no stop in flight).
+    stop_deadline_tick: u64,
+    /// SVC-01: the stop deadline already escalated to
+    /// a kill for this stop; escalation fires once.
+    stop_escalated: bool,
 }
 
 impl ServiceRuntime {
@@ -3311,6 +3383,8 @@ impl ServiceRuntime {
             heartbeats_at_start: 0,
             last_failure: FailureClass::None,
             control_ops: 0,
+            stop_deadline_tick: 0,
+            stop_escalated: false,
         }
     }
 }
@@ -3493,6 +3567,8 @@ impl Supervisor {
         runtime.started_tick = now;
         runtime.last_progress_tick = now;
         runtime.heartbeats_at_start = runtime.heartbeats;
+        runtime.stop_deadline_tick = 0;
+        runtime.stop_escalated = false;
         Ok(runtime.restarts)
     }
 
@@ -3553,10 +3629,11 @@ impl Supervisor {
     /// service blocked on IPC) legitimately block for
     /// unbounded external waits and are never reported;
     /// their wedges are bounded by the progress watchdog
-    /// and the storage I/O deadlines instead. Today the
-    /// only heartbeat service is validation-only oksvc,
-    /// so operationally this is armed but inert until a
-    /// production heartbeat service exists.
+    /// and the storage I/O deadlines instead. SVC-01
+    /// makes oksvc that production heartbeat service,
+    /// so this deadline is operationally armed: a
+    /// heartbeat service silent for its window is a
+    /// wedged node component, not an idle one.
     pub fn stalled(&self, now: u64, window: u64) -> Option<u64> {
         SERVICE_TABLE
             .iter()
@@ -3592,6 +3669,70 @@ impl Supervisor {
         self.services.iter().map(|svc| svc.control_ops).sum()
     }
 
+    /// SVC-01 graceful-stop escalation: the first
+    /// service still `Stopping` at or past its stop
+    /// deadline, as `(service id, pid, timeout ticks)`.
+    /// Marks the stop escalated, so each stop fires
+    /// exactly once; the guest kills the pid through
+    /// the existing kill machinery and the termination
+    /// class stays operator-stop/operator-restart.
+    pub fn stop_escalation(&mut self, now: u64) -> Option<(u64, u64, u64)> {
+        for (def, svc) in SERVICE_TABLE.iter().zip(self.services.iter_mut()) {
+            if svc.state == ServiceState::Stopping
+                && !svc.stop_escalated
+                && svc.stop_deadline_tick != 0
+                && now >= svc.stop_deadline_tick
+            {
+                svc.stop_escalated = true;
+                return Some((def.id, svc.pid, def.stop_timeout_ticks));
+            }
+        }
+        None
+    }
+
+    /// SVC-01 shutdown order: every service exactly
+    /// once, dependents before their dependencies
+    /// (reverse dependency order), ties broken by
+    /// reverse table order. Generic over the table:
+    /// repeatedly take the latest remaining service
+    /// that no remaining service depends on. The
+    /// power path records this order and init stops
+    /// the running services in it before `SYS_POWER`.
+    pub fn shutdown_order() -> [u64; SERVICE_TABLE.len()] {
+        let mut order = [0u64; SERVICE_TABLE.len()];
+        let mut remaining = [true; SERVICE_TABLE.len()];
+        for slot in order.iter_mut() {
+            let mut pick = None;
+            for index in (0..SERVICE_TABLE.len()).rev() {
+                if !remaining[index] {
+                    continue;
+                }
+                let id = SERVICE_TABLE[index].id;
+                let blocked = SERVICE_TABLE
+                    .iter()
+                    .zip(remaining.iter())
+                    .any(|(def, &left)| left && def.depends_on & (1u64 << id) != 0);
+                if !blocked {
+                    pick = Some(index);
+                    break;
+                }
+            }
+            // The table is acyclic by construction; a
+            // cycle would leave no pick, so fall back to
+            // the latest remaining service rather than
+            // dropping one from the shutdown sequence.
+            let index = pick.unwrap_or_else(|| {
+                (0..SERVICE_TABLE.len())
+                    .rev()
+                    .find(|&index| remaining[index])
+                    .unwrap_or(0)
+            });
+            remaining[index] = false;
+            *slot = SERVICE_TABLE[index].id;
+        }
+        order
+    }
+
     /// AD-08 operator lifecycle control. Validates and
     /// records the intent; init executes it (spawn for
     /// start, clean stop for stop/restart, then spawn
@@ -3601,7 +3742,12 @@ impl Supervisor {
     /// state the service is in after the intent is
     /// recorded (`Stopping` until the termination lands,
     /// `Idle` ready for the manual spawn).
-    pub fn control(&mut self, id: u64, op: ServiceControlOp) -> Result<ServiceState, ServiceError> {
+    pub fn control(
+        &mut self,
+        id: u64,
+        op: ServiceControlOp,
+        now: u64,
+    ) -> Result<ServiceState, ServiceError> {
         let def = Self::def(id).ok_or(ServiceError::NoEnt)?;
         if def.validation_only && !self.validation {
             return Err(ServiceError::Policy);
@@ -3632,6 +3778,8 @@ impl Supervisor {
                 runtime.restarts = 0;
                 runtime.ready_tick = 0;
                 runtime.desired_running = true;
+                runtime.stop_deadline_tick = 0;
+                runtime.stop_escalated = false;
                 runtime.control_ops += 1;
                 Ok(ServiceState::Idle)
             }
@@ -3639,23 +3787,29 @@ impl Supervisor {
                 if self.services[slot].state != ServiceState::Running {
                     return Err(ServiceError::NotRunning);
                 }
-                if op == ServiceControlOp::Stop {
-                    // Reverse dependency order: refuse
-                    // while a dependent still runs.
-                    for (other_def, other_svc) in SERVICE_TABLE.iter().zip(self.services.iter()) {
-                        if other_def.depends_on & (1u64 << id) != 0
-                            && matches!(
-                                other_svc.state,
-                                ServiceState::Running | ServiceState::Stopping
-                            )
-                        {
-                            return Err(ServiceError::Dependency);
-                        }
+                // Reverse dependency order (SVC-01
+                // extends AD-08 from stop to restart):
+                // refuse while a dependent still runs,
+                // so a dependency is never bounced out
+                // from under a live dependent either.
+                for (other_def, other_svc) in SERVICE_TABLE.iter().zip(self.services.iter()) {
+                    if other_def.depends_on & (1u64 << id) != 0
+                        && matches!(
+                            other_svc.state,
+                            ServiceState::Running | ServiceState::Stopping
+                        )
+                    {
+                        return Err(ServiceError::Dependency);
                     }
                 }
                 let runtime = &mut self.services[slot];
                 runtime.state = ServiceState::Stopping;
                 runtime.desired_running = op == ServiceControlOp::Restart;
+                // SVC-01: arm the graceful-stop deadline.
+                // The dispatcher escalates to a kill if
+                // the service is still Stopping then.
+                runtime.stop_deadline_tick = now + def.stop_timeout_ticks;
+                runtime.stop_escalated = false;
                 if op == ServiceControlOp::Restart {
                     // Manual restart resets the budget;
                     // the restart itself is counted by
@@ -3708,17 +3862,22 @@ impl Supervisor {
         runtime.last_status = status;
         runtime.last_progress_tick = now;
         runtime.pid = 0;
+        runtime.stop_deadline_tick = 0;
+        runtime.stop_escalated = false;
         let action = if class == FailureClass::OperatorStop {
             runtime.state = ServiceState::Stopped;
             runtime.ready_tick = now;
             ServiceAction::Stopped
         } else if class == FailureClass::OperatorRestart {
+            // Manual restart reset the restart count in
+            // `control`, so the effective backoff is the
+            // base backoff, never the exponential tail.
             runtime.state = ServiceState::Backoff;
-            runtime.ready_tick = now + def.backoff_ticks;
+            runtime.ready_tick = now + effective_backoff_ticks(&def, runtime.restarts);
             ServiceAction::Restart
         } else if def.policy.allows(failure) && runtime.restarts < def.max_restarts {
             runtime.state = ServiceState::Backoff;
-            runtime.ready_tick = now + def.backoff_ticks;
+            runtime.ready_tick = now + effective_backoff_ticks(&def, runtime.restarts);
             ServiceAction::Restart
         } else if failure && def.policy.allows(failure) {
             runtime.state = ServiceState::Failed;
@@ -3799,13 +3958,19 @@ pub enum OperatorCommand {
     Ping,
     KillNet,
     Udp,
-    /// AD-08 operator lifecycle control of the net
-    /// service, the persistent operational service:
-    /// `svc start net` / `svc stop net` /
-    /// `svc restart net` (clean stop, not kill).
-    SvcStartNet,
-    SvcStopNet,
-    SvcRestartNet,
+    /// SVC-01 operator lifecycle control of any table
+    /// service: `svc start|stop|restart
+    /// <fault|ok|once|net|kill>`. AD-08 wired only
+    /// netsvc (codes 14/15/16, kept exact); the other
+    /// services take codes 17..=28 in
+    /// fault/ok/once/kill order. The supervisor model
+    /// decides legality (validation-only services are
+    /// refused `policy-never` operationally); init
+    /// executes the accepted intent.
+    SvcControl {
+        op: ServiceControlOp,
+        service: u64,
+    },
     Unknown,
     Empty,
 }
@@ -3828,9 +3993,28 @@ impl OperatorCommand {
             Self::Ping => 11,
             Self::KillNet => 12,
             Self::Udp => 13,
-            Self::SvcStartNet => 14,
-            Self::SvcStopNet => 15,
-            Self::SvcRestartNet => 16,
+            Self::SvcControl { op, service } => {
+                // Net keeps its AD-08 codes 14/15/16;
+                // fault/ok/once/kill follow in blocks
+                // of three (start/stop/restart).
+                let base = match service {
+                    4 => 14,
+                    1 => 17,
+                    2 => 20,
+                    3 => 23,
+                    5 => 26,
+                    _ => 0,
+                };
+                if base == 0 {
+                    0
+                } else {
+                    base + match op {
+                        ServiceControlOp::Start => 0,
+                        ServiceControlOp::Stop => 1,
+                        ServiceControlOp::Restart => 2,
+                    }
+                }
+            }
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -3850,9 +4034,24 @@ impl OperatorCommand {
             Self::Ping => "ping",
             Self::KillNet => "kill-net",
             Self::Udp => "udp",
-            Self::SvcStartNet => "svc-start-net",
-            Self::SvcStopNet => "svc-stop-net",
-            Self::SvcRestartNet => "svc-restart-net",
+            Self::SvcControl { op, service } => match (service, op) {
+                (1, ServiceControlOp::Start) => "svc-start-fault",
+                (1, ServiceControlOp::Stop) => "svc-stop-fault",
+                (1, ServiceControlOp::Restart) => "svc-restart-fault",
+                (2, ServiceControlOp::Start) => "svc-start-ok",
+                (2, ServiceControlOp::Stop) => "svc-stop-ok",
+                (2, ServiceControlOp::Restart) => "svc-restart-ok",
+                (3, ServiceControlOp::Start) => "svc-start-once",
+                (3, ServiceControlOp::Stop) => "svc-stop-once",
+                (3, ServiceControlOp::Restart) => "svc-restart-once",
+                (4, ServiceControlOp::Start) => "svc-start-net",
+                (4, ServiceControlOp::Stop) => "svc-stop-net",
+                (4, ServiceControlOp::Restart) => "svc-restart-net",
+                (5, ServiceControlOp::Start) => "svc-start-kill",
+                (5, ServiceControlOp::Stop) => "svc-stop-kill",
+                (5, ServiceControlOp::Restart) => "svc-restart-kill",
+                _ => "svc-control-unknown",
+            },
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -3934,6 +4133,10 @@ pub fn operator_line(line: &[u8]) -> &[u8] {
     &line[start..end]
 }
 
+const fn svc_command(op: ServiceControlOp, service: u64) -> OperatorCommand {
+    OperatorCommand::SvcControl { op, service }
+}
+
 pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
     let trimmed = operator_line(line);
     match trimmed {
@@ -3949,9 +4152,21 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         b"net status" => OperatorCommand::NetStatus,
         b"kill net" => OperatorCommand::KillNet,
         b"udp" => OperatorCommand::Udp,
-        b"svc start net" => OperatorCommand::SvcStartNet,
-        b"svc stop net" => OperatorCommand::SvcStopNet,
-        b"svc restart net" => OperatorCommand::SvcRestartNet,
+        b"svc start fault" => svc_command(ServiceControlOp::Start, 1),
+        b"svc stop fault" => svc_command(ServiceControlOp::Stop, 1),
+        b"svc restart fault" => svc_command(ServiceControlOp::Restart, 1),
+        b"svc start ok" => svc_command(ServiceControlOp::Start, 2),
+        b"svc stop ok" => svc_command(ServiceControlOp::Stop, 2),
+        b"svc restart ok" => svc_command(ServiceControlOp::Restart, 2),
+        b"svc start once" => svc_command(ServiceControlOp::Start, 3),
+        b"svc stop once" => svc_command(ServiceControlOp::Stop, 3),
+        b"svc restart once" => svc_command(ServiceControlOp::Restart, 3),
+        b"svc start net" => svc_command(ServiceControlOp::Start, 4),
+        b"svc stop net" => svc_command(ServiceControlOp::Stop, 4),
+        b"svc restart net" => svc_command(ServiceControlOp::Restart, 4),
+        b"svc start kill" => svc_command(ServiceControlOp::Start, 5),
+        b"svc stop kill" => svc_command(ServiceControlOp::Stop, 5),
+        b"svc restart kill" => svc_command(ServiceControlOp::Restart, 5),
         _ if ping_target(trimmed).is_some() => OperatorCommand::Ping,
         _ if note_text(trimmed).is_some() => OperatorCommand::WriteNote,
         _ => OperatorCommand::Unknown,
@@ -5171,9 +5386,19 @@ mod tests {
         assert_eq!(SERVICE_TABLE[0].max_restarts, 2);
         assert_eq!(SERVICE_TABLE[0].backoff_ticks, 4);
         assert_eq!(SERVICE_TABLE[1].name, "oksvc");
-        assert_eq!(SERVICE_TABLE[1].policy, RestartPolicy::Always);
-        assert_eq!(SERVICE_TABLE[1].max_restarts, 1);
+        // SVC-01: production heartbeat service.
+        assert_eq!(SERVICE_TABLE[1].policy, RestartPolicy::OnFailure);
+        assert_eq!(SERVICE_TABLE[1].max_restarts, 3);
         assert!(SERVICE_TABLE[1].heartbeat);
+        assert!(!SERVICE_TABLE[1].validation_only);
+        assert_eq!(
+            SERVICE_TABLE[1].heartbeat_window_ticks,
+            4 * HEARTBEAT_PERIOD_TICKS
+        );
+        for def in SERVICE_TABLE {
+            assert!(def.stop_timeout_ticks > 0, "{}", def.name);
+            assert!(def.max_backoff_ticks >= def.backoff_ticks);
+        }
         assert_eq!(SERVICE_TABLE[2].policy, RestartPolicy::Never);
         assert_eq!(SERVICE_TABLE[3].name, "netsvc");
         assert_eq!(SERVICE_TABLE[3].image, IMAGE_NET);
@@ -5232,7 +5457,8 @@ mod tests {
             assert_eq!(restarts, run);
             if run < 2 {
                 assert_eq!(action, ServiceAction::Restart);
-                assert_eq!(ready, now + 1 + 4);
+                // SVC-01 exponential backoff: 4, then 8.
+                assert_eq!(ready, now + 1 + (4 << run));
                 assert_eq!(sup.state(1), Some(ServiceState::Backoff));
                 // Backoff is enforced to the tick.
                 assert_eq!(
@@ -5263,33 +5489,40 @@ mod tests {
     }
 
     #[test]
-    fn supervisor_always_heartbeat_and_never() {
+    fn supervisor_heartbeat_on_failure_and_never() {
         let mut sup = Supervisor::new();
         // faultsvc must start first (order), then oksvc.
         sup.check_start(1, IMAGE_FAULT, 0, 0).unwrap();
         sup.commit_start(1, 22, 0).unwrap();
         sup.terminate(22, 270, true, 1).unwrap();
         let grants = grant_send(CHAN_CONSOLE_IN);
-        for (run, pid) in [(0u64, 25u64), (1, 26)] {
-            let now = 10 + run * 10;
-            assert!(sup.check_start(2, IMAGE_SVC_OK, grants, now).is_ok());
-            assert_eq!(sup.commit_start(2, pid, now), Ok(run));
-            assert_eq!(sup.heartbeat(pid, now), Some((2, run + 1)));
-            // A non-heartbeat service pid has no heartbeat.
-            assert_eq!(sup.heartbeat(999, now), None);
-            let (_, action, _, ready) = sup.terminate(pid, 0, false, now + 1).unwrap();
-            if run == 0 {
-                assert_eq!(action, ServiceAction::Restart);
-                assert_eq!(ready, now + 1 + 2);
-            } else {
-                // Clean exit with budget exhausted: stopped,
-                // not failed.
-                assert_eq!(action, ServiceAction::Stopped);
-                assert_eq!(sup.state(2), Some(ServiceState::Stopped));
-            }
-        }
-        assert_eq!(sup.heartbeats(), 2);
-        assert_eq!(sup.status_word(2), Some(3 | 1 << 8 | 2 << 16 | 2 << 24));
+        // SVC-01: oksvc runs until stopped; a kill is a
+        // failure restart (backoff 2, then 4), a clean
+        // exit after a heartbeat stops without restart
+        // (on-failure), and the status word pins
+        // running/starts/heartbeats while it runs.
+        assert!(sup.check_start(2, IMAGE_SVC_OK, grants, 10).is_ok());
+        assert_eq!(sup.commit_start(2, 25, 10), Ok(0));
+        assert_eq!(sup.heartbeat(25, 10), Some((2, 1)));
+        assert_eq!(sup.heartbeat(999, 10), None);
+        assert_eq!(sup.status_word(2), Some(1 | 1 << 16 | 1 << 24));
+        let (_, action, _, ready) = sup.terminate(25, 265, true, 11).unwrap();
+        assert_eq!(action, ServiceAction::Restart);
+        assert_eq!(ready, 11 + 2);
+        assert!(sup.check_start(2, IMAGE_SVC_OK, grants, ready).is_ok());
+        assert_eq!(sup.commit_start(2, 26, ready), Ok(1));
+        assert_eq!(sup.heartbeat(26, ready), Some((2, 2)));
+        let (_, action, _, ready) = sup.terminate(26, 265, true, 20).unwrap();
+        assert_eq!(action, ServiceAction::Restart);
+        assert_eq!(ready, 20 + 4);
+        assert!(sup.check_start(2, IMAGE_SVC_OK, grants, ready).is_ok());
+        assert_eq!(sup.commit_start(2, 27, ready), Ok(2));
+        assert_eq!(sup.heartbeat(27, ready), Some((2, 3)));
+        let (_, action, _, _) = sup.terminate(27, 0, false, 30).unwrap();
+        assert_eq!(action, ServiceAction::Stopped);
+        assert_eq!(sup.state(2), Some(ServiceState::Stopped));
+        assert_eq!(sup.heartbeats(), 3);
+        assert_eq!(sup.status_word(2), Some(3 | 2 << 8 | 3 << 16 | 3 << 24));
         // oncesvc: policy never, failure still stops cleanly
         // in supervision terms and refuses any restart.
         assert!(sup.check_start(3, IMAGE_EXIT7, 0, 100).is_ok());
@@ -5310,17 +5543,33 @@ mod tests {
     }
     #[test]
     fn supervisor_operational_skips_validation_services() {
-        // PERF-02: operational boots refuse svc 1-3 and
-        // start netsvc/killsvc without them; validation
-        // keeps strict table order.
+        // PERF-02/SVC-01: operational boots refuse the
+        // validation-only faultsvc/oncesvc, start the
+        // production heartbeat oksvc first, then
+        // netsvc/killsvc; validation keeps strict
+        // table order.
         let mut sup = Supervisor::for_scenario(false);
         assert_eq!(
             sup.check_start(1, IMAGE_FAULT, 0, 0),
             Err(ServiceError::Policy)
         );
+        assert_eq!(
+            sup.check_start(3, IMAGE_EXIT7, 0, 0),
+            Err(ServiceError::Policy)
+        );
         let net_grants = grant_send(CHAN_CONSOLE_IN) | grant_recv(CHAN_PONG) | GRANT_NET;
+        // oksvc (operational) has not started: netsvc
+        // first start is out of order.
+        assert_eq!(
+            sup.check_start(4, IMAGE_NET, net_grants, 0),
+            Err(ServiceError::Order)
+        );
+        assert!(sup
+            .check_start(2, IMAGE_SVC_OK, grant_send(CHAN_CONSOLE_IN), 0)
+            .is_ok());
+        assert_eq!(sup.commit_start(2, 3, 0), Ok(0));
         assert!(sup.check_start(4, IMAGE_NET, net_grants, 0).is_ok());
-        assert_eq!(sup.commit_start(4, 3, 0), Ok(0));
+        assert_eq!(sup.commit_start(4, 4, 0), Ok(0));
         assert_eq!(sup.state(1), Some(ServiceState::Idle));
         assert_eq!(sup.status_word(1), Some(0));
         let val = Supervisor::for_scenario(true);
@@ -5344,18 +5593,19 @@ mod tests {
         sup.terminate(22, 270, true, 5000).unwrap();
         assert_eq!(sup.last_progress_tick(1), Some(5000));
         sup.commit_start(1, 23, 5004).unwrap();
-        // AD-08: oksvc's own 512-tick heartbeat deadline
-        // wins over the caller's 8192 progress window.
-        assert_eq!(sup.stalled(10 + 511, 8192), None);
-        assert_eq!(sup.stalled(5004, 8192), Some(2));
+        // SVC-01: oksvc's own heartbeat deadline (four
+        // periods) wins over the caller's 8192 window.
+        let window = 4 * HEARTBEAT_PERIOD_TICKS;
+        assert_eq!(sup.stalled(10 + window - 1, 8192), None);
+        assert_eq!(sup.stalled(10 + window, 8192), Some(2));
         // A fresh heartbeat refreshes the window.
         assert_eq!(sup.heartbeat(25, 5004), Some((2, 2)));
-        assert_eq!(sup.stalled(5004 + 511, 8192), None);
-        assert_eq!(sup.stalled(5004 + 512, 8192), Some(2));
+        assert_eq!(sup.stalled(5004 + window - 1, 8192), None);
+        assert_eq!(sup.stalled(5004 + window, 8192), Some(2));
         // Termination is progress and ends the stall: a
         // non-running service is never reported.
-        sup.terminate(25, 0, false, 5004 + 512).unwrap();
-        assert_eq!(sup.stalled(5004 + 3 * 512, 8192), None);
+        sup.terminate(25, 0, false, 5004 + window).unwrap();
+        assert_eq!(sup.stalled(5004 + 3 * window, 8192), None);
     }
 
     #[test]
@@ -5376,22 +5626,23 @@ mod tests {
         // Operational supervisor: netsvc running.
         let mut sup = Supervisor::for_scenario(false);
         let net = Supervisor::def(4).unwrap();
+        sup.commit_start(2, 28, 10).unwrap();
         sup.commit_start(4, 29, 10).unwrap();
         // Start of a running service and stop of an idle
         // dependent are refused, changing nothing.
         assert_eq!(
-            sup.control(4, ServiceControlOp::Start),
+            sup.control(4, ServiceControlOp::Start, 0),
             Err(ServiceError::Busy)
         );
         assert_eq!(
-            sup.control(5, ServiceControlOp::Stop),
+            sup.control(5, ServiceControlOp::Stop, 0),
             Err(ServiceError::NotRunning)
         );
         // Clean operator stop: explicit Stopping state,
         // desired=false, termination is not a failure
         // and never restarts.
         assert_eq!(
-            sup.control(4, ServiceControlOp::Stop),
+            sup.control(4, ServiceControlOp::Stop, 0),
             Ok(ServiceState::Stopping)
         );
         assert_eq!(sup.state(4), Some(ServiceState::Stopping));
@@ -5401,11 +5652,12 @@ mod tests {
         assert_eq!(action, ServiceAction::Stopped);
         assert_eq!(sup.state(4), Some(ServiceState::Stopped));
         assert_eq!(sup.last_failure(4), Some(FailureClass::OperatorStop));
-        assert!(sup.quiescent());
+        // oksvc is still running, so not quiescent.
+        assert!(!sup.quiescent());
         // Manual start resets the budget and re-arms the
         // spawn gate from Stopped.
         assert_eq!(
-            sup.control(4, ServiceControlOp::Start),
+            sup.control(4, ServiceControlOp::Start, 0),
             Ok(ServiceState::Idle)
         );
         assert_eq!(sup.desired_running(4), Some(true));
@@ -5414,7 +5666,7 @@ mod tests {
         // Operator restart: Stopping with desired=true,
         // termination lands in Backoff for the respawn.
         assert_eq!(
-            sup.control(4, ServiceControlOp::Restart),
+            sup.control(4, ServiceControlOp::Restart, 0),
             Ok(ServiceState::Stopping)
         );
         let (_def, action, _r, ready) = sup.terminate(33, 0, false, 40).unwrap();
@@ -5428,11 +5680,12 @@ mod tests {
     #[test]
     fn ad08_dependency_order_and_reverse_stop() {
         let mut sup = Supervisor::for_scenario(false);
+        sup.commit_start(2, 28, 0).unwrap();
         let kill = Supervisor::def(5).unwrap();
         // killsvc depends on netsvc: start refused while
         // netsvc is not running, by both gates.
         assert_eq!(
-            sup.control(5, ServiceControlOp::Start),
+            sup.control(5, ServiceControlOp::Start, 0),
             Err(ServiceError::Dependency)
         );
         // First start hits the table-order gate first;
@@ -5447,14 +5700,14 @@ mod tests {
         // Reverse order: netsvc cannot stop under a
         // running dependent.
         assert_eq!(
-            sup.control(4, ServiceControlOp::Stop),
+            sup.control(4, ServiceControlOp::Stop, 0),
             Err(ServiceError::Dependency)
         );
         sup.terminate(31, 265, true, 5).unwrap();
         // killsvc is in Backoff; stop netsvc, then its
         // restart is refused on dependency.
         assert_eq!(
-            sup.control(4, ServiceControlOp::Stop),
+            sup.control(4, ServiceControlOp::Stop, 0),
             Ok(ServiceState::Stopping)
         );
         sup.terminate(29, 0, false, 6).unwrap();
@@ -5473,7 +5726,7 @@ mod tests {
         let (_def, action, _r, _ready) = sup.terminate(25, 0, false, 5).unwrap();
         assert_eq!(sup.last_failure(2), Some(FailureClass::HeartbeatMissing));
         assert!(FailureClass::HeartbeatMissing.is_failure());
-        // Policy always + budget left: still restarts.
+        // On-failure + budget left: still restarts.
         assert_eq!(action, ServiceAction::Restart);
         // Second run beats, then exits clean.
         sup.commit_start(2, 26, 10).unwrap();
@@ -5484,20 +5737,57 @@ mod tests {
     }
 
     #[test]
-    fn ad08_svc_net_commands_parse_exactly() {
-        for (line, command, code) in [
-            (
-                b"svc start net".as_slice(),
-                OperatorCommand::SvcStartNet,
-                14,
-            ),
-            (b"svc stop net".as_slice(), OperatorCommand::SvcStopNet, 15),
+    fn svc01_svc_commands_parse_exactly_all_services() {
+        // Net keeps AD-08 codes 14/15/16; fault/ok/
+        // once/kill follow in start/stop/restart blocks.
+        for (line, service, op, code) in [
+            (b"svc start net".as_slice(), 4, ServiceControlOp::Start, 14),
+            (b"svc stop net".as_slice(), 4, ServiceControlOp::Stop, 15),
             (
                 b"svc restart net".as_slice(),
-                OperatorCommand::SvcRestartNet,
+                4,
+                ServiceControlOp::Restart,
                 16,
             ),
+            (
+                b"svc start fault".as_slice(),
+                1,
+                ServiceControlOp::Start,
+                17,
+            ),
+            (b"svc stop fault".as_slice(), 1, ServiceControlOp::Stop, 18),
+            (
+                b"svc restart fault".as_slice(),
+                1,
+                ServiceControlOp::Restart,
+                19,
+            ),
+            (b"svc start ok".as_slice(), 2, ServiceControlOp::Start, 20),
+            (b"svc stop ok".as_slice(), 2, ServiceControlOp::Stop, 21),
+            (
+                b"svc restart ok".as_slice(),
+                2,
+                ServiceControlOp::Restart,
+                22,
+            ),
+            (b"svc start once".as_slice(), 3, ServiceControlOp::Start, 23),
+            (b"svc stop once".as_slice(), 3, ServiceControlOp::Stop, 24),
+            (
+                b"svc restart once".as_slice(),
+                3,
+                ServiceControlOp::Restart,
+                25,
+            ),
+            (b"svc start kill".as_slice(), 5, ServiceControlOp::Start, 26),
+            (b"svc stop kill".as_slice(), 5, ServiceControlOp::Stop, 27),
+            (
+                b"svc restart kill".as_slice(),
+                5,
+                ServiceControlOp::Restart,
+                28,
+            ),
         ] {
+            let command = OperatorCommand::SvcControl { op, service };
             assert_eq!(parse_operator_command(line), command);
             assert_eq!(command.code(), code);
             assert!(command.is_known());
@@ -5507,6 +5797,8 @@ mod tests {
             b"svc stop killsvc".as_slice(),
             b"svc restart".as_slice(),
             b"start net".as_slice(),
+            b"svc start netsvc".as_slice(),
+            b"svc bounce net".as_slice(),
         ] {
             assert_eq!(parse_operator_command(line), OperatorCommand::Unknown);
         }
@@ -5516,6 +5808,119 @@ mod tests {
             Some(ServiceControlOp::Restart)
         );
         assert_eq!(ServiceControlOp::from_code(99), None);
+    }
+
+    #[test]
+    fn svc01_stop_timeout_escalates_once_and_keeps_class() {
+        let mut sup = Supervisor::for_scenario(false);
+        sup.commit_start(2, 3, 0).unwrap();
+        sup.commit_start(4, 4, 0).unwrap();
+        // No stop in flight: no escalation, ever.
+        assert_eq!(sup.stop_escalation(1_000_000), None);
+        // Operator stop arms the 64-tick deadline.
+        assert_eq!(
+            sup.control(2, ServiceControlOp::Stop, 100),
+            Ok(ServiceState::Stopping)
+        );
+        assert_eq!(sup.stop_escalation(163), None);
+        assert_eq!(sup.stop_escalation(164), Some((2, 3, 64)));
+        // Fires once per stop.
+        assert_eq!(sup.stop_escalation(200), None);
+        // The escalated kill keeps the operator class.
+        let (_, action, _, _) = sup.terminate(3, 265, true, 164).unwrap();
+        assert_eq!(action, ServiceAction::Stopped);
+        assert_eq!(sup.last_failure(2), Some(FailureClass::OperatorStop));
+        assert_eq!(sup.stop_escalation(1_000_000), None);
+        // Restart arms it too, class operator-restart,
+        // backoff is the base (budget was reset).
+        assert_eq!(
+            sup.control(4, ServiceControlOp::Restart, 300),
+            Ok(ServiceState::Stopping)
+        );
+        assert_eq!(sup.stop_escalation(364), Some((4, 4, 64)));
+        let (_, action, _, ready) = sup.terminate(4, 265, true, 364).unwrap();
+        assert_eq!(action, ServiceAction::Restart);
+        assert_eq!(ready, 364 + 2);
+        assert_eq!(sup.last_failure(4), Some(FailureClass::OperatorRestart));
+        // A clean stop before the deadline never escalates.
+        let mut sup = Supervisor::for_scenario(false);
+        sup.commit_start(2, 3, 0).unwrap();
+        sup.control(2, ServiceControlOp::Stop, 10).unwrap();
+        sup.terminate(3, 0, false, 20).unwrap();
+        assert_eq!(sup.stop_escalation(1_000_000), None);
+    }
+
+    #[test]
+    fn svc01_exponential_backoff_caps_and_manual_reset() {
+        let fault = Supervisor::def(1).unwrap();
+        assert_eq!(effective_backoff_ticks(&fault, 0), 4);
+        assert_eq!(effective_backoff_ticks(&fault, 1), 8);
+        assert_eq!(effective_backoff_ticks(&fault, 2), 16);
+        assert_eq!(effective_backoff_ticks(&fault, 3), 32);
+        assert_eq!(effective_backoff_ticks(&fault, 4), 32);
+        assert_eq!(effective_backoff_ticks(&fault, 1_000), 32);
+        let ok = Supervisor::def(2).unwrap();
+        assert_eq!(effective_backoff_ticks(&ok, 0), 2);
+        assert_eq!(effective_backoff_ticks(&ok, 1), 4);
+        assert_eq!(effective_backoff_ticks(&ok, 2), 8);
+        assert_eq!(effective_backoff_ticks(&ok, 3), 16);
+        assert_eq!(effective_backoff_ticks(&ok, 9), 16);
+        let once = Supervisor::def(3).unwrap();
+        assert_eq!(effective_backoff_ticks(&once, 0), 0);
+        assert_eq!(effective_backoff_ticks(&once, 5), 0);
+        // Manual start resets the restart budget; the
+        // respawn itself counts as a restart at commit,
+        // so the next failure's exponent is that count
+        // (the formula keys on restarts at termination).
+        let mut sup = Supervisor::new();
+        sup.commit_start(1, 22, 0).unwrap();
+        sup.terminate(22, 270, true, 1).unwrap();
+        sup.commit_start(1, 23, 5).unwrap();
+        let (_, _, _, ready) = sup.terminate(23, 270, true, 6).unwrap();
+        assert_eq!(ready, 6 + 8);
+        sup.control(1, ServiceControlOp::Start, 100).unwrap();
+        sup.commit_start(1, 24, 100).unwrap();
+        let (_, _, _, ready) = sup.terminate(24, 270, true, 101).unwrap();
+        assert_eq!(ready, 101 + 8);
+    }
+
+    #[test]
+    fn svc01_dependency_restart_refused_and_shutdown_order() {
+        let mut sup = Supervisor::for_scenario(false);
+        sup.commit_start(2, 3, 0).unwrap();
+        sup.commit_start(4, 4, 0).unwrap();
+        sup.commit_start(5, 5, 0).unwrap();
+        // Restarting netsvc under a running dependent
+        // is refused exactly like stopping it.
+        assert_eq!(
+            sup.control(4, ServiceControlOp::Restart, 10),
+            Err(ServiceError::Dependency)
+        );
+        assert_eq!(sup.state(4), Some(ServiceState::Running));
+        // Manual start of the dependent requires the
+        // dependency Running (already covered for the
+        // first start; here after a stop).
+        sup.control(5, ServiceControlOp::Stop, 10).unwrap();
+        sup.terminate(5, 265, true, 11).unwrap();
+        sup.control(4, ServiceControlOp::Stop, 12).unwrap();
+        sup.terminate(4, 0, false, 13).unwrap();
+        assert_eq!(
+            sup.control(5, ServiceControlOp::Start, 14),
+            Err(ServiceError::Dependency)
+        );
+        // Shutdown order: dependents first, then reverse
+        // table order; every service exactly once.
+        let order = Supervisor::shutdown_order();
+        assert_eq!(order, [5, 4, 3, 2, 1]);
+        for def in SERVICE_TABLE {
+            let at = order.iter().position(|&id| id == def.id).unwrap();
+            for dep in SERVICE_TABLE {
+                if def.depends_on & (1u64 << dep.id) != 0 {
+                    let dep_at = order.iter().position(|&id| id == dep.id).unwrap();
+                    assert!(at < dep_at, "{} before dependency {}", def.name, dep.name);
+                }
+            }
+        }
     }
 
     #[test]
