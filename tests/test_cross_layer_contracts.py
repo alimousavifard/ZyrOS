@@ -304,7 +304,7 @@ class SupervisorInitContractTests(unittest.TestCase):
         texts = init_reply_texts()
         self.assertEqual(texts, {
             "REPLY_UNKNOWN": "unknown command\n",
-            "REPLY_HELP": "commands: help health status device spawn kill "
+            "REPLY_HELP": "commands: help health status device agent spawn kill "
                           "svc net ping udp read write fs reboot "
                           "shutdown\n",
             "REPLY_SPAWN_ERROR": "spawn: error\n",
@@ -529,10 +529,34 @@ class FsContractTests(unittest.TestCase):
                      "Health", "Capability", "Policy", "Workload",
                      "Task", "ExecutionResult", "AuditEvent"):
             self.assertIn(name, model)
-        syscall = read("src/execution/unified_guest/syscall.rs")
-        self.assertIn("native_inventory(&NativeFacts {", syscall)
-        self.assertIn("context.store.record.node_id", syscall)
-        self.assertIn("context.net_dev.present()", syscall)
+        agent = read("src/execution/unified_guest/agent.rs")
+        self.assertIn("native_inventory(&NativeFacts {", agent)
+        self.assertIn("context.store.record.node_id", agent)
+        self.assertIn("context.net_dev.present()", agent)
+
+    def test_agent_contract_across_layers(self):
+        # AGT-01: operator code 35, init dispatch + pid
+        # resync, ABI selector, pure decision logic in
+        # the model crate, kernel cycle in agent.rs.
+        operator = read("src/process/operator.rs")
+        self.assertIn("Self::Agent => 35,", operator)
+        self.assertIn('b"agent" => OperatorCommand::Agent,', operator)
+        init = init_source()
+        self.assertIn("node_line_reply(NODE_OP_AGENT)", init)
+        self.assertIn("sync_services(services)", init)
+        abi = abi_consts()
+        self.assertEqual(abi["NODE_OP_AGENT"], 3)
+        model = read("crates/zyros-device-model/src/lib.rs")
+        for name in ("diagnose", "agent_policy", "OperatorIntent",
+                     "AGENT_MAX_RESTARTS_PER_SERVICE",
+                     "AGENT_RESTART_COOLDOWN_TICKS"):
+            self.assertIn(name, model)
+        agent = read("src/execution/unified_guest/agent.rs")
+        for name in ("agent_check", "[RT-AGENT]", "AuditKind::PolicyDenied",
+                     "AuditKind::TaskCompleted", "agent_ack_consume"):
+            self.assertIn(name, agent)
+        dispatcher = read("src/execution/unified_guest/dispatcher.rs")
+        self.assertIn("with_context(agent_check)", dispatcher)
 
 
 class SdkAbiContractTests(unittest.TestCase):
@@ -551,11 +575,11 @@ class SdkAbiContractTests(unittest.TestCase):
             compat)
         self.assertEqual((int(version.group(1)), int(version.group(2))),
                          (abi["ABI_VERSION_MAJOR"], abi["ABI_VERSION_MINOR"]))
-        self.assertIn("(NODE_LINE_BYTES, NODE_OP_HEALTH, NODE_OP_STATUS, NODE_OP_DEVICE)",
+        self.assertIn("(NODE_LINE_BYTES, NODE_OP_HEALTH, NODE_OP_STATUS, NODE_OP_DEVICE, NODE_OP_AGENT)",
                       " ".join(compat.split()).replace("( ", "(").replace(" )", ")"))
         self.assertIn(f"({abi['NODE_LINE_BYTES']}, "
                       f"{abi['NODE_OP_HEALTH']}, {abi['NODE_OP_STATUS']}, "
-                      f"{abi['NODE_OP_DEVICE']})",
+                      f"{abi['NODE_OP_DEVICE']}, {abi['NODE_OP_AGENT']})",
                       compat)
 
     def test_sdk_wrappers_use_abi_constants_not_literals(self):

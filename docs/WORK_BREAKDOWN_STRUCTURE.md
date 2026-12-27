@@ -56,7 +56,7 @@ a higher level until its dependencies and design are understood.
 |---|---|---|
 | `ZYR.04.01` | Versioned System API | Contract design required |
 | `ZYR.04.02` | Identity and local authorization | Hosted contracts and architecture; native runtime future work |
-| `ZYR.04.03` | Storage and filesystem services | Not implemented |
+| `ZYR.04.03` | Storage and filesystem services | Implemented (bounded): NV-07 persistent note store accepted (ADR-092, PR #30, merged `f761b0c`); FS-01 named objects accepted (ADR-118, merged `c8884ab`, up to 8 objects, 0..=192 bytes, crash-safe whole-state append); no directories/general filesystem yet |
 | `ZYR.04.04` | Networking and service lifecycle | In progress: NW-01 net protocol model accepted (ADR-094, PR #32, Run #457, merged `488d217`); NW-02 virtio-net device + grant-gated frame pipe accepted (ADR-095, PR #33, Run #459, merged `349136f`); NW-03 supervised ring-3 net service + ping accepted (ADR-096, PR #35, CI green, merged `25101b2`, ARP/ICMP 4/4, kill/restart, absent-NIC demo still passes, 34 profiles, version 0.1.0); NW-04 UDP echo + Node v0.1 demo gate accepted (ADR-097, PR #36, CI green, merged `2a8cd1f`, byte-exact UDP echo via loopback hostfwd peer, malformed drops=4, kill/restart recovery, ABI v0.10 versioned net_status, 34 profiles, version 0.2.0); AD-05+06 persistent runtime + production isolation accepted (ADR-098, PR #37, merged `a09df2d`, operational serial/diagnostic geometry workers=0 tick_cap=0 progress watchdog, validation demo unchanged, operational Buddy delta 84/100); no TCP/DHCP/DNS/IPv6/sockets |
 | `ZYR.04.05` | Update, recovery and observability services | Partial diagnostics only; service runtime future work |
 
@@ -67,16 +67,16 @@ a higher level until its dependencies and design are understood.
 | `ZYR.05.01` | Provider/model gateway and routing | Hosted model-router contracts exist |
 | `ZYR.05.02` | Memory and context | Planned |
 | `ZYR.05.03` | Planner and task decomposition | Planned |
-| `ZYR.05.04` | Agent runtime and capability discovery | Planned |
-| `ZYR.05.05` | Policy, execution broker, verification and audit | Architecture boundary defined; runtime planned |
+| `ZYR.05.04` | Agent runtime and capability discovery | First bounded agent implemented locally (AGT-01, ADR-120, on `9fcaf51`; exact-commit CI pending): operational observe/diagnose/policy-gated restart/audit; planner/model/memory/tool registry still planned |
+| `ZYR.05.05` | Policy, execution broker, verification and audit | Local policy gate + audit live for the AGT-01 restart action (ADR-120; epoch/nonce staleness, denial provenance, evidence manifest, bounded audit ring); general execution broker/verification still planned |
 
 ## 6. Device Fabric and Managed Nodes — `ZYR.06`
 
 | WBS | Element | Current state |
 |---|---|---|
-| `ZYR.06.01` | Canonical Node/Device model | Proposed contract |
+| `ZYR.06.01` | Canonical Node/Device model | Implemented: `zyros-device-model` crate + native inventory accepted (D-01, ADR-119, merged `ee9d121`, released 0.3.0); wire format/Fabric still future |
 | `ZYR.06.02` | Identity, enrollment and trust lifecycle | Hosted protocol contracts; production enrollment future work |
-| `ZYR.06.03` | Inventory, capability discovery and health | Planned |
+| `ZYR.06.03` | Inventory, capability discovery and health | Native inventory/health implemented (D-01 operator `device`; AGT-01 agent observation, ADR-120 local); managed-node inventory/discovery still planned |
 | `ZYR.06.04` | Authenticated transport, replay protection and receipts | Contract foundations; production transport future work |
 | `ZYR.06.05` | Two-Node management MVP | Planned; may prototype on Linux before native OS services |
 

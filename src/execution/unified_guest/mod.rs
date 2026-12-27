@@ -980,6 +980,9 @@ use user_memory::*;
 mod recovery;
 #[allow(unused_imports)]
 use recovery::*;
+mod agent;
+#[allow(unused_imports)]
+use agent::*;
 mod console;
 #[cfg(zyros_demo)]
 mod demo;

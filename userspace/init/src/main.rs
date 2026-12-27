@@ -41,7 +41,7 @@ use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 use zyros_abi::sdk::{self, Error};
 use zyros_abi::{
     DATA_VA, EAGAIN, ECHILD, EINVAL, ENOENT, ENOMEM, ENOSPC, EPERM, EPIPE, INIT_BOOT_FLAG_DEMO,
-    NODE_OP_DEVICE, NODE_OP_HEALTH, NODE_OP_STATUS, POWER_REBOOT, POWER_SHUTDOWN,
+    NODE_OP_AGENT, NODE_OP_DEVICE, NODE_OP_HEALTH, NODE_OP_STATUS, POWER_REBOOT, POWER_SHUTDOWN,
     SVC_CONTROL_RESTART, SVC_CONTROL_START, SVC_CONTROL_STOP,
 };
 
@@ -52,7 +52,7 @@ use zyros_abi::{
 /// supervisor/operator model.
 const REPLY_UNKNOWN: &[u8] = b"unknown command\n";
 const REPLY_HELP: &[u8] =
-    b"commands: help health status device spawn kill svc net ping udp read write fs reboot shutdown\n";
+    b"commands: help health status device agent spawn kill svc net ping udp read write fs reboot shutdown\n";
 const REPLY_SPAWN_ERROR: &[u8] = b"spawn: error\n";
 const REPLY_SPAWN_EXIT: &[u8] = b"spawn: exit=42\n";
 const REPLY_KILL: &[u8] = b"kill: status=265 restarted=1\n";
@@ -362,7 +362,10 @@ fn svc_status_exact() {
 fn stop_net(services: &Services) {
     net_req(3, [0; 4]);
     match sdk::wait(services.net_pid) {
-        Ok(0) | Ok(265) => {}
+        // ECHILD: the tracked incarnation was already
+        // reaped (agent restart resync normally prevents
+        // this; the clean-stop request still landed).
+        Ok(0) | Ok(265) | Err(Error(ECHILD)) => {}
         _ => bad(),
     }
 }
@@ -426,6 +429,52 @@ fn hex_digit(nibble: u8) -> u8 {
     }
 }
 
+/// AGT-01: parse ` <key>=<pid>` from the agent line.
+fn agent_line_pid(text: &[u8], key: &[u8]) -> Option<u64> {
+    let mut index = 0usize;
+    while index + key.len() <= text.len() {
+        if &text[index..index + key.len()] == key {
+            let mut value = 0u64;
+            let mut digits = 0usize;
+            let mut cursor = index + key.len();
+            while cursor < text.len() && text[cursor].is_ascii_digit() {
+                value = value * 10 + u64::from(text[cursor] - b'0');
+                digits += 1;
+                cursor += 1;
+            }
+            return (digits > 0).then_some(value);
+        }
+        index += 1;
+    }
+    None
+}
+
+/// AGT-01: resync tracked service pids/running flags
+/// from the kernel agent line. An agent restart spawns
+/// a new incarnation init did not start; without this,
+/// kill/stop/shutdown would act on a stale pid. Only
+/// operational boots run the agent; the validation
+/// script keeps its exact syscall accounting.
+fn sync_services(services: &mut Services) {
+    let len = match sdk::node_line(out(), NODE_OP_AGENT) {
+        Ok(len) if (1..=256).contains(&len) => len,
+        _ => bad(),
+    };
+    let text = &out()[..len];
+    if let Some(pid) = agent_line_pid(text, b" ok=") {
+        services.ok_pid = pid;
+        services.ok_running = pid != 0;
+    }
+    if let Some(pid) = agent_line_pid(text, b" net=") {
+        services.net_pid = pid;
+        services.net_running = pid != 0;
+    }
+    if let Some(pid) = agent_line_pid(text, b" kill=") {
+        services.kill_pid = pid;
+        services.kill_running = pid != 0;
+    }
+}
+
 /// The operator loop: park in opcmd for one console
 /// line at a time and execute the parsed command
 /// until shutdown/reboot. Command codes are the
@@ -440,6 +489,9 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
             }
             Err(_) => bad(),
         };
+        if !demo && matches!(code, 4 | 5 | 6 | 12 | 14..=28) {
+            sync_services(services);
+        }
         match code {
             1 => reply(REPLY_HELP),
             9 => node_line_reply(NODE_OP_HEALTH),
@@ -498,6 +550,14 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
             33 => fs_delete_command(),
             // D-01 device-model inventory (code 34).
             34 => node_line_reply(NODE_OP_DEVICE),
+            // AGT-01 agent line (code 35); also resyncs
+            // tracked pids after an agent restart.
+            35 => {
+                if !demo {
+                    sync_services(services);
+                }
+                node_line_reply(NODE_OP_AGENT);
+            }
             _ => bad(),
         }
     }

@@ -1,8 +1,12 @@
 # ZyrOS ABI & SDK (AD-09)
 
-The user/kernel contract is **frozen at ABI v0.17**
+The user/kernel contract is **frozen at ABI v0.18**
 (ADR-107, appended by ADR-112, ADR-113, ADR-115,
-ADR-116, ADR-118 and ADR-119). D-01 appends no
+ADR-116, ADR-118, ADR-119 and ADR-120). AGT-01 appends
+no syscall number: it adds the `NODE_OP_AGENT` (3)
+selector to `node`, formatting the agent
+cycle/diagnosis/action/audit line plus tracked service
+pids in the same 256-byte frame. D-01 appends no
 syscall number: it adds the `NODE_OP_DEVICE` (2)
 selector to `node`, formatting the native
 device-model inventory line in the same 256-byte

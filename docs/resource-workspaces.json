@@ -128,7 +128,7 @@
         "Do not lose firmware memory classifications or ACPI addresses required later.",
         "Preserve stable borrowed snapshot lifetime."
       ],
-      "notes": "Breakdown at current constants: 1,024 MemoryRegion entries × 32 bytes plus a 2,096-byte AcpiDiscovery object = 34,864 bytes. The separately registered ACPI platform-table workspace is not included.",
+      "notes": "Breakdown at current constants: 1,024 MemoryRegion entries \u00d7 32 bytes plus a 2,096-byte AcpiDiscovery object = 34,864 bytes. The separately registered ACPI platform-table workspace is not included.",
       "owner": "boot::info::BootInfoSnapshot",
       "alignment_bytes": 8,
       "occupancy_status": "unknown",
@@ -583,6 +583,31 @@
       "alignment_bytes": 8,
       "occupancy_status": "unknown",
       "occupancy_notes": "Queue depth, held maximum and ring-full drops are reported in [RT-PERF] (net_rx_queued/net_rx_held_max/net_rx_ring_drops).",
+      "excluded_features": [
+        "qemu-buddy-page-table-test",
+        "qemu-irq-entry-test",
+        "qemu-pm-clock-test"
+      ]
+    },
+    {
+      "id": "agent-state",
+      "symbol_suffix": "::unified_guest::agent::AGENT",
+      "category": "architecture_core",
+      "purpose": "AGT-01 agent state (ADR-120): cycle/diagnosis dedup, bounded 16-event audit log with denial provenance, per-service agent restart budget/cooldown counters, last execution result with evidence manifest, and agent-restart ack consumption state.",
+      "lifecycle": "Static for the whole boot; mutated only by the operational agent cycle, spawn commit/refusal hooks and ack consumption, serialized in the dispatcher/syscall path with IF clear.",
+      "criticality": "safety-critical",
+      "review_priority": "P2",
+      "expected_size_bytes": 1920,
+      "optimization_hypothesis": "No reduction proposed; the audit ring bound (16 events) fixes the size.",
+      "safety_constraints": [
+        "Single-BSP serialized access only; never share across dispatch contexts.",
+        "Audit ring stays bounded; sequence numbers make overwrite loss visible."
+      ],
+      "notes": "Added in AGT-01 (ADR-120) as its own static because the dispatcher context is constructed by value on the boot stack; registered in the same package (GATE-01 lesson). The unified_guest module is cfg(zyros_unified), so the isolated buddy/irq/pm-clock profiles compile it out, exactly like unified-dispatcher-context.",
+      "owner": "execution::unified_guest::agent",
+      "alignment_bytes": 8,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "Cycle/action/denial/audit counters are reported by the operator agent line and [RT-AGENT] records.",
       "excluded_features": [
         "qemu-buddy-page-table-test",
         "qemu-irq-entry-test",

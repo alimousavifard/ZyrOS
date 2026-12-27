@@ -61,6 +61,11 @@ pub enum OperatorCommand {
     /// device-model inventory (identity, devices,
     /// workloads) built from live kernel state.
     Device,
+    /// AGT-01 (ADR-120): `agent` reports the agent
+    /// cycle/diagnosis/action/audit line and resyncs
+    /// init's tracked service pids after an agent
+    /// restart. Code appends after Device.
+    Agent,
     Unknown,
     Empty,
 }
@@ -111,6 +116,7 @@ impl OperatorCommand {
             Self::FsList => 32,
             Self::FsDelete => 33,
             Self::Device => 34,
+            Self::Agent => 35,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -154,6 +160,7 @@ impl OperatorCommand {
             Self::FsList => "fs-list",
             Self::FsDelete => "fs-delete",
             Self::Device => "device",
+            Self::Agent => "agent",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -296,6 +303,7 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         b"udp" => OperatorCommand::Udp,
         b"fs ls" => OperatorCommand::FsList,
         b"device" => OperatorCommand::Device,
+        b"agent" => OperatorCommand::Agent,
         b"svc start fault" => svc_command(ServiceControlOp::Start, 1),
         b"svc stop fault" => svc_command(ServiceControlOp::Stop, 1),
         b"svc restart fault" => svc_command(ServiceControlOp::Restart, 1),

@@ -55,7 +55,7 @@ ZyrOS is organized into five cooperating areas:
 |---|---|---|
 | **Kernel & hardware** | Boot, memory, address spaces, interrupts, scheduling, and execution foundations | Active x86-64 kernel development; key runtime milestones validated in QEMU |
 | **System Platform** | Versioned APIs, services, storage, networking, security, and observability | Architecture and hosted contracts exist; substantial runtime work remains |
-| **Intelligence Core** | Model gateway, context, planning, agents, policy, execution, and verification | Architectural direction and hosted contracts; Agent runtime not yet implemented |
+| **Intelligence Core** | Model gateway, context, planning, agents, policy, execution, and verification | First bounded native agent (observe/diagnose/policy-gated restart/audit, ADR-120, local; CI acceptance pending); planner/model/memory not yet implemented |
 | **Device Fabric** | Device identity, enrollment, capabilities, and controlled cross-device operations | Device model crate and native-node inventory implemented (D-01, operator `device`); enrollment/Fabric runtime not yet implemented |
 | **Experience** | Human-facing interaction, including agent-led and complementary visual surfaces | Product principles defined; production experience environment not yet implemented |
 

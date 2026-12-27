@@ -10,6 +10,25 @@ accepted only after exact-commit CI passes; see
 
 ## [Unreleased]
 
+### Added
+
+- AGT-01 first real agent (ADR-120, implemented
+  locally on `9fcaf51`; exact-commit CI is the
+  acceptance gate): operational agent cycle every 128
+  ticks observes the device-model inventory plus
+  supervisor health/status, diagnoses a stopped or
+  degraded service, and restarts it only inside policy
+  (operator intent, 2 restarts/service/boot, 512-tick
+  cooldown, dependency and `evaluate_policy` gates);
+  every diagnosis/denial/restart/completion is
+  `[RT-AGENT]`-recorded and audited with denial
+  provenance and an evidence manifest. Operator
+  `agent` (code 35) via ABI v0.18 `NODE_OP_AGENT`;
+  help gains `agent` (console pins 977 -> 983,
+  983 -> 989). Guest proof
+  `scripts/test_agent_guest.py`. No planner/model/
+  Fabric; the only action is a supervised restart.
+
 ## [0.3.0] — Stabilization and device model
 
 Release: <https://github.com/alimousavifard/ZyrOS/releases/tag/v0.3.0>

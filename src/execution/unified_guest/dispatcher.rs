@@ -165,6 +165,7 @@ pub(super) fn dispatch_loop(
         }
         with_context(io::service);
         with_context(svc_auto_restart_check);
+        with_context(agent_check);
         with_context(poll_console_input);
         with_context(poll_net_input);
         with_context(svc_stop_escalation_check);
