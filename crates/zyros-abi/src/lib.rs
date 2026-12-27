@@ -2,7 +2,7 @@
 #![no_std]
 //! Stable numeric contract for freestanding callers and the kernel.
 //! AD-09 (ADR-107) freezes ABI v0.11; NET-01 appends v0.12,
-//! FIX-05..08 append v0.13, and AD-09 adds the typed
+//! FIX-05..08 append v0.13, REC-01 appends v0.14 (EIO), and AD-09 adds the typed
 //! userspace SDK behind the `sdk` feature; the kernel
 //! builds without it and sees only the numbers.
 mod numbers;
@@ -43,9 +43,9 @@ mod tests {
         assert_eq!(
             [
                 EPERM, ENOENT, ESRCH, ECHILD, EAGAIN, ENOMEM, EFAULT, EBUSY, EINVAL, EPIPE, ENOSYS,
-                ETIMEDOUT
+                ETIMEDOUT, EIO
             ],
-            [1, 2, 3, 10, 11, 12, 14, 16, 22, 32, 38, 110]
+            [1, 2, 3, 10, 11, 12, 14, 16, 22, 32, 38, 110, 5]
         );
         assert_eq!((SYSCALL_VECTOR, GRANT_NET, IPC_MSG_BYTES), (128, 256, 128));
         assert_eq!(
@@ -53,7 +53,7 @@ mod tests {
             (0, 1, 2)
         );
         // AD-09 freeze pins: version, entry ABI, window.
-        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 13));
+        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 14));
         assert_eq!(
             (NODE_LINE_BYTES, NODE_OP_HEALTH, NODE_OP_STATUS),
             (256, 0, 1)

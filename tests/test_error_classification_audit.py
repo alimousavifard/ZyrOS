@@ -5,7 +5,10 @@
 test mirrors the rules over every literal
 `fail("...")` site in `src/` and pins the audit-table
 counts recorded in ADR-109 (SVC-01/ADR-111 adds two
-`svc-stop-timeout` sites, service domain), so adding a
+`svc-stop-timeout` sites, service domain; REC-01/
+ADR-115 contains svc-stalled, store-submit/flush,
+console-line, net-recv-park and one kill site, and
+adds io-wake/io-block invariant sites), so adding a
 failure site
 forces a deliberate classification review instead of
 silently growing an unclassified halt. The Rust host
@@ -59,27 +62,27 @@ def literal_fail_sites():
 class AuditTests(unittest.TestCase):
     def test_audit_table_counts(self):
         sites = literal_fail_sites()
-        self.assertEqual(len(sites), 726)
-        self.assertEqual(len({cls for _, cls in sites}), 145)
+        self.assertEqual(len(sites), 722)
+        self.assertEqual(len({cls for _, cls in sites}), 140)
         self.assertEqual(
             Counter(domain_of(cls) for _, cls in sites),
             Counter({
-                "kernel-invariant": 534,
-                "resource": 105,
-                "device": 56,
-                "storage": 13,
-                "process": 13,
-                "service": 5,
+                "kernel-invariant": 536,
+                "resource": 104,
+                "device": 55,
+                "storage": 11,
+                "process": 12,
+                "service": 4,
             }))
         self.assertEqual(
             Counter(domain_of(cls) for cls in {c for _, c in sites}),
             Counter({
                 "kernel-invariant": 102,
-                "resource": 12,
-                "device": 11,
-                "storage": 9,
+                "resource": 11,
+                "device": 10,
+                "storage": 7,
                 "process": 7,
-                "service": 4,
+                "service": 3,
             }))
 
     def test_representative_classes_match_rust_table(self):
@@ -117,7 +120,16 @@ class AuditTests(unittest.TestCase):
         # halts: containing them could wedge init.
         self.assertIn('fail("opcmd", init_id)', console)
         self.assertIn('fail("ipc-deliver"', guest)
-        self.assertIn('fail("console-line"', console)
+        # REC-01: console-line, net-recv-park and the
+        # stall/storage halts are contained now.
+        self.assertNotIn('fail("console-line"', console)
+        self.assertNotIn('fail("svc-stalled"', guest)
+        self.assertNotIn('fail("net-recv-park"', guest)
+        io = (ROOT / "src/execution/unified_guest/io.rs"
+              ).read_text(encoding="utf-8")
+        self.assertNotIn('fail("store-', io)
+        self.assertIn("contain_io_failure", io)
+        self.assertIn("svc_auto_restart_check", guest)
 
     def test_rt_fail_records_carry_domain(self):
         for relative in ("src/execution/mod.rs",
@@ -127,7 +139,8 @@ class AuditTests(unittest.TestCase):
             self.assertIn("classify_fail_class(class)", text, relative)
         fixture = (ROOT / "scripts/test_storage_failures.py"
                    ).read_text(encoding="utf-8")
-        self.assertIn("domain=storage detail=2", fixture)
+        self.assertIn("domain=storage ", fixture)
+        self.assertIn("action=readonly-recovery detail=2", fixture)
 
 
 if __name__ == "__main__":

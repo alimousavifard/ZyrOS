@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Check that the demo never acknowledges a failed disk write or flush."""
+"""REC-01: failed disk write/flush is contained, never acknowledged.
+
+The demo note write fails at the device (blkdebug
+injection); the kernel abandons the request, degrades
+the mount to read-only, answers `note: error`, keeps
+serving (read note = last-good empty) and shuts down
+clean. No false success record, no retained halt.
+"""
 from pathlib import Path
 import subprocess
 import sys
@@ -49,16 +56,20 @@ def exercise(iso, work, name, config, cache, failure):
                           stdout=subprocess.PIPE) as guest:
         for line in guest.stdout:
             log.extend(line)
-            # Failure is a retained halt. Stop only our own emulator.
-            if b"[RT-FAIL]" in line:
-                guest.terminate()
-                break
         guest.wait()
     path = work.parent / f"runtime-{name}-failure.log"
     path.write_bytes(log)
-    marker = f"[RT-FAIL] class={failure} domain=storage detail=2 retained=1".encode()
-    if (marker not in log or b"cmd=write-note " not in log
-            or b"[RT-STORE-WRITE]" in log or b"[RT-RESULT]" in log):
+    marker = (f"[RT-STORE-IO-FAIL] class={failure} seq=2 errno=5 "
+              f"mount=read-only io_failures=1 abandoned=1 retained=0").encode()
+    contained = (f"[RT-CONTAINED] class={failure} domain=storage "
+                 f"action=readonly-recovery detail=2 count=1").encode()
+    if (marker not in log or contained not in log
+            or b"cmd=write-note " not in log
+            or b"note: error" not in log
+            or b"[RT-STORE-WRITE]" in log
+            or b"[RT-FAIL]" in log
+            or b"terminal=clean" not in log
+            or b"store_io_failures=1" not in log):
         raise SystemExit(f"Wrong {name} failure semantics, see {path}")
     with disk.open("rb") as stream:
         boot, note = stream.read(512), stream.read(512)
@@ -66,7 +77,7 @@ def exercise(iso, work, name, config, cache, failure):
     # such guarantee, even when the kernel never published the note.
     if not boot.startswith(b"ZYROSFS1") or (name == "write" and any(note)):
         raise SystemExit(f"Unexpected disk contents after {name} failure")
-    print(f"{failure} passed without a false success record")
+    print(f"{failure} contained: note error, mount read-only, clean shutdown")
 
 
 def main():

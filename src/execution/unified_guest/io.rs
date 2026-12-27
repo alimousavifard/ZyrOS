@@ -9,6 +9,19 @@
 //! `store-*-timeout` failure even while other entities
 //! keep dispatching. The write -> flush transition
 //! completes the write and re-begins as `StoreFlush`.
+//!
+//! REC-01 (ADR-115): device error completions, submit
+//! refusals and deadline expiries are contained, not
+//! halts. The head request is abandoned (counted,
+//! never completed), last-good is not advanced, the
+//! mount degrades to read-only recovery, init wakes
+//! with `-EIO` (or `-ETIMEDOUT` on deadline) and keeps
+//! serving; later appends refuse classed at the mount.
+//! A failed stop-flush still completes the power stop
+//! (recorded degraded): shutdown must not wedge on a
+//! dead device. The DMA bounce frame is never recycled
+//! under a possibly-live transfer; the retained device
+//! state owns it for the rest of the boot.
 use super::*;
 use crate::storage::{encode_record, BlockOp, Record};
 use crate::unified::IoClass;
@@ -17,15 +30,77 @@ fn now() -> u64 {
     exceptions::userpreempt::tick_cell()
 }
 
+/// REC-01: contain one storage failure. Abandon the
+/// head request, degrade the mount, record the
+/// containment and wake init with `errno` -- except a
+/// stop-flush, which wakes with 0 so the power stop
+/// proceeds degraded. `class` is the exact failure
+/// class (`store-write-failed`, `store-flush-timeout`,
+/// ...); its domain is storage by prefix.
+fn contain_io_failure(context: &mut UnifiedContext, class: &str, errno: i64) {
+    let Some(op) = context.io.take() else {
+        return;
+    };
+    let seq = match &op {
+        Operation::Writing(record) | Operation::Flushing(record) => record.seq,
+        Operation::Stopping => context.store.record.seq,
+    };
+    context.store_queue.abandon();
+    let mount = context.store.note_io_failure();
+    serial::write_str("[RT-STORE-IO-FAIL] class=");
+    serial::write_str(class);
+    serial::write_str(" seq=");
+    serial::write_dec_u64(seq);
+    serial::write_str(" errno=");
+    serial::write_dec_u64(errno as u64);
+    serial::write_str(" mount=");
+    serial::write_str(mount.as_str());
+    serial::write_str(" io_failures=");
+    serial::write_dec_u64(context.store.io_failures);
+    serial::write_str(" abandoned=");
+    serial::write_dec_u64(context.store_queue.abandoned());
+    serial::write_str(" retained=0\r\n");
+    record_contained(
+        context,
+        class,
+        crate::unified::RecoveryAction::ReadonlyRecovery,
+        seq,
+    );
+    if matches!(op, Operation::Stopping) {
+        // Power stop proceeds degraded: the flush is
+        // recorded, the console stop step follows, and
+        // init exits clean exactly as on success.
+        serial::write_str("[RT-STORE-FLUSH] seq=");
+        serial::write_dec_u64(context.store.record.seq);
+        serial::write_str(" boot_count=");
+        serial::write_dec_u64(context.store.record.boot_count);
+        serial::write_str(" class=power-stop-degraded\r\n");
+        serial::write_str("[RT-POWER-STOP] step=7 svc=0 name=console pid=");
+        serial::write_dec_u64(context.ipc.receiver(CHAN_CONSOLE_OUT));
+        serial::write_str(" state=running class=stop-next\r\n");
+        context.user_frames[0].rax = 0;
+    } else {
+        context.user_frames[0].rax = (-errno) as u64;
+    }
+    let id = context.table.workers() + 1;
+    if context.table.complete_io(id).is_err() {
+        fail("io-wake", id);
+    }
+}
+
 /// Deadline check, run on every dispatcher pass (from
 /// `service`, and again from the operational progress
 /// watchdog as a backstop). On expiry: count the
 /// timeout, emit `[RT-IO-TIMEOUT]` with the class, age,
-/// deadline and last-success tick, then fail classed.
+/// deadline and last-success tick, then contain it
+/// (REC-01) with `-ETIMEDOUT` to the waiter.
 /// Checked before polling completion: a request that
 /// only completes after its deadline has still missed
 /// the bound it was given.
 pub(super) fn check_overdue(context: &mut UnifiedContext) {
+    if context.io.is_none() {
+        return;
+    }
     let Some((class, age, deadline)) = context.io_tracker.overdue(now()) else {
         return;
     };
@@ -44,8 +119,8 @@ pub(super) fn check_overdue(context: &mut UnifiedContext) {
     serial::write_dec_u64(context.io_tracker.last_success_any_tick());
     serial::write_str(" seq=");
     serial::write_dec_u64(seq);
-    serial::write_str(" retained=1\r\n");
-    fail(class.timeout_class(), seq);
+    serial::write_str(" retained=0\r\n");
+    contain_io_failure(context, class.timeout_class(), ETIMEDOUT);
 }
 
 pub(super) enum Operation {
@@ -54,12 +129,17 @@ pub(super) enum Operation {
     Stopping,
 }
 
+/// Start one init storage operation. Returns `Some(errno)`
+/// when the submit itself was refused and contained
+/// (REC-01): the caller answers init immediately with
+/// `-errno` and init never blocks. `None` means the
+/// operation is in flight and init is io-blocked.
 pub(super) fn start(
     context: &mut UnifiedContext,
     id: u64,
     frame: UserFrame,
     record: Option<Record>,
-) {
+) -> Option<i64> {
     if id != context.table.workers() + 1 || context.io.is_some() {
         fail("io-owner", id);
     }
@@ -71,12 +151,47 @@ pub(super) fn start(
             context.store.next_slot as u64,
             Some(&encode_record(&record)),
         ) {
-            fail("store-submit", record.seq);
+            // REC-01: submit refusal (absent/dead device
+            // or queue state) degrades the mount and
+            // answers -EIO; nothing was submitted, so
+            // nothing is abandoned.
+            let mount = context.store.note_io_failure();
+            serial::write_str("[RT-STORE-IO-FAIL] class=store-submit seq=");
+            serial::write_dec_u64(record.seq);
+            serial::write_str(" errno=");
+            serial::write_dec_u64(EIO as u64);
+            serial::write_str(" mount=");
+            serial::write_str(mount.as_str());
+            serial::write_str(" io_failures=");
+            serial::write_dec_u64(context.store.io_failures);
+            serial::write_str(" abandoned=");
+            serial::write_dec_u64(context.store_queue.abandoned());
+            serial::write_str(" retained=0\r\n");
+            record_contained(
+                context,
+                "store-submit",
+                crate::unified::RecoveryAction::ReadonlyRecovery,
+                record.seq,
+            );
+            return Some(EIO);
         }
         context.io_tracker.begin(IoClass::StoreWrite, now());
         Operation::Writing(record)
     } else {
-        flush(context);
+        if !flush(context) {
+            // REC-01: stop-flush submit refused; the
+            // power stop still proceeds degraded, with
+            // init io-blocked for exactly one service
+            // pass so the wake accounting stays exact.
+            context.io_tracker.begin(IoClass::StoreStopFlush, now());
+            context.user_frames[0] = frame;
+            context.io = Some(Operation::Stopping);
+            if context.table.block_io(id).is_err() {
+                fail("io-block", id);
+            }
+            contain_io_failure(context, "store-stop-flush-failed", EIO);
+            return None;
+        }
         context.io_tracker.begin(IoClass::StoreStopFlush, now());
         Operation::Stopping
     };
@@ -85,17 +200,16 @@ pub(super) fn start(
     if context.table.block_io(id).is_err() {
         fail("io-block", id);
     }
+    None
 }
-fn flush(context: &mut UnifiedContext) {
-    if !submit(
+fn flush(context: &mut UnifiedContext) -> bool {
+    submit(
         &mut context.store_dev,
         &mut context.store_queue,
         BlockOp::Flush,
         0,
         None,
-    ) {
-        fail("store-flush", context.store.record.seq);
-    }
+    )
 }
 /// At most one completion per turn. The per-class I/O
 /// deadline (checked first, every pass) bounds stalled
@@ -105,24 +219,39 @@ pub(super) fn service(context: &mut UnifiedContext) {
         return;
     }
     check_overdue(context);
+    if context.io.is_none() {
+        // REC-01: deadline containment already woke init.
+        return;
+    }
     match poll(&mut context.store_dev, &mut context.store_queue, None) {
         Ok(false) => return,
         Err(()) => {
-            // A failed flush leaves persistence uncertain. Do not advance
-            // last-good, acknowledge the write or recycle the DMA owner.
-            let (class, seq) = match context.io.as_ref().expect("pending I/O") {
-                Operation::Writing(record) => ("store-write-failed", record.seq),
-                Operation::Flushing(record) => ("store-flush-uncertain", record.seq),
-                Operation::Stopping => ("store-stop-flush-failed", context.store.record.seq),
+            // REC-01: a failed write/flush leaves
+            // persistence uncertain. Do not advance
+            // last-good, acknowledge the write or
+            // recycle the DMA owner; degrade the mount
+            // and answer -EIO instead of halting.
+            let class = match context.io.as_ref().expect("pending I/O") {
+                Operation::Writing(_) => "store-write-failed",
+                Operation::Flushing(_) => "store-flush-uncertain",
+                Operation::Stopping => "store-stop-flush-failed",
             };
-            fail(class, seq)
+            contain_io_failure(context, class, EIO);
+            return;
         }
         Ok(true) => {}
     }
     let outcome = match context.io.take().expect("pending I/O") {
         Operation::Writing(record) => {
             context.io_tracker.complete(now());
-            flush(context);
+            if !flush(context) {
+                // REC-01: flush submit refused after the
+                // write landed; persistence is uncertain,
+                // so the record is not committed.
+                context.io = Some(Operation::Flushing(record));
+                contain_io_failure(context, "store-flush-uncertain", EIO);
+                return;
+            }
             context.io_tracker.begin(IoClass::StoreFlush, now());
             context.io = Some(Operation::Flushing(record));
             return;

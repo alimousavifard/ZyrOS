@@ -2202,6 +2202,8 @@ pub struct ProdSnapshot {
     pub store_corrupt_slots: u64,
     pub store_dma_frames: u64,
     pub store_requests: u64,
+    /// REC-01: contained storage I/O failures.
+    pub store_io_failures: u64,
     pub node_id: u64,
     pub node_health_queries: u64,
     pub net_present: u64,

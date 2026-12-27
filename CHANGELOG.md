@@ -12,9 +12,29 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- REC-01 error recovery completion (ADR-115,
+  candidate): stall auto-restart for heartbeat
+  services in the operational scenario (watchdog
+  contained record, `heartbeat-missing` kill,
+  supervisor budget/backoff, kernel reap + `spawn=auto`
+  respawn, operator override during Backoff, init
+  `-ECHILD` acceptance); storage/device I/O failure
+  contained with mount degradation to read-only,
+  last-good reads served, failed write/flush never
+  acknowledged, `-EIO`/`-ETIMEDOUT` to init with
+  `note: error` reply, degraded power-stop flush;
+  console-line drop, second net-recv waiter `-EBUSY`
+  and second deferred kill `-EAGAIN` contained
+  instead of halting; ABI v0.14 appends `EIO=5`;
+  `store_io_failures` evidence field with exact
+  degraded accounting shape. Storage containment is
+  guest-proven under blkdebug write/flush injection;
+  stall auto-restart is host-model proven, guest
+  injection pending an operator path.
+
 - TEST-01..03 stability validation, guest quota
   boundary and cross-layer contract tests (ADR-114,
-  candidate): stability suites judge parsed replies
+  accepted `656fe29`): stability suites judge parsed replies
   (health identity/uptime advance, mixed ping 4/4,
   churn spawn/reap/buddy bounds, boot-loop node id
   persistence with boot count +1); guest storage

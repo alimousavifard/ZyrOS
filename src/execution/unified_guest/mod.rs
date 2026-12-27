@@ -92,6 +92,12 @@ enum Pending {
         image: u64,
         grants: u64,
         service: u64,
+        /// REC-01: kernel auto-respawn of a heartbeat
+        /// service. Init did not ask for this spawn:
+        /// its rax is never written, and a refusal
+        /// marks the service Failed instead of
+        /// answering an errno nobody waits for.
+        auto: bool,
     },
     Reap {
         pid: u64,
@@ -1123,6 +1129,12 @@ enum Termination<'a> {
     Exit(u64),
     Fault(&'a UserEvent),
     Operator(&'a str),
+    /// REC-01: watchdog stall kill of a heartbeat
+    /// service. Like an operator kill (265, zombie)
+    /// but not counted as an operator kill; the
+    /// supervisor class is heartbeat-missing and
+    /// kernel auto-restart is armed by `terminate`.
+    Stall,
 }
 fn terminate_child(context: &mut UnifiedContext, pid: u64, cause: Termination<'_>) {
     let slot = context
@@ -1134,7 +1146,7 @@ fn terminate_child(context: &mut UnifiedContext, pid: u64, cause: Termination<'_
     let status = match cause {
         Termination::Exit(code) => code,
         Termination::Fault(event) => WAIT_KILL_BASE + event.vector,
-        Termination::Operator(_) => WAIT_KILL_BASE + KILL_SIGNAL,
+        Termination::Operator(_) | Termination::Stall => WAIT_KILL_BASE + KILL_SIGNAL,
     };
     let killed = !matches!(cause, Termination::Exit(_));
     if context.spawn.terminate(pid, status, killed).is_err() {
@@ -1170,6 +1182,16 @@ fn terminate_child(context: &mut UnifiedContext, pid: u64, cause: Termination<'_
             serial::write_str(" zombie=1\r\n");
             context.table.kill_entity(entity)
         }
+        Termination::Stall => {
+            serial::write_str("[RT-KILL] pid=");
+            serial::write_dec_u64(pid);
+            serial::write_str(" parent=1 signal=");
+            serial::write_dec_u64(KILL_SIGNAL);
+            serial::write_str(" status=");
+            serial::write_dec_u64(status);
+            serial::write_str(" mode=stall zombie=1\r\n");
+            context.table.kill_entity(entity)
+        }
         Termination::Fault(event) => {
             serial::write_str("[RT-CHILD-KILL] pid=");
             serial::write_dec_u64(pid);
@@ -1200,7 +1222,10 @@ fn terminate_child(context: &mut UnifiedContext, pid: u64, cause: Termination<'_
     }
     record_svc_exit(context, pid, status, killed);
     // Operator delivery has its own pending-kill acknowledgement.
-    if !matches!(cause, Termination::Operator(_)) {
+    // REC-01 stall kill: init is not waiting on the
+    // heartbeat service (it parks in opcmd); the kernel
+    // reaps the zombie itself, so no parent wake.
+    if !matches!(cause, Termination::Operator(_) | Termination::Stall) {
         wake_waiting_parent(context, pid, status);
     }
 }
@@ -1382,6 +1407,77 @@ fn svc_stop_escalation_check(context: &mut UnifiedContext) {
     }
 }
 
+/// REC-01 (ADR-115) kernel auto-restart, run on every
+/// dispatcher pass in the operational scenario only:
+/// reap a heartbeat-service failure zombie immediately
+/// (freeing its slot/frames; init's tracked pid then
+/// waits -ECHILD), and once the supervisor backoff
+/// elapses queue the respawn through the ordinary
+/// pending-spawn machinery as an `auto` spawn. One
+/// pending operation at a time: a busy pending slot
+/// defers to the next pass, never overwrites init's
+/// request. Budget-exhausted services stay Failed
+/// with the node up; operator control disarms.
+fn svc_auto_restart_check(context: &mut UnifiedContext) {
+    if !context.production || context.validation || context.pending.is_some() {
+        return;
+    }
+    // Zombie reap first, for any heartbeat service.
+    for def in crate::process::SERVICE_TABLE {
+        let zombie = context.supervisor.zombie_pid(def.id);
+        if zombie == 0 {
+            continue;
+        }
+        match context.spawn.reap(1, zombie) {
+            Ok((status, slot, _)) => {
+                context.supervisor.note_zombie_reaped(def.id);
+                // Kernel wait on init's behalf: the
+                // wait_ok == reaps identity stays exact.
+                context.wait_ok += 1;
+                context.reaps += 1;
+                serial::write_str("[RT-SVC-AUTO-REAP] svc=");
+                serial::write_dec_u64(def.id);
+                serial::write_str(" name=");
+                serial::write_str(def.name);
+                serial::write_str(" pid=");
+                serial::write_dec_u64(zombie);
+                serial::write_str(" status=");
+                serial::write_dec_u64(status);
+                serial::write_str("\r\n");
+                context.pending = Some(Pending::Reap {
+                    pid: zombie,
+                    slot,
+                    status,
+                });
+                return;
+            }
+            Err(_) => {
+                // Already reaped by init (it was waiting
+                // after all): clear and continue.
+                context.supervisor.note_zombie_reaped(def.id);
+            }
+        }
+    }
+    let now = exceptions::userpreempt::tick_cell();
+    if let Some(def) = context.supervisor.auto_restart_due(now) {
+        serial::write_str("[RT-SVC-AUTO-RESTART] svc=");
+        serial::write_dec_u64(def.id);
+        serial::write_str(" name=");
+        serial::write_str(def.name);
+        serial::write_str(" image=");
+        serial::write_dec_u64(def.image);
+        serial::write_str(" tick=");
+        serial::write_dec_u64(now);
+        serial::write_str("\r\n");
+        context.pending = Some(Pending::Spawn {
+            image: def.image,
+            grants: def.grants,
+            service: def.id,
+            auto: true,
+        });
+    }
+}
+
 mod console;
 #[cfg(zyros_demo)]
 mod demo;
@@ -1551,6 +1647,7 @@ fn dispatch_loop(
             fail("spawn-service", 0);
         }
         with_context(io::service);
+        with_context(svc_auto_restart_check);
         with_context(poll_console_input);
         with_context(poll_net_input);
         with_context(svc_stop_escalation_check);
@@ -3598,7 +3695,33 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                     image,
                     grants,
                     service,
+                    auto,
                 } => {
+                    // REC-01: refusal answer for this
+                    // spawn. Init-requested spawns answer
+                    // -errno in init's rax; a kernel
+                    // auto-respawn has no waiter, so a
+                    // refusal marks the service Failed
+                    // (operator svc start recovers) and
+                    // init's frame is never touched.
+                    macro_rules! refuse_spawn {
+                        ($errno:expr) => {
+                            if auto {
+                                context.supervisor.note_auto_spawn_refused(
+                                    service,
+                                    exceptions::userpreempt::tick_cell(),
+                                );
+                                record_contained(
+                                    context,
+                                    "svc-auto-restart",
+                                    crate::unified::RecoveryAction::RestartService,
+                                    service,
+                                );
+                            } else {
+                                context.user_frames[0].rax = (-$errno) as u64;
+                            }
+                        };
+                    }
                     // NV-04/AD-07: ELF images validate before
                     // any frame claim; a malformed or
                     // over-quota image is a classed rejection
@@ -3610,7 +3733,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                             Ok(parsed) => Some((bytes, parsed)),
                             Err(error) => {
                                 context.elf_rejects += 1;
-                                context.user_frames[0].rax = (-error.errno()) as u64;
+                                refuse_spawn!(error.errno());
                                 serial::write_str("[RT-ELF-REJECT] image=");
                                 serial::write_dec_u64(image);
                                 serial::write_str(" class=");
@@ -3647,7 +3770,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                             .is_err()
                     {
                         context.supervisor.note_reject();
-                        context.user_frames[0].rax = (-ENOMEM) as u64;
+                        refuse_spawn!(ENOMEM);
                         serial::write_str("[RT-SVC-REJECT] svc=");
                         serial::write_dec_u64(service);
                         serial::write_str(" name=");
@@ -3672,7 +3795,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                     // Accounting mirrors
                     // `process::simulate_spawn_claim`.
                     if buddy_before < frames_needed {
-                        context.user_frames[0].rax = (-ENOMEM) as u64;
+                        refuse_spawn!(ENOMEM);
                         serial::write_str("[RT-SPAWN-REJECT] image=");
                         serial::write_dec_u64(image);
                         serial::write_str(" class=enomem errno=");
@@ -3701,7 +3824,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                                         }
                                     }
                                 }
-                                context.user_frames[0].rax = (-ENOMEM) as u64;
+                                refuse_spawn!(ENOMEM);
                                 serial::write_str("[RT-SPAWN-REJECT] image=");
                                 serial::write_dec_u64(image);
                                 serial::write_str(" class=enomem errno=");
@@ -3755,7 +3878,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                             if errno == EAGAIN {
                                 context.spawn_eagain += 1;
                             }
-                            context.user_frames[0].rax = (-errno) as u64;
+                            refuse_spawn!(errno);
                             serial::write_str("[RT-SPAWN-REJECT] image=");
                             serial::write_dec_u64(image);
                             serial::write_str(" class=commit errno=");
@@ -4020,7 +4143,9 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                         context.user_frames[slot].rip = parsed.entry;
                         context.elf_loads += 1;
                     }
-                    context.user_frames[0].rax = pid;
+                    if !auto {
+                        context.user_frames[0].rax = pid;
+                    }
                     context.spawn_ok += 1;
                     let buddy_after = match manager.audit() {
                         Ok(accounting) => accounting.free_frames(),
@@ -4265,7 +4390,8 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                     || context.kill_pending != 0
                     || context.opcmd_ptr != 0
                     || context.net_recv_pid != 0
-                    || context.store_queue.submitted() != context.store_queue.completed()
+                    || context.store_queue.submitted()
+                        != context.store_queue.completed() + context.store_queue.abandoned()
                     || context.store_queue.refused() != 0
                     || !context.store_queue.is_empty()
                     || !context.store_dev.present()
@@ -4529,6 +4655,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             store_corrupt_slots: context.store.corrupt_slots,
             store_dma_frames,
             store_requests: context.store_queue.submitted(),
+            store_io_failures: context.store.io_failures,
             node_id: context.store.record.node_id,
             node_health_queries: context.node_health_queries,
             net_present: u64::from(context.net_dev.present()),
@@ -4662,8 +4789,24 @@ fn progress_watchdog_check(watchdog: &mut crate::runtime::OperationalWatchdog) {
                 .filter(|window| *window > 0)
                 .unwrap_or(crate::runtime::PROGRESS_WINDOW_TICKS),
         );
-        serial::write_str(" retained=1\r\n");
-        fail("svc-stalled", svc);
+        serial::write_str(" retained=0 action=restart\r\n");
+        // REC-01 (ADR-115): a stalled heartbeat service
+        // is contained, not a node halt. Kill it
+        // classed heartbeat-missing; the supervisor
+        // policy/budget/backoff decision arms kernel
+        // auto-restart (or Failed, node up), and the
+        // dispatcher reaps/respawns without init.
+        with_context(|c| {
+            if let Some(pid) = c.supervisor.note_stall(svc) {
+                record_contained(
+                    c,
+                    "svc-stalled",
+                    crate::unified::RecoveryAction::RestartService,
+                    svc,
+                );
+                terminate_child(c, pid, Termination::Stall);
+            }
+        });
     }
     let (progress, external_idle) = with_context(|c| {
         (

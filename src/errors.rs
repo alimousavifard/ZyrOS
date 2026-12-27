@@ -268,14 +268,58 @@ mod tests {
 
     #[test]
     fn contained_classes_are_reject_request() {
-        // The two STB-02 contained sites (console echo
-        // drop, operator-command refuse) must stay in
-        // the one domain whose action is reject-request.
-        for class in ["console-echo", "opcmd"] {
+        // The STB-02/REC-01 contained reject sites
+        // (console echo/line drop, operator-command
+        // refuse, second net waiter, second deferred
+        // kill) must stay in the one domain whose
+        // action is reject-request -- except kill,
+        // whose process domain action is terminate;
+        // the contained action taken is still the
+        // narrower reject-request.
+        for class in ["console-echo", "console-line", "opcmd"] {
             let domain = classify_fail_class(class);
             assert_eq!(domain, ErrorDomain::Resource);
             assert_eq!(domain.recovery_action(), RecoveryAction::RejectRequest);
             assert!(domain.may_continue());
         }
+        // REC-01 contained recovery classes keep their
+        // domain actions: stall/auto-restart is service
+        // restart, storage I/O failure is read-only
+        // recovery, and both may continue the node.
+        for (class, domain, action) in [
+            (
+                "svc-stalled",
+                ErrorDomain::Service,
+                RecoveryAction::RestartService,
+            ),
+            (
+                "svc-auto-restart",
+                ErrorDomain::Service,
+                RecoveryAction::RestartService,
+            ),
+            (
+                "store-write-failed",
+                ErrorDomain::Storage,
+                RecoveryAction::ReadonlyRecovery,
+            ),
+            (
+                "store-flush-timeout",
+                ErrorDomain::Storage,
+                RecoveryAction::ReadonlyRecovery,
+            ),
+            (
+                "store-submit",
+                ErrorDomain::Storage,
+                RecoveryAction::ReadonlyRecovery,
+            ),
+        ] {
+            assert_eq!(classify_fail_class(class), domain, "{class}");
+            assert_eq!(domain.recovery_action(), action, "{class}");
+            assert!(domain.may_continue(), "{class}");
+        }
+        assert_eq!(classify_fail_class("kill"), ErrorDomain::Process);
+        // net-recv-park is device-domain (net- prefix);
+        // the contained action taken is reject-request.
+        assert_eq!(classify_fail_class("net-recv-park"), ErrorDomain::Device);
     }
 }

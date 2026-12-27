@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! AD-09 (ADR-107) ABI compatibility gate: the frozen
-//! v0.13 contract (FIX-05..08 append), pinned from outside the crate the
+//! v0.14 contract (REC-01 append), pinned from outside the crate the
 //! way a third-party program would depend on it. Any
 //! renumbering, errno drift or entry-ABI change fails
 //! here before it can break a built program. New
@@ -11,7 +11,7 @@ use zyros_abi::*;
 
 #[test]
 fn frozen_v013_syscall_table() {
-    assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 13));
+    assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 14));
     assert_eq!(SYSCALL_VECTOR, 0x80);
     let table = [
         ("exit", SYS_EXIT, 0),
@@ -46,9 +46,9 @@ fn frozen_v013_errno_and_constants() {
     assert_eq!(
         [
             EPERM, ENOENT, ECHILD, EAGAIN, ENOMEM, EFAULT, EBUSY, EINVAL, EPIPE, ENOSYS, ESRCH,
-            ETIMEDOUT
+            ETIMEDOUT, EIO
         ],
-        [1, 2, 10, 11, 12, 14, 16, 22, 32, 38, 3, 110]
+        [1, 2, 10, 11, 12, 14, 16, 22, 32, 38, 3, 110, 5]
     );
     assert_eq!(IPC_MSG_BYTES, 128);
     assert_eq!(

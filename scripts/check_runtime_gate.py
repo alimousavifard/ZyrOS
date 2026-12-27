@@ -405,7 +405,7 @@ RESULT_FIELDS = (
     "store_boot_count", "store_seq", "store_note_len",
     "store_note_at_boot", "store_reads", "store_writes",
     "store_flushes", "store_corrupt_slots", "store_dma_frames",
-    "store_requests", "node_health",
+    "store_requests", "store_io_failures", "node_health",
     "net_present", "net_tx", "net_rx", "net_drops",
     "net_eperm", "net_status", "net_mac", "net_dma_frames",
 )

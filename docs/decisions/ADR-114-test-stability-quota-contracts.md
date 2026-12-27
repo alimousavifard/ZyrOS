@@ -1,11 +1,9 @@
 # ADR-114: Stability validation, guest quota boundary, cross-layer contracts (TEST-01..03)
 
-Status: TEST-01..03 candidate pending exact-commit CI
-(34 profiles, version stays `0.2.0`). FIX-05..08 is
-accepted: merged to `main` as `6eaf422`. This package
-is based on `6eaf422` and bundles that acceptance
-record (decisions index, STATUS, CHANGELOG, ADR-113
-status line).
+Status: Accepted; TEST-01..03 merged to `main` as
+`656fe29` (34 profiles, version stays `0.2.0`).
+FIX-05..08 was accepted as `6eaf422`; this package was
+based on `6eaf422` and bundled that acceptance record.
 
 ## Context
 

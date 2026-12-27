@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.13. FIX-05..08 append
+//! Append-only user/kernel ABI v0.14. REC-01 appends
+//! EIO for contained storage/device I/O failure;
+//! FIX-05..08 append
 //! the `node` line selector and 256-byte line cap;
 //! NET-01 appends
 //! `net_info` (20) and ETIMEDOUT. AD-08 appends
@@ -19,7 +21,7 @@
 #[allow(dead_code)]
 pub const ABI_VERSION_MAJOR: u64 = 0;
 #[allow(dead_code)]
-pub const ABI_VERSION_MINOR: u64 = 13;
+pub const ABI_VERSION_MINOR: u64 = 14;
 /// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
 /// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
 /// publishes magic at `DATA_VA` and pid at
@@ -114,3 +116,10 @@ pub const NET_INFO_LINK_TRANSITIONS: u64 = 5;
 /// (NET-01): the classed reply errno, distinct from
 /// the per-wait -EAGAIN.
 pub const ETIMEDOUT: i64 = 110;
+
+/// REC-01 (ADR-115): contained storage/device I/O
+/// failure. The request failed, the device is degraded
+/// to read-only recovery, and the caller continues;
+/// distinct from -EPERM (mount refused the write
+/// before any I/O) and -ETIMEDOUT (deadline expired).
+pub const EIO: i64 = 5;
