@@ -235,6 +235,9 @@ pub const NODE_LINE_BYTES: usize = abi::NODE_LINE_BYTES;
 pub const NODE_OP_HEALTH: u64 = abi::NODE_OP_HEALTH;
 #[allow(dead_code)]
 pub const NODE_OP_STATUS: u64 = abi::NODE_OP_STATUS;
+/// D-01 (ADR-119, ABI v0.17 append): device-model
+/// inventory selector for the `device` operator command.
+pub const NODE_OP_DEVICE: u64 = abi::NODE_OP_DEVICE;
 /// Syscall number (ABI v0.8 append, NW-02): net_send(rdi =
 /// ptr, rsi = len) -> len, the kernel-owned virtio-net
 /// frame pipe for the future ring-3 net service. Only the
@@ -2511,9 +2514,16 @@ once=stopped/0/nonzero-exit net=running/0/none kill=idle/0/none\n"
         assert_eq!(line[len - 1], b'\n');
         assert_eq!(OperatorCommand::NetStopped.code(), 29);
         assert_eq!(OperatorCommand::NetStopped.as_str(), "net-stopped");
+        assert_eq!(parse_operator_command(b"device"), OperatorCommand::Device);
+        assert_eq!(OperatorCommand::Device.code(), 34);
         assert_eq!(
-            (NODE_LINE_BYTES, NODE_OP_HEALTH, NODE_OP_STATUS),
-            (256, 0, 1)
+            (
+                NODE_LINE_BYTES,
+                NODE_OP_HEALTH,
+                NODE_OP_STATUS,
+                NODE_OP_DEVICE
+            ),
+            (256, 0, 1, 2)
         );
         // ABI v0.5 numbers append, never renumber.
         assert_eq!((SYS_OPCMD, SYS_KILL, SYS_POWER), (10, 11, 12));

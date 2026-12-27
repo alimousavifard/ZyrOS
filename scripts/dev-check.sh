@@ -41,6 +41,8 @@ case "$MODE" in
   host)
     fast_checks
     run cargo test --locked -p zyros-memory-core --target x86_64-unknown-linux-gnu
+    run cargo test --locked -p zyros-device-model --target x86_64-unknown-linux-gnu
+    run cargo check --locked -p zyros-device-model --target x86_64-unknown-none
     run cargo check --locked -p zyros-memory-core --target x86_64-unknown-none
     run cargo test --manifest-path platform/Cargo.toml --workspace --locked --target x86_64-unknown-linux-gnu
     run cargo clippy --locked -p zyros-memory-core --all-targets --target x86_64-unknown-linux-gnu

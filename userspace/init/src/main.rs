@@ -41,8 +41,8 @@ use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 use zyros_abi::sdk::{self, Error};
 use zyros_abi::{
     DATA_VA, EAGAIN, ECHILD, EINVAL, ENOENT, ENOMEM, ENOSPC, EPERM, EPIPE, INIT_BOOT_FLAG_DEMO,
-    NODE_OP_HEALTH, NODE_OP_STATUS, POWER_REBOOT, POWER_SHUTDOWN, SVC_CONTROL_RESTART,
-    SVC_CONTROL_START, SVC_CONTROL_STOP,
+    NODE_OP_DEVICE, NODE_OP_HEALTH, NODE_OP_STATUS, POWER_REBOOT, POWER_SHUTDOWN,
+    SVC_CONTROL_RESTART, SVC_CONTROL_START, SVC_CONTROL_STOP,
 };
 
 /// Operator reply texts, byte-exact with the blob's
@@ -52,7 +52,7 @@ use zyros_abi::{
 /// supervisor/operator model.
 const REPLY_UNKNOWN: &[u8] = b"unknown command\n";
 const REPLY_HELP: &[u8] =
-    b"commands: help health status spawn kill svc net ping udp read write fs reboot shutdown\n";
+    b"commands: help health status device spawn kill svc net ping udp read write fs reboot shutdown\n";
 const REPLY_SPAWN_ERROR: &[u8] = b"spawn: error\n";
 const REPLY_SPAWN_EXIT: &[u8] = b"spawn: exit=42\n";
 const REPLY_KILL: &[u8] = b"kill: status=265 restarted=1\n";
@@ -496,6 +496,8 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
             31 => fs_get_command(),
             32 => fs_list_command(),
             33 => fs_delete_command(),
+            // D-01 device-model inventory (code 34).
+            34 => node_line_reply(NODE_OP_DEVICE),
             _ => bad(),
         }
     }

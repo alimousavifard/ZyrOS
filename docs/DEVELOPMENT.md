@@ -60,6 +60,13 @@ cargo test --locked -p zyros-memory-core --target x86_64-unknown-linux-gnu
 cargo check --locked -p zyros-memory-core --target x86_64-unknown-none
 ```
 
+### Device model (D-01)
+
+```bash
+cargo test --locked -p zyros-device-model --target x86_64-unknown-linux-gnu
+cargo check --locked -p zyros-device-model --target x86_64-unknown-none
+```
+
 ### Hosted platform contracts
 
 The hosted workspace is separate from the freestanding Kernel workspace and

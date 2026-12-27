@@ -68,9 +68,10 @@ codegen-units = 1
 strip = false
 
 [workspace]
-members = ["crates/zyros-memory-core", "crates/zyros-abi"]
+members = ["crates/zyros-memory-core", "crates/zyros-abi", "crates/zyros-device-model"]
 resolver = "2"
 
 [dependencies]
 zyros-abi = { path = "crates/zyros-abi" }
 zyros-memory-core = { path = "crates/zyros-memory-core" }
+zyros-device-model = { path = "crates/zyros-device-model" }

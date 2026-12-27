@@ -57,6 +57,10 @@ pub enum OperatorCommand {
     FsGet,
     FsList,
     FsDelete,
+    /// D-01 (ADR-119): `device` reports the native
+    /// device-model inventory (identity, devices,
+    /// workloads) built from live kernel state.
+    Device,
     Unknown,
     Empty,
 }
@@ -106,6 +110,7 @@ impl OperatorCommand {
             Self::FsGet => 31,
             Self::FsList => 32,
             Self::FsDelete => 33,
+            Self::Device => 34,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -148,6 +153,7 @@ impl OperatorCommand {
             Self::FsGet => "fs-get",
             Self::FsList => "fs-list",
             Self::FsDelete => "fs-delete",
+            Self::Device => "device",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -289,6 +295,7 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         b"kill net" => OperatorCommand::KillNet,
         b"udp" => OperatorCommand::Udp,
         b"fs ls" => OperatorCommand::FsList,
+        b"device" => OperatorCommand::Device,
         b"svc start fault" => svc_command(ServiceControlOp::Start, 1),
         b"svc stop fault" => svc_command(ServiceControlOp::Stop, 1),
         b"svc restart fault" => svc_command(ServiceControlOp::Restart, 1),

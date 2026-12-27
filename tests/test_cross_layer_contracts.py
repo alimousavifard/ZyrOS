@@ -304,7 +304,7 @@ class SupervisorInitContractTests(unittest.TestCase):
         texts = init_reply_texts()
         self.assertEqual(texts, {
             "REPLY_UNKNOWN": "unknown command\n",
-            "REPLY_HELP": "commands: help health status spawn kill "
+            "REPLY_HELP": "commands: help health status device spawn kill "
                           "svc net ping udp read write fs reboot "
                           "shutdown\n",
             "REPLY_SPAWN_ERROR": "spawn: error\n",
@@ -510,6 +510,31 @@ class FsContractTests(unittest.TestCase):
             self.assertIn(f"Self::{variant} => {code},", operator)
 
 
+    def test_device_model_contract_across_layers(self):
+        # D-01: operator code 34, init dispatch, ABI
+        # selector and the model crate's line bound agree;
+        # the kernel builds inventory from live state.
+        operator = read("src/process/operator.rs")
+        self.assertIn("Self::Device => 34,", operator)
+        self.assertIn('b"device" => OperatorCommand::Device,', operator)
+        init = init_source()
+        self.assertIn("34 => node_line_reply(NODE_OP_DEVICE),", init)
+        abi = abi_consts()
+        self.assertEqual(abi["NODE_OP_DEVICE"], 2)
+        model = read("crates/zyros-device-model/src/lib.rs")
+        self.assertIn(
+            f"pub const DEVICE_LINE_BYTES: usize = {abi['NODE_LINE_BYTES']};",
+            model)
+        for name in ("Node", "Device", "Identity", "Inventory",
+                     "Health", "Capability", "Policy", "Workload",
+                     "Task", "ExecutionResult", "AuditEvent"):
+            self.assertIn(name, model)
+        syscall = read("src/execution/unified_guest/syscall.rs")
+        self.assertIn("native_inventory(&NativeFacts {", syscall)
+        self.assertIn("context.store.record.node_id", syscall)
+        self.assertIn("context.net_dev.present()", syscall)
+
+
 class SdkAbiContractTests(unittest.TestCase):
     def test_abi_compat_gate_pins_the_same_numbers(self):
         abi = abi_consts()
@@ -526,10 +551,11 @@ class SdkAbiContractTests(unittest.TestCase):
             compat)
         self.assertEqual((int(version.group(1)), int(version.group(2))),
                          (abi["ABI_VERSION_MAJOR"], abi["ABI_VERSION_MINOR"]))
-        self.assertIn("(NODE_LINE_BYTES, NODE_OP_HEALTH, NODE_OP_STATUS)",
-                      compat)
+        self.assertIn("(NODE_LINE_BYTES, NODE_OP_HEALTH, NODE_OP_STATUS, NODE_OP_DEVICE)",
+                      " ".join(compat.split()).replace("( ", "(").replace(" )", ")"))
         self.assertIn(f"({abi['NODE_LINE_BYTES']}, "
-                      f"{abi['NODE_OP_HEALTH']}, {abi['NODE_OP_STATUS']})",
+                      f"{abi['NODE_OP_HEALTH']}, {abi['NODE_OP_STATUS']}, "
+                      f"{abi['NODE_OP_DEVICE']})",
                       compat)
 
     def test_sdk_wrappers_use_abi_constants_not_literals(self):

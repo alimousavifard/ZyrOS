@@ -1162,7 +1162,8 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             resume(context, id, slot, frame);
         }
         SYS_NODE if context.production => {
-            // NV-08 health / FIX-08 status: init-only.
+            // NV-08 health / FIX-08 status / D-01 device
+            // inventory: init-only.
             // Selector 0 samples the tick once; the
             // [RT-HEALTH] record and the console line
             // carry the same stamp. Selector 1 formats
@@ -1173,11 +1174,71 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             if pid != 1 {
                 frame.rax = (-EPERM) as u64;
             } else if frame.rsi != NODE_LINE_BYTES as u64
-                || (frame.rdx != NODE_OP_HEALTH && frame.rdx != NODE_OP_STATUS)
+                || (frame.rdx != NODE_OP_HEALTH
+                    && frame.rdx != NODE_OP_STATUS
+                    && frame.rdx != NODE_OP_DEVICE)
             {
                 frame.rax = (-EINVAL) as u64;
             } else if !node_buffer_valid(context, root, frame.rdi) {
                 frame.rax = (-EFAULT) as u64;
+            } else if frame.rdx == NODE_OP_DEVICE {
+                // D-01 (ADR-119): native device-model
+                // inventory from actual devices/services:
+                // identity/boot from the store record, RAM
+                // frames, blk presence + FIX-02 mount
+                // health, net presence/link, and live
+                // supervisor states/generations. No record:
+                // the console line is the operator
+                // evidence, like status.
+                use zyros_device_model::{
+                    format_device_line, native_inventory, HealthState, NativeFacts, WorkloadState,
+                };
+                const NAMES: [&str; 5] = ["fault", "ok", "once", "net", "kill"];
+                let mut services = [(0u64, "", WorkloadState::Idle, 0u64, 0u64); 5];
+                for (index, svc) in services.iter_mut().enumerate() {
+                    let (state, starts, restarts) = context
+                        .supervisor
+                        .service_health(index as u64 + 1)
+                        .unwrap_or_else(|| fail("node-device", index as u64));
+                    *svc = (
+                        index as u64 + 1,
+                        NAMES[index],
+                        match state {
+                            crate::process::ServiceState::Idle => WorkloadState::Idle,
+                            crate::process::ServiceState::Running => WorkloadState::Running,
+                            crate::process::ServiceState::Backoff => WorkloadState::Backoff,
+                            crate::process::ServiceState::Stopped => WorkloadState::Stopped,
+                            crate::process::ServiceState::Failed => WorkloadState::Failed,
+                            crate::process::ServiceState::Stopping => WorkloadState::Stopping,
+                        },
+                        starts,
+                        restarts,
+                    );
+                }
+                let inventory = native_inventory(&NativeFacts {
+                    node_id: context.store.record.node_id,
+                    boot_count: context.store.record.boot_count,
+                    uptime_ticks: exceptions::userpreempt::tick_cell(),
+                    ram_frames: context.ram_frames,
+                    storage_present: context.store_dev.present(),
+                    storage_health: match context.store.mount_state {
+                        crate::storage::MountState::Fresh | crate::storage::MountState::Healthy => {
+                            HealthState::Healthy
+                        }
+                        crate::storage::MountState::Degraded
+                        | crate::storage::MountState::ReadOnly => HealthState::Degraded,
+                        crate::storage::MountState::Corrupt
+                        | crate::storage::MountState::UnsupportedVersion => HealthState::Failed,
+                    },
+                    storage_writable: context.store.mount_state.writable(),
+                    net_present: context.net_dev.present(),
+                    net_link_up: context.net_dev.link.up(),
+                    services,
+                });
+                let mut line = [0u8; NODE_LINE_BYTES];
+                let len = format_device_line(&inventory, &mut line);
+                copyout(context, root, frame.rdi, &line[..len]);
+                frame.rax = len as u64;
             } else if frame.rdx == NODE_OP_STATUS {
                 let mut services = [(
                     crate::process::ServiceState::Idle,

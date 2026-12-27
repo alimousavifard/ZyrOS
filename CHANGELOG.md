@@ -12,8 +12,25 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- D-01 device model and native inventory
+  (ADR-119, candidate): allocation-free `no_std`
+  `zyros-device-model` crate (Node/Device/Identity/
+  Inventory/Health/Capability/Policy/Workload/Task/
+  ExecutionResult/AuditEvent, model v0.1); kernel
+  builds the native inventory from actual live
+  devices/services (identity/boot, RAM, blk mount
+  health, COM1, LAPIC, net presence/link, supervised
+  service state/generation) and serves operator
+  `device` via ABI v0.17 `NODE_OP_DEVICE` selector
+  in the 256-byte node-line frame; help gains
+  `device` (console pins 970 -> 977, 973 -> 983).
+  Policy epoch/nonce staleness, denial provenance
+  and evidence manifest are design-only model types
+  (attribution in ADR-119), not kernel-enforced.
+  FS-01 acceptance at `c8884ab` is bundled.
+
 - FS-01 general persistent storage service —
-  named objects (ADR-118, candidate): up to 8 named
+  named objects (ADR-118, accepted `c8884ab`): up to 8 named
   objects (names 1..=16 bytes, data 0..=192 bytes,
   404-byte shared packed region) inside the existing
   append-slot record as format v3; every put/delete

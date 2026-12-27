@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! AD-09 (ADR-107): the typed userspace SDK over the
-//! frozen ABI (v0.16 since FS-01, ADR-118, which adds
+//! frozen ABI (v0.17 since D-01, ADR-119, which adds
+//! the device inventory selector; FS-01, ADR-118, adds
 //! the named-object store wrappers below). Enabled with the `sdk` cargo
 //! feature; the kernel builds this crate without it and
 //! sees only the numeric contract in `numbers`.
@@ -365,7 +366,8 @@ pub fn store_fs_delete(buffer: &mut [u8], name: &[u8]) -> Result<usize, Error> {
 
 /// Format one node line into `buffer` (cap must equal
 /// NODE_LINE_BYTES exactly): selector
-/// `NODE_OP_HEALTH` or `NODE_OP_STATUS`. Returns the
+/// `NODE_OP_HEALTH`, `NODE_OP_STATUS` or
+/// `NODE_OP_DEVICE`. Returns the
 /// variable line length, never truncated (FIX-05).
 pub fn node_line(buffer: &mut [u8], selector: u64) -> Result<usize, Error> {
     // SAFETY: ptr/len describe the caller's own buffer.

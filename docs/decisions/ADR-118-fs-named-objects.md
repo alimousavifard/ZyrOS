@@ -1,11 +1,11 @@
 # ADR-118: General persistent storage service — named objects (FS-01)
 
-Status: FS-01 candidate pending exact-commit CI
-(34 profiles, version stays `0.2.0`). ARCH-01 +
-PERF-12 is accepted: merged to `main` as `f6c047a`.
-This package is based on `f6c047a` and bundles that
-acceptance record (decisions index, STATUS,
-CHANGELOG, ADR-117 status line).
+Status: FS-01 accepted: merged to `main` as
+`c8884ab` (34 profiles, version stays `0.2.0`).
+ARCH-01 + PERF-12 is accepted: merged to `main` as
+`f6c047a`. This package is based on `f6c047a` and
+bundles that acceptance record (decisions index,
+STATUS, CHANGELOG, ADR-117 status line).
 
 ## Context
 

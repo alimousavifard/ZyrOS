@@ -1,7 +1,66 @@
-## FS-01 — general persistent storage: named objects (candidate)
+## D-01 — device model and native inventory (candidate)
 
-ARCH-01 + PERF-12 accepted: merged to `main` as
-`f6c047a`, version `0.2.0`.
+FS-01 accepted: merged to `main` as `c8884ab`,
+version `0.2.0`.
+
+[ADR-119](decisions/ADR-119-device-model.md)
+documents D-01. New allocation-free `no_std` crate
+`crates/zyros-device-model` (workspace member, kernel
+dependency, model v0.1 append-only) defines Node,
+Device, Identity (id 0 = FIX-02 recovery, reported
+never re-minted; identity is not authority),
+Inventory (bounded 12 devices / 8 workloads,
+validated, health rollup where absent optional
+devices and idle/stopped workloads do not degrade
+the node, capability union), Health, Capability,
+Policy, Workload (generation = start count), Task,
+ExecutionResult and AuditEvent. The kernel builds
+the native inventory from actual live state at the
+call: identity/boot from the store record, RAM
+frames, virtio-blk presence + FIX-02 mount health
+(storage-write capability only on writable mounts),
+COM1, LAPIC, single BSP, virtio-net presence/link
+(absent = absent device, no network capability),
+and the five supervised services with live
+state/generation/restarts. Operator `device`
+(code 34) in Rust init is served by ABI v0.17
+selector `NODE_OP_DEVICE` (2) on the init-only
+`node` syscall, formatted by the model crate into
+the 256-byte frame (full-width identity/boot/RAM
+fit untruncated, host-pinned); help gains `device`
+(+7 bytes), console pins 970 -> 977, 973 -> 983.
+Policy/task/audit are design only: epoch+nonce
+staleness guard, denial provenance (policy
+epoch/hash) and evidence manifest are defined and
+host-tested in the pure model, with attribution in
+ADR-119; no kernel gate enforces policy and no task
+executes through the model yet. No managed agent,
+Fabric transport or wire format.
+Local evidence: format all 3 workspaces, 14 unique
+MODEL steps standalone (process 64, storage 12,
+unified 29, timer_lifecycle 205) + pm_clock/layout,
+ABI cargo test (1+3, sdk 2+4), device-model cargo
+test 7 + freestanding check, Python 850 (incl.
+device cross-layer contract; error audit 727 sites
+/ 141 classes with the new node-device invariant
+site), metadata/license (92 packages) pass,
+footprint+inventory (26 objects, 99.66% BSS),
+serial production clean with `device` inventory
+asserted from live state (ticks=3617,
+dispatches=738, buddy_delta=88), no-NIC demo clean
+(console 977, min_headroom=14920). Not run locally:
+present-NIC demo (local watchdog/slirp limit, as
+before); device-model host tests are not in CI
+until Mimo's manual `ci.yml` package (wired in
+dev-check/DEVELOPMENT; kernel build compiles the
+crate in every profile). Exact-commit CI
+(34 profiles) is the gate.
+
+## FS-01 — general persistent storage: named objects (accepted)
+
+FS-01 accepted: merged to `main` as `c8884ab`,
+version `0.2.0`. ARCH-01 + PERF-12 accepted: merged
+to `main` as `f6c047a`.
 
 [ADR-118](decisions/ADR-118-fs-named-objects.md)
 documents FS-01. Named objects (small files) live
