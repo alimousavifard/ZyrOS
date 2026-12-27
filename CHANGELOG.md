@@ -12,7 +12,23 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
-- USR-01 Rust init in userspace (ADR-116, candidate):
+- ARCH-01 + PERF-12 module split and performance
+  regression gate (ADR-117, candidate):
+  `src/process.rs` (6,759 -> 2,727) split into six
+  `#[path]` submodules under `src/process/` and
+  `unified_guest/mod.rs` (4,852 -> 1,001) into
+  recovery/dispatcher/validation/production
+  submodules, re-exported so caller paths, MODEL host
+  steps and the inventory `CONTEXT` symbol are
+  unchanged; zero behavior change. PERF-12 adds
+  `scripts/perf_gate.py` and `docs/perf-baseline.json`
+  gating `[RT-PERF]`/`[RT-PHASE]` count metrics
+  against locally calibrated thresholds (ticks only
+  at phase budgets/cap); local/manual until CI
+  wiring. USR-01 acceptance at `e6ac6e8` is bundled.
+
+- USR-01 Rust init in userspace (ADR-116, accepted
+  `e6ac6e8`):
   pid 1 is the Rust `userspace/init` program (image
   13, not spawnable), loaded at boot through the ELF
   loader quota path; the assembly init blob and

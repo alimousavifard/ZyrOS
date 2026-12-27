@@ -1,0 +1,1990 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Normal-boot production engine (`run_production`), storage mount scan and progress watchdog (ARCH-01 split of `unified_guest/mod.rs`; behavior unchanged).
+#[allow(unused_imports)]
+use super::*;
+
+/// Normal-boot engine (ADR-086, AD-05/06 ADR-098):
+/// validation runs the four schedpol kernel test workers
+/// plus embedded init (pid 1, entity 5); operational runs
+/// no test workers (init is entity 1). Both share one FIFO
+/// queue on the GATE-01 production root from the first
+/// dispatch.
+/// Ownership is retained throughout: heap arena and init
+/// frames were claimed by the caller, worker stacks are
+/// claimed here and forgotten, the guarded stack window
+/// was published by the caller's callback, descriptors,
+/// syscall gate and this context stay installed. The timer
+/// is armed exactly once by the caller's callback (single
+/// gate set, no swap) and controlled-stopped by its close
+/// callback after every entity is terminal. Returns the
+/// exact evidence snapshot; terminal kill/fail return
+/// normally for the caller to record (checker rejects),
+/// every other failure halts retained via `fail`.
+/// Read and scan every storage slot, returning the mounted
+/// state. Slots are read one sector at a time: buffering
+/// all 16 (8 KiB) in `run_production`, whose frame stays
+/// alive across the whole dispatch loop, permanently cost
+/// 8 KiB of bootstrap-stack headroom and broke the IRQ
+/// replay gate (>= 32 KiB headroom in the normal control).
+#[cfg(zyros_runtime)]
+#[inline(never)]
+fn mount_store(
+    dev: &mut VirtioBlk,
+    queue: &mut crate::storage::RequestQueue,
+) -> (crate::storage::StoreState, u64, u64) {
+    let mut scan = crate::storage::MountScan::new();
+    let mut sector = [0u8; crate::storage::SECTOR_BYTES];
+    for index in 0..crate::storage::SLOT_COUNT {
+        if !store_execute(
+            dev,
+            queue,
+            crate::storage::BlockOp::Read,
+            index as u64,
+            None,
+            Some(&mut sector),
+        ) {
+            fail("store-read", index as u64);
+        }
+        scan.observe(index, &sector);
+    }
+    (
+        crate::storage::StoreState::mount(&scan),
+        scan.valid_slots,
+        scan.corrupt_slots,
+    )
+}
+
+#[cfg(zyros_runtime)]
+#[inline(never)]
+pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
+    manager: &mut ClaimedBuddyZoneManager<'_, '_, '_, '_, '_, S>,
+    hhdm_offset: u64,
+    arena_virtual: u64,
+    arena_bytes: usize,
+    stack_window_base: u64,
+    publish_stacks: &mut dyn FnMut(&[u64; 4]) -> bool,
+    init_frames: [u64; 14],
+    production_root: u64,
+    arm_timer: &mut dyn FnMut() -> bool,
+    close_timer: &mut dyn FnMut() -> bool,
+) -> um::ProdSnapshot {
+    if activation::interrupts_enabled()
+        || stack_window_base != STACK_WINDOW_BASE
+        || arena_virtual == 0
+        || arena_virtual % PAGE_BYTES != 0
+        || arena_bytes == 0
+        || production_root == 0
+        || activation::observed_cr3() != production_root
+    {
+        fail("audit", production_root);
+    }
+    // SAFETY: caller claimed the arena exclusively from this
+    // manager, zeroed it through the audited HHDM, and
+    // retains it for the whole boot; the slice is handed to
+    // the static heap and never dropped.
+    let arena: &'static mut [u8] =
+        unsafe { core::slice::from_raw_parts_mut(arena_virtual as *mut u8, arena_bytes) };
+    ARENA_BASE.store(arena_virtual, Ordering::Relaxed);
+    // SAFETY: see SyncCell note.
+    unsafe { *HEAP.0.get() = Some(KernelHeap::new(arena)) };
+
+    // Scenario class resolved once in build.rs (ADR-098).
+    let validation = cfg!(zyros_validation);
+    let workers = if validation { um::PROD_WORKERS } else { 0 };
+    // Worker stacks (validation only): order-2 Buddy claims,
+    // painted via HHDM, published into the guarded window by
+    // the caller in one audited atomic step before any TCB
+    // names a window VA. Operationally no stack frames are
+    // claimed and the retained window carries no stack
+    // leaves, only its guard.
+    let mut stack_allocations: [Option<_>; 4] = [const { None }; 4];
+    let mut stack_physical = [0u64; 4];
+    let mut stack_kernel_bases = [0u64; 4];
+    for slot in 0..workers as usize {
+        let allocation = match manager.allocate(STACK_ORDER, None) {
+            Ok(Some(allocation)) => allocation,
+            _ => fail("stack-claim", slot as u64),
+        };
+        if allocation.frame_count() != (1u64 << STACK_ORDER)
+            || allocation.physical_start() % STACK_BYTES as u64 != 0
+        {
+            fail("stack-claim", allocation.physical_start());
+        }
+        let stack_kernel = hhdm_offset + allocation.physical_start();
+        stack_kernel_bases[slot] = stack_kernel;
+        stack_words(stack_kernel).fill(STACK_FILL_PATTERN);
+        stack_physical[slot] = allocation.physical_start();
+        stack_allocations[slot] = Some(allocation);
+    }
+    if !publish_stacks(&stack_physical) {
+        fail("stack-publish", stack_window_base);
+    }
+    for id in 1..=workers {
+        let tcb = worker_tcb(id);
+        let (saved_rsp, words) = initial_frame(
+            stack_base(id),
+            unified_trampoline_address(),
+            tcb as u64,
+            prod_worker_entry as *const () as usize as u64,
+            id,
+        );
+        for (byte_offset, word) in words {
+            stack_words(stack_kernel_bases[(id - 1) as usize])[byte_offset / 8] = word;
+        }
+        // SAFETY: static TCB, not running yet.
+        unsafe {
+            (*tcb).saved_rsp = saved_rsp;
+            (*tcb).stack_base = stack_base(id);
+            (*tcb).stack_top = stack_top(id);
+            (*tcb).entry = prod_worker_entry as *const () as usize as u64;
+            (*tcb).arg = id;
+            (*tcb).state = ThreadState::Ready.as_u32();
+            (*tcb).run_count = 0;
+            (*tcb).preempt_count = 0;
+            (*tcb).work_count = 0;
+            (*tcb).pattern_errors = 0;
+            (*tcb).result = 0;
+            if !(*tcb).canary_intact() || !(*tcb).saved_rsp_in_bounds() {
+                fail("canary", id);
+            }
+        }
+    }
+
+    // Init root (USR-01, ADR-116): clone the production
+    // kernel half byte-exact (APIC/stack windows
+    // inherited through shared kernel tables), then load
+    // the Rust init ELF (image 13) through the same
+    // parse_elf quota path as a spawned program: its
+    // segment pages W^X per segment, the data page
+    // (magic/pid/boot-flags slots), guard, 16 KiB stack
+    // RW/NX. Frames are caller-claimed, zeroed and
+    // retained: root, PDPT, PD, PT, segment pages,
+    // data, stack[4] -- 14 in total (INIT_FRAMES), and
+    // the loader quota (24 frames) is enforced on init
+    // exactly as on a child, so an over-quota init image
+    // fails closed here instead of booting.
+    let init_elf_bytes = match image_elf_bytes(IMAGE_INIT) {
+        Some(bytes) => bytes,
+        None => fail("init-elf", IMAGE_INIT),
+    };
+    let init_elf = match parse_elf(init_elf_bytes) {
+        Ok(parsed) => parsed,
+        Err(error) => fail("init-elf", error.errno() as u64),
+    };
+    if init_elf.child_frames() != init_frames.len() as u64
+        || init_elf.child_frames() > PROCESS_FRAME_QUOTA
+    {
+        fail("init-elf", init_elf.child_frames());
+    }
+    let init_entry = init_elf.entry;
+    let [root, pdpt, pd, pt, seg0, seg1, seg2, seg3, seg4, data, stack0, stack1, stack2, stack3] =
+        init_frames;
+    let segment_frames = [seg0, seg1, seg2, seg3, seg4];
+    let stacks = [stack0, stack1, stack2, stack3];
+    for physical in init_frames {
+        if physical == 0 || physical % PAGE_BYTES != 0 {
+            fail("init-frame", physical);
+        }
+    }
+    // Leaf plan, mirroring the spawn loader: segment
+    // pages in page-plan order, then data, then stack.
+    let mut leaves = [(0u64, 0u64, 0u64); 10];
+    let mut leaf_count = 0usize;
+    for (index, (page, flags)) in init_elf.page_plan()[..init_elf.page_count() as usize]
+        .iter()
+        .copied()
+        .enumerate()
+    {
+        let pte = if flags & 0x1 != 0 {
+            0x5
+        } else if flags & 0x2 != 0 {
+            0x7 | NX
+        } else {
+            0x5 | NX
+        };
+        leaves[leaf_count] = (page, segment_frames[index], pte);
+        leaf_count += 1;
+    }
+    leaves[leaf_count] = (DATA_VA, data, 0x7 | NX);
+    leaf_count += 1;
+    for (page, physical) in stacks.into_iter().enumerate() {
+        leaves[leaf_count] = (STACK_BASE + page as u64 * PAGE_BYTES, physical, 0x7 | NX);
+        leaf_count += 1;
+    }
+    if leaf_count != leaves.len() {
+        fail("init-elf", leaf_count as u64);
+    }
+    for index in 0..512u64 {
+        let value = if index >= 256 {
+            hhdm_read_u64(hhdm_offset, production_root, index * 8)
+        } else {
+            0
+        };
+        hhdm_write_u64(hhdm_offset, root, index * 8, value);
+    }
+    hhdm_write_u64(hhdm_offset, root, 0, pdpt | 0x7);
+    hhdm_write_u64(hhdm_offset, pdpt, 0, pd | 0x7);
+    hhdm_write_u64(hhdm_offset, pd, 2 * 8, pt | 0x7);
+    hhdm_write_u64(hhdm_offset, pt, 2 * 8, 1 << 9);
+    for (va, physical, flags) in leaves {
+        let index = (va - WINDOW_BASE) / PAGE_BYTES;
+        if index >= 512 {
+            fail("init-clone", va);
+        }
+        hhdm_write_u64(hhdm_offset, pt, index * 8, physical | flags);
+    }
+    for index in 256..512u64 {
+        let cloned = hhdm_read_u64(hhdm_offset, root, index * 8) & !(1 << 5);
+        let production = hhdm_read_u64(hhdm_offset, production_root, index * 8) & !(1 << 5);
+        if cloned != production {
+            fail("init-clone", index);
+        }
+    }
+    let mut user_leaves = 0u64;
+    let mut nonzero = 0u64;
+    for index in 0..512u64 {
+        let entry = hhdm_read_u64(hhdm_offset, pt, index * 8);
+        if entry != 0 {
+            nonzero += 1;
+        }
+        if entry & 0x5 == 0x5 {
+            user_leaves += 1;
+        }
+    }
+    if user_leaves != 10 || nonzero != 11 {
+        fail("init-clone", user_leaves);
+    }
+    for (va, physical, flags) in leaves {
+        match walk_leaf(hhdm_offset, root, va) {
+            Some(entry) if entry == physical | flags => {}
+            _ => fail("init-clone", va),
+        }
+    }
+    if walk_leaf(hhdm_offset, root, GUARD_VA).is_some()
+        || walk_leaf(hhdm_offset, root, STACK_TOP).is_some()
+    {
+        fail("init-clone", GUARD_VA);
+    }
+
+    // Segment copy page by page into the claimed frames
+    // (frames arrive zeroed from the caller, so the
+    // memsz tail is bss); stack fill; data-page slots:
+    // magic, pid, and the USR-01 boot-flags word
+    // selecting the validation script vs the
+    // operational operator loop. Reply texts are init's
+    // own rodata now, not kernel-written data slots.
+    for segment in init_elf.segments.iter().filter_map(|s| *s) {
+        let mut done = 0u64;
+        while done < segment.filesz {
+            let va = segment.vaddr + done;
+            let page = va & !0xfff;
+            let offset = va - page;
+            let chunk = core::cmp::min(PAGE_BYTES - offset, segment.filesz - done);
+            let Some((_, frame, _)) = leaves
+                .iter()
+                .copied()
+                .find(|(leaf_va, _, _)| *leaf_va == page)
+            else {
+                fail("init-elf", page);
+            };
+            // SAFETY: claimed frame via HHDM; source is
+            // the embedded init image.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    init_elf_bytes
+                        .as_ptr()
+                        .add((segment.offset + done) as usize),
+                    (hhdm_offset + frame + offset) as *mut u8,
+                    chunk as usize,
+                );
+            }
+            done += chunk;
+        }
+    }
+    // SAFETY: claimed stack frames via HHDM.
+    unsafe {
+        for physical in stacks {
+            core::ptr::write_bytes(
+                (hhdm_offset + physical) as *mut u8,
+                STACK_FILL,
+                PAGE_BYTES as usize,
+            );
+        }
+    }
+    hhdm_write_u64(hhdm_offset, data, 0, process_magic(1));
+    hhdm_write_u64(hhdm_offset, data, 8, 1);
+    hhdm_write_u64(
+        hhdm_offset,
+        data,
+        INIT_BOOT_FLAGS_OFFSET,
+        if validation { INIT_BOOT_FLAG_DEMO } else { 0 },
+    );
+    hhdm_write_u64(hhdm_offset, stack0, 0, CANARY);
+
+    // Kernel samples must stay supervisor-only under the clone.
+    let entry_stack_base = core::ptr::addr_of_mut!(ENTRY_STACK) as u64;
+    let entry_stack_top = entry_stack_base + ENTRY_STACK_BYTES as u64;
+    // SAFETY: profile-static entry stack, exclusively owned
+    // here; retained permanently as rsp0 after install.
+    unsafe {
+        core::ptr::write_bytes(entry_stack_base as *mut u8, ENTRY_FILL, ENTRY_STACK_BYTES);
+        core::ptr::write_volatile(entry_stack_base as *mut u64, CANARY);
+    }
+    let (tss_base, _) = descriptor_tables::tss_range();
+    // SAFETY: reading descriptor-table registers at CPL0.
+    let idtr = unsafe { activation::read_current_idtr() };
+    // SAFETY: as above.
+    let gdtr = unsafe { activation::read_current_gdtr() };
+    for va in [
+        idtr.base(),
+        gdtr.base(),
+        tss_base,
+        entry_stack_base,
+        entry_stack_top - PAGE_BYTES,
+        init_elf_bytes.as_ptr() as u64,
+        APIC_MMIO_WINDOW_BASE,
+        arena_virtual,
+    ] {
+        match walk_leaf(hhdm_offset, root, va) {
+            Some(entry) if entry & 1 != 0 && entry & 0x4 == 0 => {}
+            _ => fail("init-kernel-audit", va),
+        }
+    }
+    // Worker stack leaves are supervisor-only in validation;
+    // operationally the window must carry no stack leaf at
+    // all (production isolation, ADR-098).
+    for id in 1..=um::PROD_WORKERS {
+        let leaf = walk_leaf(hhdm_offset, root, stack_base(id));
+        let ok = if id <= workers {
+            matches!(leaf, Some(entry) if entry & 1 != 0 && entry & 0x4 == 0)
+        } else {
+            leaf.is_none()
+        };
+        if !ok {
+            fail("init-kernel-audit", stack_base(id));
+        }
+    }
+
+    serial::write_str("[RT-INIT-BASE] pid=1 root=");
+    serial::write_hex_u64(root);
+    serial::write_str(" production_root=");
+    serial::write_hex_u64(production_root);
+    serial::write_str(" frames=14 user_leaves=10 guard=1 kernel_half_equal=1 image=13 entry=");
+    serial::write_hex_u64(init_entry);
+    serial::write_str(" segments=");
+    serial::write_dec_u64(init_elf.segment_count as u64);
+    serial::write_str(" pages=");
+    serial::write_dec_u64(init_elf.page_count());
+    serial::write_str(" retained=1 if=0\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_RUNTIME_INIT_BASE\r\n");
+
+    // Permanent descriptors + rsp0 + DPL3 syscall gate.
+    if !descriptor_tables::active_contract_valid() || !exceptions::user_exit_gate_vacant() {
+        fail("init-descriptor", 0);
+    }
+    let (user_cs, user_ss) = match descriptor_tables::install_user_descriptors(entry_stack_top) {
+        Some(selectors) => selectors,
+        None => fail("init-descriptor", 1),
+    };
+    if !exceptions::install_user_exit_gate() {
+        fail("init-gate", 0);
+    }
+    if !descriptor_tables::active_contract_valid() {
+        fail("init-descriptor", 2);
+    }
+
+    // NV-07 persistent storage (ADR-092): claim the DMA
+    // frames from Buddy (sized virtqueue + bounce,
+    // retained, exact accounting), discover the legacy
+    // virtio-blk device over PCI config space, mount the
+    // tiny append-slot filesystem (CRC scan, last-good
+    // wins over a torn/corrupt newest slot) and append
+    // the boot-counter record with a flush, all before
+    // the first dispatch. Absence or any device failure
+    // is a classed retained failure: the node contract
+    // requires the disk the harness attaches.
+    let (store_buddy_before, store_ram_frames) = match manager.audit() {
+        Ok(accounting) => (accounting.free_frames(), accounting.total_frames()),
+        Err(_) => fail("store-audit", 0),
+    };
+    let (store_pci_device, store_io_base) = match pci_find_virtio_blk() {
+        Ok(found) => found,
+        Err(detail) => fail("store-absent", detail),
+    };
+    let setup = match prepare_block(store_pci_device, store_io_base) {
+        Ok(setup) => setup,
+        Err(detail) => fail("store-prepare", detail),
+    };
+    let expected_frames = 1u64 << setup.order();
+    let queue_allocation = match manager.allocate(setup.order(), None) {
+        Ok(Some(allocation)) => allocation,
+        _ => fail("store-dma-claim", 0),
+    };
+    let bounce_allocation = match manager.allocate(0, None) {
+        Ok(Some(allocation)) => allocation,
+        _ => fail("store-dma-claim", 1),
+    };
+    let queue_frames = queue_allocation.frame_count();
+    let store_dma_frames = queue_frames + 1;
+    if queue_frames != expected_frames || bounce_allocation.frame_count() != 1 {
+        fail("store-dma-claim", queue_allocation.frame_count());
+    }
+    let store_buddy_after = match manager.audit() {
+        Ok(accounting) => accounting.free_frames(),
+        Err(_) => fail("store-audit", 1),
+    };
+    if store_buddy_before - store_buddy_after != store_dma_frames {
+        fail("store-dma-claim", store_buddy_before - store_buddy_after);
+    }
+    let storage_dma = DeviceDma::new([queue_allocation, bounce_allocation]);
+    let mut store_dev = match virtio_blk_init(
+        setup,
+        storage_dma.address(0),
+        queue_frames,
+        storage_dma.address(1),
+        hhdm_offset,
+    ) {
+        Ok(dev) => dev,
+        Err(detail) => fail("store-init", detail),
+    };
+    let mut store_queue = crate::storage::RequestQueue::new();
+    let (mut store_state, store_valid_slots, store_corrupt_slots) =
+        mount_store(&mut store_dev, &mut store_queue);
+    // NV-08 node identity: generated at first boot (or
+    // on an NV-07 v1 disk) from the TSC mixed with
+    // discovered device/root facts, persisted in the
+    // boot record, and preserved verbatim thereafter.
+    // A torn identity append falls back to last-good
+    // through the CRC slot scan above.
+    // FIX-02 (ADR-108): identity generation and the boot
+    // append happen only on a writable mount. Corrupt,
+    // unsupported-version and read-only mounts enter
+    // recovery: last-good (if any) is served, nothing is
+    // written, and no new identity is minted.
+    let node_id_generated = store_state.writable() && !store_state.has_node_id();
+    let tsc: u64;
+    // SAFETY: rdtsc is always available on x86-64 and
+    // has no side effects beyond reading the counter.
+    unsafe {
+        let lo: u32;
+        let hi: u32;
+        core::arch::asm!("rdtsc", out("eax") lo, out("edx") hi,
+            options(nomem, nostack, preserves_flags));
+        tsc = (u64::from(hi) << 32) | u64::from(lo);
+    }
+    let identity_seed = tsc
+        ^ store_dev.capacity_sectors.rotate_left(17)
+        ^ (store_dev.pci_device << 32)
+        ^ production_root
+        ^ store_buddy_before.rotate_left(41);
+    if store_state.writable() {
+        let boot_record = store_state.boot_record_with_identity(identity_seed);
+        if !store_append(
+            &mut store_dev,
+            &mut store_queue,
+            &mut store_state,
+            boot_record,
+        ) {
+            fail("store-boot-append", boot_record.seq);
+        }
+    }
+    serial::write_str("[RT-STORE-BASE] pci_device=");
+    serial::write_dec_u64(store_dev.pci_device);
+    serial::write_str(" io_base=");
+    serial::write_hex_u64(u64::from(store_dev.io_base));
+    for (key, value) in [
+        (" capacity_sectors=", store_dev.capacity_sectors),
+        (" queue_size=", u64::from(store_dev.queue_size)),
+        (" dma_frames=", store_dma_frames),
+        (" buddy_free_before=", store_buddy_before),
+        (" buddy_free_after=", store_buddy_after),
+        (" slots=", crate::storage::SLOT_COUNT as u64),
+        (" valid_slots=", store_valid_slots),
+        (" corrupt_slots=", store_corrupt_slots),
+        (" boot_count=", store_state.record.boot_count),
+        (" seq=", store_state.record.seq),
+        (" note_len=", store_state.record.note_len as u64),
+        (" note_at_boot=", u64::from(store_state.note_at_boot)),
+    ] {
+        serial::write_str(key);
+        serial::write_dec_u64(value);
+    }
+    serial::write_str(" mount=");
+    serial::write_str(store_state.mount_state.as_str());
+    serial::write_str(" unsupported_slots=");
+    serial::write_dec_u64(store_state.unsupported_slots);
+    serial::write_str(if store_dev.flush_supported {
+        " flush=virtio retained=1\r\n"
+    } else {
+        " flush=writethrough retained=1\r\n"
+    });
+    debugcon_write_str("[DEBUG] ZYROS_RUNTIME_STORE_BASE\r\n");
+    // NV-08 identity on the console and in records,
+    // before first dispatch: the demo's boot line.
+    serial::write_str("node: id=");
+    serial::write_hex_u64(store_state.record.node_id);
+    serial::write_str(" boot_count=");
+    serial::write_dec_u64(store_state.record.boot_count);
+    serial::write_str("\r\n");
+    serial::write_str("[RT-NODE-ID] id=");
+    serial::write_hex_u64(store_state.record.node_id);
+    serial::write_str(" boot_count=");
+    serial::write_dec_u64(store_state.record.boot_count);
+    serial::write_str(if node_id_generated {
+        " generated=1 persisted=1\r\n"
+    } else if store_state.writable() || store_state.has_node_id() {
+        " generated=0 persisted=1\r\n"
+    } else {
+        // FIX-02 recovery: identity unknown, not persisted.
+        " generated=0 persisted=0 recovery=1\r\n"
+    });
+    debugcon_write_str("[DEBUG] ZYROS_RUNTIME_NODE_ID\r\n");
+
+    // NW-02 virtio-net (ADR-095): discover the legacy
+    // NIC before claiming anything. Absence (or a
+    // modern-only function) is a classed path, not a
+    // failure: no frames are claimed, the frame pipe
+    // reports absent, and the Node v0 demo still
+    // passes. A present device claims its DMA frames
+    // from Buddy with exact before/after audit,
+    // then initializes the raw frame pipe. Only the demo
+    // requires an ARP exchange with the slirp gateway.
+    // Device initialization failures are fatal in all modes.
+    let (net_buddy_before, _) = match manager.audit() {
+        Ok(accounting) => (accounting.free_frames(), accounting.total_frames()),
+        Err(_) => fail("net-audit", 0),
+    };
+    let mut network_dma = None;
+    let mut net_dma_frames = 0;
+    let net_dev = match pci_find_virtio(0x1000, 0x1041) {
+        Err(detail) if detail == 0 || detail == 0x1041 => {
+            serial::write_str("[RT-NET-BASE] present=0 class=");
+            serial::write_str(if detail == 0 { "absent" } else { "modern-only" });
+            for (key, value) in [
+                (" detail=", detail),
+                (" dma_frames=", 0),
+                (" buddy_free_before=", net_buddy_before),
+                (" buddy_free_after=", net_buddy_before),
+            ] {
+                serial::write_str(key);
+                serial::write_dec_u64(value);
+            }
+            serial::write_str(" retained=0\r\n");
+            serial::write_str("[RT-NET-SELFTEST] result=absent tx=0 rx=0 arp_reply=0 drops=0\r\n");
+            VirtioNet::absent()
+        }
+        Err(detail) => fail("net-bar", detail),
+        Ok((net_pci_device, net_io_base)) => {
+            let setup = match prepare_net(net_pci_device, net_io_base) {
+                Ok(setup) => setup,
+                Err(detail) => fail("net-prepare", detail),
+            };
+            let rx_queue = match manager.allocate(setup.rx_order(), None) {
+                Ok(Some(allocation)) => allocation,
+                _ => fail("net-dma-claim", 0),
+            };
+            let tx_queue = match manager.allocate(setup.tx_order(), None) {
+                Ok(Some(allocation)) => allocation,
+                _ => fail("net-dma-claim", 1),
+            };
+            let buffers = match manager.allocate(3, None) {
+                Ok(Some(allocation)) => allocation,
+                _ => fail("net-dma-claim", 2),
+            };
+            if rx_queue.frame_count() != 1u64 << setup.rx_order()
+                || tx_queue.frame_count() != 1u64 << setup.tx_order()
+                || buffers.frame_count() != crate::net::BUFFER_FRAMES
+            {
+                fail("net-dma-claim", buffers.frame_count());
+            }
+            let net_buddy_after = match manager.audit() {
+                Ok(accounting) => accounting.free_frames(),
+                Err(_) => fail("net-audit", 1),
+            };
+            net_dma_frames =
+                rx_queue.frame_count() + tx_queue.frame_count() + buffers.frame_count();
+            if net_buddy_before - net_buddy_after != net_dma_frames {
+                fail("net-dma-claim", net_buddy_before - net_buddy_after);
+            }
+            let dma = DeviceDma::new([rx_queue, tx_queue, buffers]);
+            let mut dev = match virtio_net_init(
+                setup,
+                dma.address(0),
+                dma.address(1),
+                dma.address(2),
+                hhdm_offset,
+            ) {
+                Ok(dev) => dev,
+                Err(detail) => fail("net-init", detail),
+            };
+            network_dma = Some(dma);
+            serial::write_str("[RT-NET-BASE] present=1 pci_device=");
+            serial::write_dec_u64(dev.pci_device);
+            serial::write_str(" io_base=");
+            serial::write_hex_u64(u64::from(dev.io_base));
+            serial::write_str(" mac=");
+            write_mac(&dev.mac);
+            for (key, value) in [
+                (" rx_queue_size=", u64::from(dev.rx_queue_size)),
+                (" tx_queue_size=", u64::from(dev.tx_queue_size)),
+                (" rx_buffers=", crate::net::RX_BUFFERS as u64),
+                (" tx_buffers=", crate::net::TX_BUFFERS as u64),
+                (" dma_frames=", net_dma_frames),
+                (" buddy_free_before=", net_buddy_before),
+                (" buddy_free_after=", net_buddy_after),
+            ] {
+                serial::write_str(key);
+                serial::write_dec_u64(value);
+            }
+            serial::write_str(
+                if dev.link.source() == crate::net::LinkSource::ConfigStatus {
+                    " features=mac+status retained=1\r\n"
+                } else {
+                    " features=mac retained=1\r\n"
+                },
+            );
+            if cfg!(zyros_demo) {
+                let (gateway_mac, rx_len) = match net_selftest(&mut dev) {
+                    Ok(proof) => proof,
+                    Err(detail) => fail("net-selftest", detail),
+                };
+                serial::write_str(
+                "[RT-NET-SELFTEST] result=ok tx=1 rx=1 arp_reply=1 gateway=10.0.2.2 gateway_mac=",
+            );
+                write_mac(&gateway_mac);
+                for (key, value) in [
+                    (" tx_len=", 60),
+                    (" rx_len=", rx_len),
+                    (" drops=", dev.drops),
+                ] {
+                    serial::write_str(key);
+                    serial::write_dec_u64(value);
+                }
+                serial::write_str("\r\n");
+            } else {
+                serial::write_str("[RT-NET-SELFTEST] result=skipped reason=local-boot\r\n");
+            }
+            dev
+        }
+    };
+    // NET-01 initial link state, recorded once in both
+    // NIC classes; later transitions record in the
+    // dispatcher poll with transitions>=1.
+    serial::write_str("[RT-NET-LINK] state=");
+    serial::write_str(if net_dev.link.up() { "up" } else { "down" });
+    serial::write_str(" source=");
+    serial::write_str(net_dev.link.source().as_str());
+    serial::write_str(" transitions=0 tick=0\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_RUNTIME_NET_BASE\r\n");
+
+    // One queue: validation workers 1-4 then init id 5, or
+    // operational init alone as id 1, Ready before the
+    // single arming.
+    let mut table = um::UnifiedTable::for_scenario(validation);
+    for _ in 0..workers {
+        if table.create(um::EntityKind::KernelWorker).is_err() {
+            fail("capacity", table.created() as u64);
+        }
+    }
+    if table.create(um::EntityKind::UserProcess).is_err()
+        || table.create(um::EntityKind::KernelWorker).is_ok()
+        || !table.validate()
+    {
+        fail("capacity", workers + 1);
+    }
+    // SAFETY: see SyncCell note; installed before the first
+    // dispatch and retained after controlled stop.
+    unsafe {
+        *CONTEXT.0.get() = Some(UnifiedContext {
+            table,
+            lock: IrqLock::new(),
+            expect: Expectations {
+                user_cs: u64::from(user_cs),
+                user_ss: u64::from(user_ss),
+                probe_rip: 0,
+                wx_rip: 0,
+                entry_stack_base,
+                entry_stack_top,
+                expect_if: true,
+            },
+            user_frames: [
+                // USR-01: entry ABI v1 at the ELF entry
+                // point; rsp/rdi/rsi from first_entry.
+                {
+                    let mut frame = UserFrame::first_entry_preempt(1);
+                    frame.rip = init_entry;
+                    frame
+                },
+                UserFrame::default(),
+                UserFrame::default(),
+                UserFrame::default(),
+                UserFrame::default(),
+                UserFrame::default(),
+                UserFrame::default(),
+                UserFrame::default(),
+            ],
+            user_roots: [root, 0, 0, 0, 0, 0, 0, 0],
+            slot_pid: [1, 0, 0, 0, 0, 0, 0, 0],
+            spawn: SpawnTable::new(),
+            supervisor: Supervisor::for_scenario(validation),
+            pending: None,
+            waiting_for: 0,
+            ipc: IpcTable::new(),
+            recv_ptr: [0; 8],
+            recv_chan: [0; 8],
+            ipc_send_efault: 0,
+            ipc_recv_efault: 0,
+            ipc_recv_einval: 0,
+            write_epipe: 0,
+            console_out_msgs: 0,
+            console_out_bytes: 0,
+            elf_loads: 0,
+            elf_rejects: 0,
+            line: LineDiscipline::new(),
+            echo_batch: EchoBatch::new(),
+            input_armed: false,
+            injected_index: 0,
+            injected_bytes: 0,
+            serial_bytes: 0,
+            console_polls: 0,
+            console_line_len: 0,
+            console_lines: 0,
+            ack_received: false,
+            operator: OperatorState::new(),
+            opcmd_ptr: 0,
+            contained_events: 0,
+            quotas: QuotaTable::new(),
+            perf_console_tick: 0,
+            perf_console_dispatches: 0,
+            perf_console_trace_bytes: 0,
+            perf_spawn_frames: 0,
+            perf_spawn_zero_bytes: 0,
+            perf_spawn_zero_skipped_bytes: 0,
+            perf_frames_freed: 0,
+            perf_child_frames_live: 0,
+            perf_child_frames_max: 0,
+            io_tracker: crate::unified::IoTracker::new(),
+            phase: crate::unified::PhaseTracker::new(),
+            store: store_state,
+            io: None,
+            store_dev,
+            store_queue,
+            net_dev,
+            net_recv_ptr: 0,
+            net_recv_pid: 0,
+            net_recv_deadline: 0,
+            net_recv_park_tick: 0,
+            ram_frames: store_ram_frames,
+            node_health_queries: 0,
+            kill_pending: 0,
+            kill_esrch: 0,
+            kill_eperm: 0,
+            init_syscalls: 0,
+            init_getpid: 0,
+            spawn_ok: 0,
+            spawn_enoent: 0,
+            spawn_eagain: 0,
+            wait_ok: 0,
+            wait_echild: 0,
+            reaps: 0,
+            child_exits: 0,
+            child_kills: 0,
+            reap_cr3_loads: 0,
+            kernel_root: production_root,
+            production: true,
+            validation,
+            hhdm_offset,
+            getpid: 0,
+            syscalls: 0,
+            enosys: 0,
+            write_ok: 0,
+            write_efault: 0,
+            write_einval: 0,
+            sleep_einval: 0,
+            terminal: 0,
+            init_faults: 0,
+            actual_cr3_loads: 0,
+            setup_loads: 0,
+            worker_heap_allocs: 0,
+            worker_heap_frees: 0,
+        });
+        (*boot_tcb()).state = ThreadState::Running.as_u32();
+    }
+    BSP.current.store(boot_tcb() as u64, Ordering::Relaxed);
+    for id in 1..=workers {
+        serial::write_str("[RT-LOAD] id=");
+        serial::write_dec_u64(id);
+        serial::write_str(" kind=kernel_worker stack=");
+        serial::write_hex_u64(stack_base(id));
+        serial::write_str(" guard=1 frames=4 heap_blocks=16\r\n");
+    }
+    serial::write_str("[RT-LOAD] id=");
+    serial::write_dec_u64(workers + 1);
+    serial::write_str(" kind=user_process pid=1 root=");
+    serial::write_hex_u64(root);
+    serial::write_str(" user_leaves=10 guard=1 frames=14 kernel_half_equal=1\r\n");
+    debugcon_write_str("[DEBUG] ZYROS_RUNTIME_LOAD\r\n");
+
+    // SAFETY: clone kernel half is byte-exact shared tables;
+    // SMEP/SMAP enabled only if advertised; kernel never
+    // dereferences a user VA at CPL0.
+    let _prior_cr4 = unsafe { activation::enable_smep_smap_if_advertised() };
+    if !arm_timer() {
+        fail("arm", 0);
+    }
+    // NV-02 dispatcher service: child allocation tokens live
+    // here (manager lifetimes), pending requests live in the
+    // context. Runs IF-clear in boot context before the next
+    // dispatch; spawn claims the child's proportional
+    // Buddy frames (AD-07: 10 for a blob, tables + stack +
+    // data + segment pages for an ELF, quota-bounded) and
+    // builds a cloned root; reap returns exactly those.
+    let mut child_allocations: [Option<[Option<_>; 24]>; 7] = [const { None }; 7];
+    let mut child_frame_counts = [0u64; 7];
+    let mut service = || {
+        with_context(|context| {
+            let Some(pending) = context.pending.take() else {
+                return true;
+            };
+            match pending {
+                Pending::Spawn {
+                    image,
+                    grants,
+                    service,
+                    auto,
+                } => {
+                    // REC-01: refusal answer for this
+                    // spawn. Init-requested spawns answer
+                    // -errno in init's rax; a kernel
+                    // auto-respawn has no waiter, so a
+                    // refusal marks the service Failed
+                    // (operator svc start recovers) and
+                    // init's frame is never touched.
+                    macro_rules! refuse_spawn {
+                        ($errno:expr) => {
+                            if auto {
+                                context.supervisor.note_auto_spawn_refused(
+                                    service,
+                                    exceptions::userpreempt::tick_cell(),
+                                );
+                                record_contained(
+                                    context,
+                                    "svc-auto-restart",
+                                    crate::unified::RecoveryAction::RestartService,
+                                    service,
+                                );
+                            } else {
+                                context.user_frames[0].rax = (-$errno) as u64;
+                            }
+                        };
+                    }
+                    // NV-04/AD-07: ELF images validate before
+                    // any frame claim; a malformed or
+                    // over-quota image is a classed rejection
+                    // for init (-EINVAL, or -ENOMEM for
+                    // quota), never a boot failure, and
+                    // claims no Buddy frames.
+                    let elf = match image_elf_bytes(image) {
+                        Some(bytes) => match parse_elf(bytes) {
+                            Ok(parsed) => Some((bytes, parsed)),
+                            Err(error) => {
+                                context.elf_rejects += 1;
+                                refuse_spawn!(error.errno());
+                                serial::write_str("[RT-ELF-REJECT] image=");
+                                serial::write_dec_u64(image);
+                                serial::write_str(" class=");
+                                serial::write_str(error.as_str());
+                                serial::write_str(" errno=");
+                                serial::write_dec_u64(error.errno() as u64);
+                                serial::write_str(" frames=0\r\n");
+                                return true;
+                            }
+                        },
+                        None => None,
+                    };
+                    // AD-07 proportional allocation: tables +
+                    // stack + data page + exactly the distinct
+                    // segment pages (10 for a blob). The quota
+                    // was enforced in parse_elf; re-check the
+                    // claim here so no path can exceed it.
+                    let frames_needed = match &elf {
+                        Some((_, parsed)) => parsed.child_frames(),
+                        None => BLOB_CHILD_FRAMES,
+                    };
+                    if frames_needed > PROCESS_FRAME_QUOTA {
+                        return false;
+                    }
+                    // PERF-11 (ADR-105): per-service frame
+                    // quota, checked on the exact claim
+                    // before any frame is claimed. Refusal
+                    // is classed `-ENOMEM`, claims nothing,
+                    // and init survives.
+                    if service != 0
+                        && context
+                            .supervisor
+                            .check_frame_quota(service, frames_needed)
+                            .is_err()
+                    {
+                        context.supervisor.note_reject();
+                        refuse_spawn!(ENOMEM);
+                        serial::write_str("[RT-SVC-REJECT] svc=");
+                        serial::write_dec_u64(service);
+                        serial::write_str(" name=");
+                        serial::write_str(
+                            Supervisor::def(service).map_or("unknown", |def| def.name),
+                        );
+                        serial::write_str(" class=quota errno=");
+                        serial::write_dec_u64(ENOMEM as u64);
+                        serial::write_str(" frames=0\r\n");
+                        return true;
+                    }
+                    let buddy_before = match manager.audit() {
+                        Ok(accounting) => accounting.free_frames(),
+                        Err(_) => return false,
+                    };
+                    // FIX-03 (ADR-108): transactional claim.
+                    // Genuine memory exhaustion refuses the
+                    // spawn `-ENOMEM` with every claimed
+                    // frame rolled back; other services and
+                    // init keep running. The pid is
+                    // committed only after the full claim.
+                    // Accounting mirrors
+                    // `process::simulate_spawn_claim`.
+                    if buddy_before < frames_needed {
+                        refuse_spawn!(ENOMEM);
+                        serial::write_str("[RT-SPAWN-REJECT] image=");
+                        serial::write_dec_u64(image);
+                        serial::write_str(" class=enomem errno=");
+                        serial::write_dec_u64(ENOMEM as u64);
+                        serial::write_str(" needed=");
+                        serial::write_dec_u64(frames_needed);
+                        serial::write_str(" claimed=0 rolled_back=0 buddy_free=");
+                        serial::write_dec_u64(buddy_before);
+                        serial::write_str("\r\n");
+                        return true;
+                    }
+                    let mut allocations: [Option<_>; 24] = [const { None }; 24];
+                    let mut frames = [0u64; 24];
+                    for index in 0..frames_needed as usize {
+                        let allocation = match manager.allocate(0, None) {
+                            Ok(Some(allocation)) => allocation,
+                            _ => {
+                                // Roll back every frame claimed
+                                // so far; a free failure here
+                                // is an allocator invariant
+                                // break, not exhaustion.
+                                for claimed in allocations.iter_mut().take(index) {
+                                    if let Some(allocation) = claimed.take() {
+                                        if manager.free(allocation).is_err() {
+                                            return false;
+                                        }
+                                    }
+                                }
+                                refuse_spawn!(ENOMEM);
+                                serial::write_str("[RT-SPAWN-REJECT] image=");
+                                serial::write_dec_u64(image);
+                                serial::write_str(" class=enomem errno=");
+                                serial::write_dec_u64(ENOMEM as u64);
+                                serial::write_str(" needed=");
+                                serial::write_dec_u64(frames_needed);
+                                serial::write_str(" claimed=");
+                                serial::write_dec_u64(index as u64);
+                                serial::write_str(" rolled_back=");
+                                serial::write_dec_u64(index as u64);
+                                serial::write_str(" buddy_free=");
+                                serial::write_dec_u64(buddy_before);
+                                serial::write_str("\r\n");
+                                return true;
+                            }
+                        };
+                        if allocation.frame_count() != 1
+                            || allocation.physical_start() % PAGE_BYTES != 0
+                        {
+                            return false;
+                        }
+                        frames[index] = allocation.physical_start();
+                        allocations[index] = Some(allocation);
+                        // PERF-08 (ADR-104): no pre-zero here.
+                        // Frames a later write overwrites in
+                        // full (root clone, stack fill,
+                        // exact-cover ELF page) never need it;
+                        // the rest are zeroed once the leaf
+                        // plan below names them.
+                    }
+                    let (pid, slot) = match context.spawn.commit_spawn(1, image, grants) {
+                        Ok(pair) => pair,
+                        Err(error) => {
+                            // FIX-03: commit refused after the
+                            // claim; roll every frame back
+                            // and refuse classed, never halt.
+                            for claimed in allocations.iter_mut() {
+                                if let Some(allocation) = claimed.take() {
+                                    if manager.free(allocation).is_err() {
+                                        return false;
+                                    }
+                                }
+                            }
+                            let errno = match error {
+                                crate::process::SpawnError::Again => EAGAIN,
+                                crate::process::SpawnError::NoEnt => ENOENT,
+                                crate::process::SpawnError::InvalidGrant => EINVAL,
+                                crate::process::SpawnError::ReceiverBusy => EBUSY,
+                                _ => EINVAL,
+                            };
+                            if errno == EAGAIN {
+                                context.spawn_eagain += 1;
+                            }
+                            refuse_spawn!(errno);
+                            serial::write_str("[RT-SPAWN-REJECT] image=");
+                            serial::write_dec_u64(image);
+                            serial::write_str(" class=commit errno=");
+                            serial::write_dec_u64(errno as u64);
+                            serial::write_str(" needed=");
+                            serial::write_dec_u64(frames_needed);
+                            serial::write_str(" claimed=");
+                            serial::write_dec_u64(frames_needed);
+                            serial::write_str(" rolled_back=");
+                            serial::write_dec_u64(frames_needed);
+                            serial::write_str(" buddy_free=");
+                            serial::write_dec_u64(buddy_before);
+                            serial::write_str("\r\n");
+                            return true;
+                        }
+                    };
+                    if slot == 0 || slot > 7 {
+                        return false;
+                    }
+                    let [croot, cpdpt, cpd, cpt] = [frames[0], frames[1], frames[2], frames[3]];
+                    // Leaf plan: (VA, frame, PTE flags). Blob
+                    // children keep the code/data/stack shape;
+                    // ELF children map exactly their segment
+                    // pages (W^X per segment), the data page
+                    // when no segment covers it, and the stack.
+                    let mut leaves = [(0u64, 0u64, 0u64); 20];
+                    let mut leaf_count = 0usize;
+                    let mut next_frame = 4usize;
+                    let mut data_frame = 0u64;
+                    let mut stack_frames = [0u64; 4];
+                    if let Some((_, parsed)) = &elf {
+                        // PERF-08: one-pass page plan instead
+                        // of rescanning per page via page_at.
+                        for (page, flags) in parsed.page_plan()[..parsed.page_count() as usize]
+                            .iter()
+                            .copied()
+                        {
+                            let pte = if flags & 0x1 != 0 {
+                                0x5
+                            } else if flags & 0x2 != 0 {
+                                0x7 | NX
+                            } else {
+                                0x5 | NX
+                            };
+                            leaves[leaf_count] = (page, frames[next_frame], pte);
+                            if page == DATA_VA {
+                                data_frame = frames[next_frame];
+                            }
+                            leaf_count += 1;
+                            next_frame += 1;
+                        }
+                        if data_frame == 0 {
+                            data_frame = frames[next_frame];
+                            leaves[leaf_count] = (DATA_VA, data_frame, 0x7 | NX);
+                            leaf_count += 1;
+                            next_frame += 1;
+                        }
+                    } else {
+                        leaves[leaf_count] = (CODE_VA, frames[next_frame], 0x5);
+                        leaf_count += 1;
+                        next_frame += 1;
+                        data_frame = frames[next_frame];
+                        leaves[leaf_count] = (DATA_VA, data_frame, 0x7 | NX);
+                        leaf_count += 1;
+                        next_frame += 1;
+                    }
+                    for page in 0..4usize {
+                        stack_frames[page] = frames[next_frame];
+                        leaves[leaf_count] = (
+                            STACK_BASE + page as u64 * PAGE_BYTES,
+                            stack_frames[page],
+                            0x7 | NX,
+                        );
+                        leaf_count += 1;
+                        next_frame += 1;
+                    }
+                    if next_frame as u64 != frames_needed {
+                        return false;
+                    }
+                    // PERF-08 zeroing, exact set only: the
+                    // three lower tables (few entries written
+                    // below), the data page and partial
+                    // segment/blob pages (bss/edges). Skipped:
+                    // root (all 512 entries written below),
+                    // stack (STACK_FILL overwrites), and
+                    // exact-cover ELF pages (segment copy
+                    // overwrites). No frame reaches the child
+                    // with stale bytes: every byte is either
+                    // zeroed here or written before first run.
+                    let mut zeroed_frames = 0u64;
+                    let mut zero_frame = |physical: u64| {
+                        zeroed_frames += 1;
+                        // SAFETY: exclusively claimed frame, HHDM.
+                        unsafe {
+                            core::ptr::write_bytes(
+                                (hhdm_offset + physical) as *mut u8,
+                                0,
+                                PAGE_BYTES as usize,
+                            );
+                        }
+                    };
+                    zero_frame(cpdpt);
+                    zero_frame(cpd);
+                    zero_frame(cpt);
+                    for (va, physical, _) in leaves[..leaf_count].iter().copied() {
+                        let stack_page = (STACK_BASE..STACK_TOP).contains(&va);
+                        let exact_cover = match &elf {
+                            Some((_, parsed)) => parsed.page_fully_file_backed(va),
+                            None => false,
+                        };
+                        if !stack_page && !exact_cover {
+                            zero_frame(physical);
+                        }
+                    }
+                    context.perf_spawn_frames += frames_needed;
+                    context.perf_spawn_zero_bytes += zeroed_frames * PAGE_BYTES;
+                    context.perf_spawn_zero_skipped_bytes +=
+                        (frames_needed - zeroed_frames) * PAGE_BYTES;
+                    context.perf_child_frames_live += frames_needed;
+                    if context.perf_child_frames_live > context.perf_child_frames_max {
+                        context.perf_child_frames_max = context.perf_child_frames_live;
+                    }
+                    for index in 0..512u64 {
+                        let value = if index >= 256 {
+                            hhdm_read_u64(hhdm_offset, production_root, index * 8)
+                        } else {
+                            0
+                        };
+                        hhdm_write_u64(hhdm_offset, croot, index * 8, value);
+                    }
+                    hhdm_write_u64(hhdm_offset, croot, 0, cpdpt | 0x7);
+                    hhdm_write_u64(hhdm_offset, cpdpt, 0, cpd | 0x7);
+                    hhdm_write_u64(hhdm_offset, cpd, 2 * 8, cpt | 0x7);
+                    hhdm_write_u64(hhdm_offset, cpt, 2 * 8, 1 << 9);
+                    for (va, physical, flags) in leaves[..leaf_count].iter().copied() {
+                        let index = (va - WINDOW_BASE) / PAGE_BYTES;
+                        if index >= 512 {
+                            return false;
+                        }
+                        hhdm_write_u64(hhdm_offset, cpt, index * 8, physical | flags);
+                    }
+                    if let Some((bytes, parsed)) = &elf {
+                        // Segment copy page by page into the
+                        // claimed frames (partial pages zeroed
+                        // above, so the memsz tail is bss;
+                        // exact-cover pages fully overwritten).
+                        // Placement
+                        // and quota were validated by parse_elf.
+                        for segment in parsed.segments.iter().filter_map(|s| *s) {
+                            let mut done = 0u64;
+                            while done < segment.filesz {
+                                let va = segment.vaddr + done;
+                                let page = va & !0xfff;
+                                let offset = va - page;
+                                let chunk =
+                                    core::cmp::min(PAGE_BYTES - offset, segment.filesz - done);
+                                let Some((_, frame, _)) = leaves[..leaf_count]
+                                    .iter()
+                                    .copied()
+                                    .find(|(leaf_va, _, _)| *leaf_va == page)
+                                else {
+                                    return false;
+                                };
+                                // SAFETY: claimed frame via HHDM;
+                                // source is the embedded image.
+                                unsafe {
+                                    core::ptr::copy_nonoverlapping(
+                                        bytes.as_ptr().add((segment.offset + done) as usize),
+                                        (hhdm_offset + frame + offset) as *mut u8,
+                                        chunk as usize,
+                                    );
+                                }
+                                done += chunk;
+                            }
+                        }
+                    }
+                    let (blob_start, blob_end) = match image {
+                        crate::process::IMAGE_EXIT7 => (
+                            zyros_child_exit7_blob_start as *const () as u64,
+                            zyros_child_exit7_blob_end as *const () as u64,
+                        ),
+                        IMAGE_CONSOLE => (
+                            zyros_console_blob_start as *const () as u64,
+                            zyros_console_blob_end as *const () as u64,
+                        ),
+                        IMAGE_PING => (
+                            zyros_ping_blob_start as *const () as u64,
+                            zyros_ping_blob_end as *const () as u64,
+                        ),
+                        IMAGE_PONG => (
+                            zyros_pong_blob_start as *const () as u64,
+                            zyros_pong_blob_end as *const () as u64,
+                        ),
+                        crate::process::IMAGE_SVC_OK => (
+                            zyros_svc_ok_blob_start as *const () as u64,
+                            zyros_svc_ok_blob_end as *const () as u64,
+                        ),
+                        IMAGE_WAITER => (
+                            zyros_waiter_blob_start as *const () as u64,
+                            zyros_waiter_blob_end as *const () as u64,
+                        ),
+                        _ => (
+                            zyros_child_fault_blob_start as *const () as u64,
+                            zyros_child_fault_blob_end as *const () as u64,
+                        ),
+                    };
+                    if elf.is_none()
+                        && (blob_end <= blob_start || blob_end - blob_start >= PAGE_BYTES)
+                    {
+                        return false;
+                    }
+                    let blob_len = (blob_end - blob_start) as usize;
+                    // SAFETY: kernel-text blob into claimed code
+                    // frame via HHDM; stack fill via HHDM. ELF
+                    // images already copied their segments.
+                    unsafe {
+                        if elf.is_none() {
+                            core::ptr::copy_nonoverlapping(
+                                blob_start as *const u8,
+                                (hhdm_offset + leaves[0].1) as *mut u8,
+                                blob_len,
+                            );
+                        }
+                        for physical in stack_frames {
+                            core::ptr::write_bytes(
+                                (hhdm_offset + physical) as *mut u8,
+                                STACK_FILL,
+                                PAGE_BYTES as usize,
+                            );
+                        }
+                    }
+                    hhdm_write_u64(hhdm_offset, data_frame, 0, process_magic(pid));
+                    hhdm_write_u64(hhdm_offset, data_frame, 8, pid);
+                    hhdm_write_u64(hhdm_offset, stack_frames[0], 0, CANARY);
+                    for (va, physical, flags) in leaves[..leaf_count].iter().copied() {
+                        match walk_leaf(hhdm_offset, croot, va) {
+                            Some(entry) if entry == physical | flags => {}
+                            _ => return false,
+                        }
+                    }
+                    if walk_leaf(hhdm_offset, croot, GUARD_VA).is_some() {
+                        return false;
+                    }
+                    let entity = match context.table.create(um::EntityKind::UserProcess) {
+                        Ok(entity) => entity,
+                        Err(_) => return false,
+                    };
+                    if entity != context.table.workers() + 1 + slot as u64 {
+                        return false;
+                    }
+                    child_allocations[slot - 1] = Some(allocations);
+                    child_frame_counts[slot - 1] = frames_needed;
+
+                    context.slot_pid[slot] = pid;
+                    context.ipc.claim_receivers(pid, grants);
+                    context.user_roots[slot] = croot;
+                    context.user_frames[slot] = UserFrame::first_entry_preempt(pid);
+                    if let Some((_, parsed)) = &elf {
+                        // ELF entry ABI v1: rip = e_entry, the
+                        // rest of first_entry_preempt (rsp, rdi
+                        // pid, rsi magic) is unchanged.
+                        context.user_frames[slot].rip = parsed.entry;
+                        context.elf_loads += 1;
+                    }
+                    if !auto {
+                        context.user_frames[0].rax = pid;
+                    }
+                    context.spawn_ok += 1;
+                    let buddy_after = match manager.audit() {
+                        Ok(accounting) => accounting.free_frames(),
+                        Err(_) => return false,
+                    };
+                    if buddy_before - buddy_after != frames_needed {
+                        return false;
+                    }
+                    serial::write_str("[RT-SPAWN] pid=");
+                    serial::write_dec_u64(pid);
+                    serial::write_str(" parent=1 image=");
+                    serial::write_dec_u64(image);
+                    serial::write_str(" slot=");
+                    serial::write_dec_u64(slot as u64);
+                    serial::write_str(" root=");
+                    serial::write_hex_u64(croot);
+                    serial::write_str(" frames=");
+                    serial::write_dec_u64(frames_needed);
+                    serial::write_str(" buddy_free_before=");
+                    serial::write_dec_u64(buddy_before);
+                    serial::write_str(" buddy_free_after=");
+                    serial::write_dec_u64(buddy_after);
+                    serial::write_str("\r\n");
+                    if service != 0 {
+                        // NV-05: commit the supervised start now
+                        // that the child pid exists; policy,
+                        // budget and backoff were checked at the
+                        // spawn syscall before any frame claim.
+                        let now = exceptions::userpreempt::tick_cell();
+                        let restarts = match context.supervisor.commit_start(service, pid, now) {
+                            Ok(restarts) => restarts,
+                            Err(_) => return false,
+                        };
+                        let def = match Supervisor::def(service) {
+                            Some(def) => def,
+                            None => return false,
+                        };
+                        serial::write_str("[RT-SVC-START] svc=");
+                        serial::write_dec_u64(def.id);
+                        serial::write_str(" name=");
+                        serial::write_str(def.name);
+                        serial::write_str(" image=");
+                        serial::write_dec_u64(image);
+                        serial::write_str(" pid=");
+                        serial::write_dec_u64(pid);
+                        serial::write_str(" start=");
+                        serial::write_dec_u64(restarts + 1);
+                        serial::write_str(" restart=");
+                        serial::write_dec_u64(restarts);
+                        serial::write_str(" policy=");
+                        serial::write_str(def.policy.as_str());
+                        serial::write_str(" max_restarts=");
+                        serial::write_dec_u64(def.max_restarts);
+                        serial::write_str(" backoff_ticks=");
+                        serial::write_dec_u64(def.backoff_ticks);
+                        serial::write_str(if def.heartbeat {
+                            " health=heartbeat"
+                        } else {
+                            " health=exit-watch"
+                        });
+                        serial::write_str(" tick=");
+                        serial::write_dec_u64(now);
+                        // SVC-01: exponential-backoff cap and
+                        // graceful-stop deadline for this
+                        // service (append-only record fields).
+                        serial::write_str(" max_backoff_ticks=");
+                        serial::write_dec_u64(def.max_backoff_ticks);
+                        serial::write_str(" stop_timeout_ticks=");
+                        serial::write_dec_u64(def.stop_timeout_ticks);
+                        serial::write_str("\r\n");
+                    }
+                    if let Some((bytes, parsed)) = &elf {
+                        serial::write_str("[RT-ELF-LOAD] pid=");
+                        serial::write_dec_u64(pid);
+                        serial::write_str(" image=");
+                        serial::write_dec_u64(image);
+                        serial::write_str(" entry=");
+                        serial::write_hex_u64(parsed.entry);
+                        serial::write_str(" segments=");
+                        serial::write_dec_u64(parsed.segment_count as u64);
+                        serial::write_str(" filesz=");
+                        serial::write_dec_u64(parsed.filesz_total());
+                        serial::write_str(" memsz=");
+                        serial::write_dec_u64(parsed.memsz_total());
+                        serial::write_str(" checksum=");
+                        serial::write_hex_u64(checksum_fnv1a64(bytes));
+                        serial::write_str(" pages=");
+                        serial::write_dec_u64(parsed.page_count());
+                        serial::write_str(" frames=");
+                        serial::write_dec_u64(frames_needed);
+                        serial::write_str("\r\n");
+                    }
+                    true
+                }
+                Pending::Reap { pid, slot, status } => {
+                    if slot == 0 || slot > 7 {
+                        return false;
+                    }
+                    let buddy_before = match manager.audit() {
+                        Ok(accounting) => accounting.free_frames(),
+                        Err(_) => return false,
+                    };
+                    let child_root = context.user_roots[slot];
+                    if activation::observed_cr3() == child_root {
+                        // SAFETY: production root retained, IF
+                        // clear, tick may be live but no entity is
+                        // Running in the dispatcher.
+                        unsafe { activation::load_cr3_sustained(production_root) };
+                        context.actual_cr3_loads += 1;
+                        context.reap_cr3_loads += 1;
+                        context.table.note_reap_root_load();
+                    }
+                    let Some(allocations) = child_allocations[slot - 1].take() else {
+                        return false;
+                    };
+                    let frames_freed = child_frame_counts[slot - 1];
+                    if frames_freed == 0 || frames_freed > PROCESS_FRAME_QUOTA {
+                        return false;
+                    }
+                    child_frame_counts[slot - 1] = 0;
+                    context.perf_frames_freed += frames_freed;
+                    context.perf_child_frames_live =
+                        context.perf_child_frames_live.saturating_sub(frames_freed);
+                    for allocation in allocations.into_iter().take(frames_freed as usize) {
+                        let Some(allocation) = allocation else {
+                            return false;
+                        };
+                        if manager.free(allocation).is_err() {
+                            return false;
+                        }
+                    }
+                    let entity = context.table.workers() + 1 + slot as u64;
+                    if context.table.remove_exited(entity).is_err() {
+                        return false;
+                    }
+
+                    context.slot_pid[slot] = 0;
+                    context.user_roots[slot] = 0;
+                    let buddy_after = match manager.audit() {
+                        Ok(accounting) => accounting.free_frames(),
+                        Err(_) => return false,
+                    };
+                    if buddy_after - buddy_before != frames_freed {
+                        return false;
+                    }
+                    serial::write_str("[RT-REAP] pid=");
+                    serial::write_dec_u64(pid);
+                    serial::write_str(" parent=1 status=");
+                    serial::write_dec_u64(status);
+                    serial::write_str(" slot=");
+                    serial::write_dec_u64(slot as u64);
+                    serial::write_str(" frames=");
+                    serial::write_dec_u64(frames_freed);
+                    serial::write_str(" buddy_free_before=");
+                    serial::write_dec_u64(buddy_before);
+                    serial::write_str(" buddy_free_after=");
+                    serial::write_dec_u64(buddy_after);
+                    serial::write_str("\r\n");
+                    true
+                }
+            }
+        })
+    };
+    dispatch_loop(
+        production_root,
+        production_root,
+        user_cs,
+        user_ss,
+        &mut service,
+    );
+    if !close_timer() {
+        fail("close", 0);
+    }
+    // Restore the production root if the last dispatch left
+    // init's root active (counted as the one setup/teardown
+    // load; there was no setup load, boot already ran on
+    // the production root).
+    if activation::observed_cr3() != production_root {
+        // SAFETY: production root tables are retained and
+        // the shared kernel half is identical; IF clear,
+        // tick stopped, full flush, no PCID.
+        unsafe { activation::load_cr3_sustained(production_root) };
+        with_context(|c| c.actual_cr3_loads += 1);
+        with_context(|c| c.setup_loads += 1);
+    }
+    if activation::observed_cr3() != production_root || activation::interrupts_enabled() {
+        fail("restore", activation::observed_cr3());
+    }
+
+    // --- Exact outcome audit ---------------------------------
+    let ticks = exceptions::userpreempt::tick_cell();
+    let terminal = with_context(|c| c.terminal);
+    with_context(|context| {
+        let table = &context.table;
+        let workers_exact = (1..=context.table.workers()).all(|id| {
+            table.entity_yields(id) == um::PROD_WORKER_YIELDS
+                && table.entity_sleeps(id) == um::PROD_WORKER_SLEEPS
+                && table.entity_wakes(id) == um::PROD_WORKER_SLEEPS
+                && table.entity_preemptions(id) >= um::MIN_PREEMPTIONS
+                && table.entity_dispatches(id)
+                    == table.entity_preemptions(id)
+                        + um::PROD_WORKER_YIELDS
+                        + um::PROD_WORKER_SLEEPS
+                        + 1
+        });
+        let common = table.all_exited()
+            && table.validate()
+            && workers_exact
+            && ticks > 0
+            && (!context.validation || ticks < um::TICK_CAP)
+            && ticks
+                == table.kernel_worker_ticks()
+                    + table.user_quantum_ticks()
+                    + table.user_preempt_ticks()
+                    + table.idle_ticks()
+            && table.dispatcher_ticks() == 0
+            && table.irq_ticks() == 0
+            && table.user_preempt_ticks() == table.user_preemptions_total()
+            && context.worker_heap_allocs == context.table.workers() * um::PROD_WORKER_HEAP_BLOCKS
+            && context.worker_heap_frees == context.table.workers() * um::PROD_WORKER_HEAP_BLOCKS
+            && context.lock.depth() == 0
+            && context.lock.acquisitions() == context.lock.releases()
+            && context.lock.max_depth() == u32::from(context.table.workers() > 0)
+            && context.actual_cr3_loads
+                == table.cr3_loads()
+                    + table.idle_cr3_loads()
+                    + context.setup_loads
+                    + context.reap_cr3_loads
+            && context.setup_loads <= 1
+            && context.io.is_none()
+            && context.pending.is_none()
+            && context.spawn.live_or_zombie() == 1;
+        if !common {
+            fail("accounting-common", table.dispatches());
+        }
+        match terminal {
+            0 => {
+                if !table.closed_runtime(ticks, context.validation)
+                    || !context.supervisor.quiescent()
+                    || !context.ipc.all_queues_empty()
+                    || context.waiting_for != 0
+                    || context.kill_pending != 0
+                    || context.opcmd_ptr != 0
+                    || context.net_recv_pid != 0
+                    || context.store_queue.submitted()
+                        != context.store_queue.completed() + context.store_queue.abandoned()
+                    || context.store_queue.refused() != 0
+                    || !context.store_queue.is_empty()
+                    || !context.store_dev.present()
+                    || (context.store.writable() && context.store.record.node_id == 0)
+                    || context.ram_frames == 0
+                    || context.operator.power().is_none()
+                    || context.spawn.spawned() != context.spawn.reaped()
+                {
+                    fail("runtime-invariant", table.dispatches());
+                }
+                #[cfg(zyros_demo)]
+                demo::verify(context, ticks);
+            }
+            1 if context.init_faults == 1 => {}
+            2 => {}
+            _ => fail("terminal", terminal),
+        }
+    });
+    let mut max_watermark = 0u64;
+    // Operationally there are no worker stacks: watermark and
+    // headroom report 0, never a fabricated stack geometry.
+    let mut min_headroom = if workers > 0 { STACK_BYTES as u64 } else { 0 };
+    let mut work_total = 0u64;
+    for id in 1..=workers {
+        let tcb = worker_tcb(id);
+        // SAFETY: exited worker TCB, not running, IF clear.
+        unsafe {
+            if !(*tcb).canary_intact()
+                || (*tcb).pattern_errors != 0
+                || (*tcb).work_count != um::PROD_WORKER_WORK_UNITS
+                || (*tcb).result != (id << 32) | um::PROD_WORKER_WORK_UNITS
+                || (*tcb).preempt_count != with_context(|c| c.table.entity_preemptions(id))
+                || (*tcb).run_count != with_context(|c| c.table.entity_dispatches(id))
+            {
+                fail("accounting", id + 300);
+            }
+            work_total += (*tcb).work_count;
+        }
+        let words = stack_words(stack_kernel_bases[(id - 1) as usize]);
+        if words[..STACK_CANARY_BYTES / 8]
+            .iter()
+            .any(|&word| word != STACK_FILL_PATTERN)
+        {
+            fail("canary", id + 100);
+        }
+        let first_changed = words
+            .iter()
+            .position(|&word| word != STACK_FILL_PATTERN)
+            .unwrap_or(words.len());
+        let headroom = (first_changed * 8) as u64;
+        let watermark = STACK_BYTES as u64 - headroom;
+        if watermark == 0
+            || watermark >= (STACK_BYTES - STACK_CANARY_BYTES) as u64
+            || headroom < (STACK_CANARY_BYTES + MIN_STACK_HEADROOM_BYTES) as u64
+        {
+            fail("headroom", headroom);
+        }
+        max_watermark = max_watermark.max(watermark);
+        min_headroom = min_headroom.min(headroom);
+    }
+    let spin = hhdm_read_u64(hhdm_offset, data, 32);
+    let error_mask = hhdm_read_u64(hhdm_offset, data, 24);
+    // PERF-02: the yield/error-mask/spin/sleep data slots
+    // are validation script evidence. Operational init
+    // never runs that script, so only identity and the
+    // stack canary are audited there.
+    if terminal == 0
+        && (hhdm_read_u64(hhdm_offset, data, 0) != process_magic(1)
+            || hhdm_read_u64(hhdm_offset, data, 8) != 1
+            || hhdm_read_u64(hhdm_offset, stack0, 0) != CANARY
+            || (validation
+                && (hhdm_read_u64(hhdm_offset, data, 16) != 1
+                    || error_mask != 0x3
+                    || spin != COMPUTE_ITERS
+                    || hhdm_read_u64(hhdm_offset, data, 40) != 32)))
+    {
+        fail("init-evidence", error_mask);
+    }
+    // SAFETY: entry stack exclusively owned; read-only.
+    let entry_canary = unsafe { core::ptr::read_volatile(entry_stack_base as *const u64) };
+    let mut entry_watermark = 0u64;
+    for offset in (8..ENTRY_STACK_BYTES).step_by(8) {
+        // SAFETY: inside the entry stack range.
+        let word =
+            unsafe { core::ptr::read_volatile((entry_stack_base + offset as u64) as *const u64) };
+        if word != u64::from_ne_bytes([ENTRY_FILL; 8]) {
+            entry_watermark = ENTRY_STACK_BYTES as u64 - offset as u64;
+            break;
+        }
+    }
+    if entry_canary != CANARY || entry_watermark == 0 || entry_watermark >= ENTRY_STACK_BYTES as u64
+    {
+        fail("entry-stack", entry_watermark);
+    }
+    let heap_accounting = with_heap(|h| h.accounting());
+    if heap_accounting.live_blocks != 0
+        || heap_accounting.live_bytes != 0
+        || heap_accounting.allocations != workers * um::PROD_WORKER_HEAP_BLOCKS
+        || heap_accounting.frees != workers * um::PROD_WORKER_HEAP_BLOCKS
+    {
+        fail("accounting", heap_accounting.live_blocks);
+    }
+    // Retained permanently: stack tokens are forgotten,
+    // never returned to Buddy.
+    for slot in stack_allocations {
+        if let Some(allocation) = slot {
+            core::mem::forget(allocation);
+        }
+    }
+    // DMA frames are likewise retained for the boot.
+    storage_dma.retain_until_reset();
+    if let Some(dma) = network_dma {
+        dma.retain_until_reset();
+    }
+
+    with_context(|context| {
+        let table = &context.table;
+        let mut preempts = [0u64; um::MAX_ENTITIES];
+        for (index, slot) in preempts.iter_mut().enumerate() {
+            *slot = table.entity_preemptions(index as u64 + 1);
+        }
+        let init_id = table.init_entity();
+        let initial = (workers + 1) as usize;
+        um::ProdSnapshot {
+            workers,
+            validation,
+            terminal,
+            dispatches: table.dispatches(),
+            switches: 2 * table.dispatches(),
+            preemptions: table.preemptions(),
+            deferred_preemptions: table.deferred_preemptions(),
+            preempts,
+            preempt_min: preempts[..initial].iter().copied().min().unwrap_or(0),
+            preempt_max: preempts[..initial].iter().copied().max().unwrap_or(0),
+            worker_preempt_min: preempts[..workers as usize]
+                .iter()
+                .copied()
+                .min()
+                .unwrap_or(0),
+            yields: table.yields(),
+            sleeps: table.sleeps_total(),
+            wakes: table.wakes_total(),
+            sleep_switches: table.sleep_switches(),
+            wake_sequence: table.wake_sequence(),
+            sleep_requested: table.sleep_requested_total(),
+            sleep_observed: table.sleep_observed_total(),
+            // Validation slack is the workers'; operational
+            // slack is init's (the only initial entity).
+            sleep_min_slack: if table.sleeps_total() == 0 {
+                0
+            } else {
+                (1..=workers.max(1))
+                    .map(|id| table.entity_sleep_slack_min(id))
+                    .min()
+                    .unwrap_or(0)
+            },
+            sleep_max_slack: (1..=workers.max(1))
+                .map(|id| table.entity_sleep_slack_max(id))
+                .max()
+                .unwrap_or(0),
+            exits: table.exits(),
+            resumes: table.resumes(),
+            first_runs: table.first_runs(),
+            queue_max_len: table.queue_max_len() as u64,
+            kernel_worker_ticks: table.kernel_worker_ticks(),
+            user_quantum_ticks: table.user_quantum_ticks(),
+            user_preempt_ticks: table.user_preempt_ticks(),
+            idle_ticks: table.idle_ticks(),
+            dispatcher_ticks: table.dispatcher_ticks(),
+            irq_ticks: table.irq_ticks(),
+            idle_entries: table.idle_entries(),
+            idle_dispatches: table.idle_dispatches(),
+            transitions: table.transitions(),
+            cr3_loads: table.cr3_loads(),
+            idle_cr3_loads: table.idle_cr3_loads(),
+            cr3_setup_loads: context.setup_loads + context.reap_cr3_loads,
+            cr3_total_loads: context.actual_cr3_loads,
+            work_total,
+            lock_acquisitions: context.lock.acquisitions(),
+            lock_releases: context.lock.releases(),
+            lock_max_depth: u64::from(context.lock.max_depth()),
+            heap_allocs: heap_accounting.allocations,
+            heap_frees: heap_accounting.frees,
+            heap_live_blocks: heap_accounting.live_blocks,
+            worker_heap_allocs: context.worker_heap_allocs,
+            worker_heap_frees: context.worker_heap_frees,
+            max_watermark,
+            min_headroom,
+            init_root: root,
+            init_exit_code: table.entity_exit_code(init_id),
+            init_faults: context.init_faults,
+            init_dispatches: table.entity_dispatches(init_id),
+            init_syscalls: context.init_syscalls,
+            init_yields: table.entity_yields(init_id),
+            init_sleeps: table.entity_sleeps(init_id),
+            init_wakes: table.entity_wakes(init_id),
+            init_sleep_observed: table.entity_sleep_observed(init_id),
+            init_sleep_slack_max: table.entity_sleep_slack_max(init_id),
+            init_write_ok: context.write_ok,
+            init_write_efault: context.write_efault,
+            init_write_einval: context.write_einval,
+            init_enosys: context.enosys,
+            init_getpid: context.init_getpid,
+            init_spin: spin,
+            init_error_mask: error_mask,
+            spawn_ok: context.spawn_ok,
+            spawn_enoent: context.spawn_enoent,
+            spawn_eagain: context.spawn_eagain,
+            wait_ok: context.wait_ok,
+            wait_echild: context.wait_echild,
+            wait_blocks: table.wait_switches(),
+            reaps: context.reaps,
+            child_exits: context.child_exits,
+            child_kills: context.child_kills,
+            child_preemptions: table.user_preemptions_total() - table.entity_preemptions(init_id),
+            cr3_user_user_loads: table.user_user_loads(),
+            buddy_child_frames: 10,
+            ipc_blocks: table.ipc_switches(),
+            net_blocks: table.net_switches(),
+            ipc_send_ok: context.ipc.send_ok(),
+            ipc_recv_ok: context.ipc.recv_ok(),
+            ipc_kernel_sends: context.ipc.kernel_sends(),
+            ipc_send_eagain: context.ipc.send_eagain(),
+            ipc_send_epipe: context.ipc.send_epipe(),
+            ipc_send_eperm: context.ipc.send_eperm(),
+            ipc_send_efault: context.ipc_send_efault,
+            ipc_send_einval: context.ipc.send_einval(),
+            ipc_recv_efault: context.ipc_recv_efault,
+            ipc_recv_einval: context.ipc_recv_einval,
+            init_write_epipe: context.write_epipe,
+            console_out_msgs: context.console_out_msgs,
+            console_out_bytes: context.console_out_bytes,
+            console_line_len: context.console_line_len,
+            console_lines: context.console_lines,
+            console_injected_bytes: context.injected_bytes,
+            console_serial_bytes: context.serial_bytes,
+            console_polls: context.console_polls,
+            op_cmds: context.operator.commands(),
+            op_unknown: context.operator.unknown(),
+            op_kills: context.operator.kills(),
+            kill_esrch: context.kill_esrch,
+            kill_eperm: context.kill_eperm,
+            power_shutdown: u64::from(context.operator.power() == Some(POWER_SHUTDOWN)),
+            power_reboot: u64::from(context.operator.power() == Some(POWER_REBOOT)),
+            elf_loads: context.elf_loads,
+            elf_rejects: context.elf_rejects,
+            svc_starts: context.supervisor.starts(),
+            svc_restarts: context.supervisor.restarts(),
+            svc_failed: context.supervisor.failed(),
+            svc_stopped: context.supervisor.stopped(),
+            svc_heartbeats: context.supervisor.heartbeats(),
+            svc_rejects: context.supervisor.rejects(),
+            svc_status_queries: context.supervisor.status_queries(),
+            store_boot_count: context.store.record.boot_count,
+            store_seq: context.store.record.seq,
+            store_note_len: context.store.record.note_len as u64,
+            store_note_at_boot: u64::from(context.store.note_at_boot),
+            store_reads: context.store.reads,
+            store_writes: context.store.writes,
+            store_flushes: context.store.flushes,
+            store_corrupt_slots: context.store.corrupt_slots,
+            store_dma_frames,
+            store_requests: context.store_queue.submitted(),
+            store_io_failures: context.store.io_failures,
+            node_id: context.store.record.node_id,
+            node_health_queries: context.node_health_queries,
+            net_present: u64::from(context.net_dev.present()),
+            net_tx_frames: context.net_dev.tx_frames,
+            net_rx_frames: context.net_dev.rx_frames,
+            net_drops: context.net_dev.drops,
+            net_eperm: context.net_dev.send_eperm
+                + context.net_dev.recv_eperm
+                + context.net_dev.mac_eperm,
+            net_status_queries: context.net_dev.status_queries,
+            net_mac_queries: context.net_dev.mac_queries,
+            net_dma_frames,
+            perf_console_tick: context.perf_console_tick,
+            perf_console_dispatches: context.perf_console_dispatches,
+            perf_console_trace_bytes: context.perf_console_trace_bytes,
+            perf_trace_bytes: serial::bytes_written(),
+            perf_echo_batches: context.echo_batch.batches(),
+            perf_echo_bytes: context.echo_batch.bytes(),
+            perf_ipc_coalesced: context.ipc.wake_coalesced(),
+            perf_wake_scan_skips: context.table.wake_scan_skips(),
+            perf_spawn_frames: context.perf_spawn_frames,
+            perf_spawn_zero_bytes: context.perf_spawn_zero_bytes,
+            perf_spawn_zero_skipped_bytes: context.perf_spawn_zero_skipped_bytes,
+            perf_frames_freed: context.perf_frames_freed,
+            perf_child_frames_max: context.perf_child_frames_max,
+            perf_net_rx_polls: context.net_dev.rx_polls,
+            perf_net_rx_harvested: context.net_dev.rx_harvested,
+            perf_net_rx_batches: context.net_dev.rx_batches,
+            perf_net_rx_held_max: context.net_dev.rx_held_max,
+            perf_net_rx_isr_reads: context.net_dev.rx_isr_reads,
+            perf_net_rx_notifies: context.net_dev.rx_notifies,
+            perf_tx_reap_skips: context.net_dev.tx_reap_skips,
+            quota_cpu_ticks: context.quotas.cpu_ticks_total(),
+            quota_cpu_throttled_skips: context.quotas.cpu_throttled_skips(),
+            quota_cpu_throttle_idles: context.quotas.cpu_throttle_idles(),
+            quota_ipc_rejects: context.ipc.quota_rejects(),
+            quota_storage_rejects: context.quotas.storage_rejects(),
+            quota_net_tx_rejects: context.quotas.net_tx_rejects(),
+            quota_net_rx_drops: context.quotas.net_rx_drops(),
+            quota_child_rejects: context.quotas.child_rejects(),
+            quota_log_drops: context.quotas.console_log_drops() + serial::log_quota_drops(),
+            net_rx_ring_drops: context.net_dev.rx_ring_drops(),
+            net_rx_queued: net_rx_queued_len(&context.net_dev) as u64,
+            net_tx_full_drops: context.net_dev.tx_full_drops,
+            net_tx_link_drops: context.net_dev.tx_link_drops,
+            net_link_up: u64::from(context.net_dev.link.up()),
+            net_link_transitions: context.net_dev.link.transitions(),
+            io_timeouts: context.io_tracker.timeouts(),
+            io_last_success_tick: context.io_tracker.last_success_any_tick(),
+            phase_tick: [
+                context.phase.tick(crate::unified::Phase::ConsoleReady),
+                context.phase.tick(crate::unified::Phase::NetFirstRx),
+                context
+                    .phase
+                    .tick(crate::unified::Phase::StoreWriteComplete),
+                context.phase.tick(crate::unified::Phase::ShutdownRequest),
+            ],
+            phase_duration: [
+                context.phase.duration(crate::unified::Phase::ConsoleReady),
+                context.phase.duration(crate::unified::Phase::NetFirstRx),
+                context
+                    .phase
+                    .duration(crate::unified::Phase::StoreWriteComplete),
+                context
+                    .phase
+                    .duration(crate::unified::Phase::ShutdownRequest),
+            ],
+            phase_over_budget: [
+                u64::from(
+                    context
+                        .phase
+                        .over_budget(crate::unified::Phase::ConsoleReady),
+                ),
+                u64::from(context.phase.over_budget(crate::unified::Phase::NetFirstRx)),
+                u64::from(
+                    context
+                        .phase
+                        .over_budget(crate::unified::Phase::StoreWriteComplete),
+                ),
+                u64::from(
+                    context
+                        .phase
+                        .over_budget(crate::unified::Phase::ShutdownRequest),
+                ),
+            ],
+            net_wait_ticks: context.phase.net_wait_ticks(),
+        }
+    })
+}
+
+/// AD-05/06 progress watchdog check (operational normal boot
+/// only; `#[inline(never)]` keeps the validation dispatch
+/// loop free of watchdog code against its bounded tick cap).
+#[cfg(zyros_runtime)]
+#[inline(never)]
+pub(super) fn progress_watchdog_check(watchdog: &mut crate::runtime::OperationalWatchdog) {
+    // Progress = dispatches. Legitimate external idle
+    // is exactly: init parked in opcmd for an operator
+    // line, console service alive with an empty output
+    // queue, nothing runnable, no pending spawn/reap,
+    // store I/O, kill or net-frame wait. That state may
+    // last indefinitely (long sti;hlt idle, late
+    // command); any other no-progress window is a
+    // wedge and fails classed.
+    // PERF-04: dispatch progress must not mask a stalled
+    // storage request or a wedged heartbeat service.
+    // `io::service` already checked the I/O deadline this
+    // pass; this is the backstop consult, plus the
+    // per-service stall check (heartbeat services only;
+    // netsvc/console block legitimately on net/IPC).
+    with_context(io::check_overdue);
+    let now = exceptions::userpreempt::tick_cell();
+    if let Some(svc) = with_context(|c| {
+        c.supervisor
+            .stalled(now, crate::runtime::PROGRESS_WINDOW_TICKS)
+    }) {
+        let last_progress = with_context(|c| c.supervisor.last_progress_tick(svc).unwrap_or(0));
+        serial::write_str("[RT-SVC-STALLED] svc=");
+        serial::write_dec_u64(svc);
+        serial::write_str(" name=");
+        serial::write_str(Supervisor::def(svc).map_or("unknown", |def| def.name));
+        serial::write_str(" age_ticks=");
+        serial::write_dec_u64(now.saturating_sub(last_progress));
+        serial::write_str(" window=");
+        // The deadline that fired is the service's own
+        // heartbeat window when it has one (SVC-01
+        // oksvc: four heartbeat periods).
+        serial::write_dec_u64(
+            Supervisor::def(svc)
+                .map(|def| def.heartbeat_window_ticks)
+                .filter(|window| *window > 0)
+                .unwrap_or(crate::runtime::PROGRESS_WINDOW_TICKS),
+        );
+        serial::write_str(" retained=0 action=restart\r\n");
+        // REC-01 (ADR-115): a stalled heartbeat service
+        // is contained, not a node halt. Kill it
+        // classed heartbeat-missing; the supervisor
+        // policy/budget/backoff decision arms kernel
+        // auto-restart (or Failed, node up), and the
+        // dispatcher reaps/respawns without init.
+        with_context(|c| {
+            if let Some(pid) = c.supervisor.note_stall(svc) {
+                record_contained(
+                    c,
+                    "svc-stalled",
+                    crate::unified::RecoveryAction::RestartService,
+                    svc,
+                );
+                terminate_child(c, pid, Termination::Stall);
+            }
+        });
+    }
+    let (progress, external_idle) = with_context(|c| {
+        (
+            c.table.dispatches(),
+            c.opcmd_ptr != 0
+                && c.table.queue_len() == 0
+                && c.pending.is_none()
+                && c.io.is_none()
+                && c.kill_pending == 0
+                && c.net_recv_pid == 0
+                && c.ipc.receiver_live(CHAN_CONSOLE_OUT)
+                && c.ipc.queue_len(CHAN_CONSOLE_OUT) == 0,
+        )
+    });
+    if !watchdog.observe(
+        exceptions::userpreempt::tick_cell(),
+        progress,
+        external_idle,
+    ) {
+        serial::write_str("[RT-RESULT] terminal=watchdog ticks=");
+        serial::write_dec_u64(exceptions::userpreempt::tick_cell());
+        serial::write_str(" watchdog=progress window=8192 class=no-progress retained=1\r\n");
+        fail("progress-watchdog", exceptions::userpreempt::tick_cell());
+    }
+}

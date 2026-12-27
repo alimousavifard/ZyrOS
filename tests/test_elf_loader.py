@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """NV-04/AD-07 ELF loader mutation suite (ADR-089/099).
 
-Extracts the embedded ELF image bytes from src/process.rs and
+Extracts the embedded ELF image bytes from src/process/elf.rs and
 replays them through an independent Python implementation of
 the documented validation classes, then applies fuzz-style
 mutations: every class the Rust parser rejects must reject
@@ -29,11 +29,11 @@ PROCESS_FRAME_QUOTA = 24
 
 
 def embedded_image(name):
-    source = (ROOT / "src/process.rs").read_text()
+    source = (ROOT / "src/process/elf.rs").read_text()
     match = re.search(
         rf"pub static {name}: \[u8; (\d+)\] = \[(.*?)\];",
         source, re.S)
-    assert match, f"{name} not found in src/process.rs"
+    assert match, f"{name} not found in src/process/elf.rs"
     data = bytes(int(token, 16)
                  for token in re.findall(r"0x[0-9a-f]{2}", match.group(2)))
     assert len(data) == int(match.group(1)), f"{name} length drift"

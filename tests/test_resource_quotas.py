@@ -59,7 +59,10 @@ class ResourceQuotaAuditTests(unittest.TestCase):
             const_value(quotas, "STORAGE_WRITE_REQUESTS") * 64)
 
     def test_every_quota_boundary_is_wired(self):
-        guest = read("src/execution/unified_guest/mod.rs")
+        # ARCH-01: tick charge/throttle in dispatcher,
+        # eligibility/net-RX admission in recovery.
+        guest = (read("src/execution/unified_guest/dispatcher.rs")
+                 + read("src/execution/unified_guest/recovery.rs"))
         syscall = read("src/execution/unified_guest/syscall.rs")
         serial = read("src/arch/x86_64/serial.rs")
         # CPU: tick charge + eligibility scan + throttle idle.

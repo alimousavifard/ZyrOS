@@ -1,4 +1,48 @@
-## USR-01 — Rust init in userspace (candidate)
+## ARCH-01 + PERF-12 — module split and perf gate (candidate)
+
+USR-01 accepted: merged to `main` as `e6ac6e8`,
+version `0.2.0`.
+
+[ADR-117](decisions/ADR-117-arch-split-perf-gate.md)
+documents ARCH-01 + PERF-12. ARCH-01 is a
+behavior-preserving split: `src/process.rs`
+6,759 -> 2,727 lines plus six `#[path]` submodules
+under `src/process/` (lifecycle, spawn, elf, ipc,
+supervisor, operator) re-exported at the root, so both
+`MODEL=src/process.rs` host steps and every
+`crate::process::...` path are unchanged;
+`unified_guest/mod.rs` 4,852 -> 1,001 plus recovery,
+dispatcher, validation and production submodules,
+with `CONTEXT` staying in `mod.rs` so the inventory
+symbol suffix is unchanged. No record, count, reply,
+accounting or checker pin changed; Python source
+audits read the owning submodule. PERF-12 adds
+`scripts/perf_gate.py` + `docs/perf-baseline.json`:
+`[RT-PERF]`/`[RT-PHASE]` count metrics gated at
+calibrated baseline + ~10% (ring drains +~25%), tick
+metrics only at PERF-05 phase budgets / tick cap /
+generous console bound, production total ticks
+ungated (scripted idle). Calibrated on local QEMU
+8.2.2, 3 runs each: validation dispatches 573-574,
+trace 98,610 exact, ticks 602-607; production
+dispatches 729 exact, trace 47,726 exact, console
+tick 10-12. Local/manual until CI wiring (exact step
+in ADR-117; recalibrate on the CI runner class
+first). Local evidence: format all workspaces, 14
+unique MODEL steps standalone (process 64, unified
+29, timer_lifecycle 205) + pm_clock/layout, Python
+848 (incl. 9 perf-gate tests), metadata,
+footprint+inventory (26 objects, 99.66% BSS,
+unchanged), serial/demo/unified-isolated/
+user-process profile builds, no-NIC demo clean x3
+(final bootstrap headroom 41,568), serial production
+clean x3 (buddy_delta=88), perf gate PASS on all six
+calibration logs, FAIL on synthetic regressed and
+missing-record logs. Not run locally: present-NIC
+demo (local watchdog/slirp limit, as before).
+Exact-commit CI (34 profiles) is the gate.
+
+## USR-01 — Rust init in userspace (accepted)
 
 REC-01 accepted: merged to `main` as `46e8e1a`,
 version `0.2.0`.
