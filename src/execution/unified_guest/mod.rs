@@ -2103,6 +2103,7 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
                 valid_slots: 0,
                 empty_slots: 0,
                 corrupt_slots: 0,
+                unsupported_slots: 0,
             }),
             io: None,
             store_dev: VirtioBlk::absent(),
@@ -2799,6 +2800,8 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             (2816, b"svc start net: running\n".as_slice()),
             (2944, b"svc restart net: running\n".as_slice()),
             (3072, b"svc: error\n".as_slice()),
+            // FIX-02 recovery-mount note refusal reply.
+            (3200, b"note: refused\n".as_slice()),
         ] {
             core::ptr::copy_nonoverlapping(
                 text.as_ptr(),
@@ -2946,7 +2949,12 @@ pub(super) fn run_production<S: MemoryRegionSource>(
     // boot record, and preserved verbatim thereafter.
     // A torn identity append falls back to last-good
     // through the CRC slot scan above.
-    let node_id_generated = !store_state.has_node_id();
+    // FIX-02 (ADR-108): identity generation and the boot
+    // append happen only on a writable mount. Corrupt,
+    // unsupported-version and read-only mounts enter
+    // recovery: last-good (if any) is served, nothing is
+    // written, and no new identity is minted.
+    let node_id_generated = store_state.writable() && !store_state.has_node_id();
     let tsc: u64;
     // SAFETY: rdtsc is always available on x86-64 and
     // has no side effects beyond reading the counter.
@@ -2962,14 +2970,16 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         ^ (store_dev.pci_device << 32)
         ^ production_root
         ^ store_buddy_before.rotate_left(41);
-    let boot_record = store_state.boot_record_with_identity(identity_seed);
-    if !store_append(
-        &mut store_dev,
-        &mut store_queue,
-        &mut store_state,
-        boot_record,
-    ) {
-        fail("store-boot-append", boot_record.seq);
+    if store_state.writable() {
+        let boot_record = store_state.boot_record_with_identity(identity_seed);
+        if !store_append(
+            &mut store_dev,
+            &mut store_queue,
+            &mut store_state,
+            boot_record,
+        ) {
+            fail("store-boot-append", boot_record.seq);
+        }
     }
     serial::write_str("[RT-STORE-BASE] pci_device=");
     serial::write_dec_u64(store_dev.pci_device);
@@ -2992,6 +3002,10 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         serial::write_str(key);
         serial::write_dec_u64(value);
     }
+    serial::write_str(" mount=");
+    serial::write_str(store_state.mount_state.as_str());
+    serial::write_str(" unsupported_slots=");
+    serial::write_dec_u64(store_state.unsupported_slots);
     serial::write_str(if store_dev.flush_supported {
         " flush=virtio retained=1\r\n"
     } else {
@@ -3011,8 +3025,11 @@ pub(super) fn run_production<S: MemoryRegionSource>(
     serial::write_dec_u64(store_state.record.boot_count);
     serial::write_str(if node_id_generated {
         " generated=1 persisted=1\r\n"
-    } else {
+    } else if store_state.writable() || store_state.has_node_id() {
         " generated=0 persisted=1\r\n"
+    } else {
+        // FIX-02 recovery: identity unknown, not persisted.
+        " generated=0 persisted=0 recovery=1\r\n"
     });
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_NODE_ID\r\n");
 
@@ -3370,12 +3387,60 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                         Ok(accounting) => accounting.free_frames(),
                         Err(_) => return false,
                     };
+                    // FIX-03 (ADR-108): transactional claim.
+                    // Genuine memory exhaustion refuses the
+                    // spawn `-ENOMEM` with every claimed
+                    // frame rolled back; other services and
+                    // init keep running. The pid is
+                    // committed only after the full claim.
+                    // Accounting mirrors
+                    // `process::simulate_spawn_claim`.
+                    if buddy_before < frames_needed {
+                        context.user_frames[0].rax = (-ENOMEM) as u64;
+                        serial::write_str("[RT-SPAWN-REJECT] image=");
+                        serial::write_dec_u64(image);
+                        serial::write_str(" class=enomem errno=");
+                        serial::write_dec_u64(ENOMEM as u64);
+                        serial::write_str(" needed=");
+                        serial::write_dec_u64(frames_needed);
+                        serial::write_str(" claimed=0 rolled_back=0 buddy_free=");
+                        serial::write_dec_u64(buddy_before);
+                        serial::write_str("\r\n");
+                        return true;
+                    }
                     let mut allocations: [Option<_>; 24] = [const { None }; 24];
                     let mut frames = [0u64; 24];
                     for index in 0..frames_needed as usize {
                         let allocation = match manager.allocate(0, None) {
                             Ok(Some(allocation)) => allocation,
-                            _ => return false,
+                            _ => {
+                                // Roll back every frame claimed
+                                // so far; a free failure here
+                                // is an allocator invariant
+                                // break, not exhaustion.
+                                for claimed in allocations.iter_mut().take(index) {
+                                    if let Some(allocation) = claimed.take() {
+                                        if manager.free(allocation).is_err() {
+                                            return false;
+                                        }
+                                    }
+                                }
+                                context.user_frames[0].rax = (-ENOMEM) as u64;
+                                serial::write_str("[RT-SPAWN-REJECT] image=");
+                                serial::write_dec_u64(image);
+                                serial::write_str(" class=enomem errno=");
+                                serial::write_dec_u64(ENOMEM as u64);
+                                serial::write_str(" needed=");
+                                serial::write_dec_u64(frames_needed);
+                                serial::write_str(" claimed=");
+                                serial::write_dec_u64(index as u64);
+                                serial::write_str(" rolled_back=");
+                                serial::write_dec_u64(index as u64);
+                                serial::write_str(" buddy_free=");
+                                serial::write_dec_u64(buddy_before);
+                                serial::write_str("\r\n");
+                                return true;
+                            }
                         };
                         if allocation.frame_count() != 1
                             || allocation.physical_start() % PAGE_BYTES != 0
@@ -3393,7 +3458,43 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                     }
                     let (pid, slot) = match context.spawn.commit_spawn(1, image, grants) {
                         Ok(pair) => pair,
-                        Err(_) => return false,
+                        Err(error) => {
+                            // FIX-03: commit refused after the
+                            // claim; roll every frame back
+                            // and refuse classed, never halt.
+                            for claimed in allocations.iter_mut() {
+                                if let Some(allocation) = claimed.take() {
+                                    if manager.free(allocation).is_err() {
+                                        return false;
+                                    }
+                                }
+                            }
+                            let errno = match error {
+                                crate::process::SpawnError::Again => EAGAIN,
+                                crate::process::SpawnError::NoEnt => ENOENT,
+                                crate::process::SpawnError::InvalidGrant => EINVAL,
+                                crate::process::SpawnError::ReceiverBusy => EBUSY,
+                                _ => EINVAL,
+                            };
+                            if errno == EAGAIN {
+                                context.spawn_eagain += 1;
+                            }
+                            context.user_frames[0].rax = (-errno) as u64;
+                            serial::write_str("[RT-SPAWN-REJECT] image=");
+                            serial::write_dec_u64(image);
+                            serial::write_str(" class=commit errno=");
+                            serial::write_dec_u64(errno as u64);
+                            serial::write_str(" needed=");
+                            serial::write_dec_u64(frames_needed);
+                            serial::write_str(" claimed=");
+                            serial::write_dec_u64(frames_needed);
+                            serial::write_str(" rolled_back=");
+                            serial::write_dec_u64(frames_needed);
+                            serial::write_str(" buddy_free=");
+                            serial::write_dec_u64(buddy_before);
+                            serial::write_str("\r\n");
+                            return true;
+                        }
                     };
                     if slot == 0 || slot > 7 {
                         return false;
@@ -3889,7 +3990,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                     || context.store_queue.refused() != 0
                     || !context.store_queue.is_empty()
                     || !context.store_dev.present()
-                    || context.store.record.node_id == 0
+                    || (context.store.writable() && context.store.record.node_id == 0)
                     || context.ram_frames == 0
                     || context.operator.power().is_none()
                     || context.spawn.spawned() != context.spawn.reaped()

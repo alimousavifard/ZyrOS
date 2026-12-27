@@ -1,4 +1,30 @@
-## AD-09 — ABI freeze and SDK (candidate)
+## FIX-01..04 — stability, storage, spawn, health (candidate)
+
+AD-09 accepted: merged to `main` as `803516b`,
+version `0.2.0`.
+
+[ADR-108](decisions/ADR-108-fix-stability-storage-spawn-health.md)
+documents FIX-01..04, from the independent review
+of `4ac936f`. The stability harness verdict is
+strict (QEMU debug-exit status, `terminal=clean`,
+`power_shutdown=1`, no `[RT-FAIL]`/watchdog, shared
+operational checker; failed log preserved) with a
+negative test for the reproduced false pass.
+Storage mounts classify
+fresh/healthy/degraded/corrupt/unsupported-version/
+read-only; corrupt and unsupported disks enter
+recovery, never mint a new identity and are never
+overwritten (note writes refused classed, clean
+shutdown, disk byte-identical in local proof).
+Spawn frame claims are transactional: exhaustion
+refuses `-ENOMEM` with full rollback at every
+stage, pid committed only after the claim. Health
+numeric fields are minimum-width full 64-bit
+decimal, no modulo wrap. Exact-commit CI is the
+acceptance gate. No `ci.yml` change; 34 profiles;
+version stays `0.2.0`.
+
+## AD-09 — ABI freeze and SDK (accepted)
 
 AD-08 accepted: merged to `main` as `c3e8767`,
 version `0.2.0`.

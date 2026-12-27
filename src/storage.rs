@@ -115,6 +115,55 @@ pub enum SlotClass {
     /// Non-zero but rejected: torn write or corruption. The
     /// slot is ignored and counted; last-good wins.
     Corrupt,
+    /// FIX-02 (ADR-108): intact record (magic and CRC
+    /// valid) in a format version this kernel does not
+    /// understand. Never overwritten: it may carry a
+    /// newer node's identity.
+    Unsupported,
+}
+
+/// FIX-02 (ADR-108) mount classification. A disk with no
+/// valid record is not automatically fresh: corruption and
+/// unknown format versions must never silently mint a new
+/// node identity over the old one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MountState {
+    /// Every slot empty: initialise and generate identity.
+    Fresh,
+    /// Last-good present, no corrupt/unsupported slots.
+    Healthy,
+    /// Last-good present with corrupt slots (torn append):
+    /// recover last-good, appends overwrite the torn slot.
+    Degraded,
+    /// No valid record and at least one corrupt slot:
+    /// recovery only; no append, no new identity.
+    Corrupt,
+    /// No valid record and at least one intact record of
+    /// an unknown version: recovery only, never overwrite.
+    UnsupportedVersion,
+    /// Last-good present but an unsupported-version record
+    /// also exists: serve last-good read-only so the newer
+    /// record is never overwritten by this kernel.
+    ReadOnly,
+}
+
+impl MountState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fresh => "fresh",
+            Self::Healthy => "healthy",
+            Self::Degraded => "degraded",
+            Self::Corrupt => "corrupt",
+            Self::UnsupportedVersion => "unsupported-version",
+            Self::ReadOnly => "read-only",
+        }
+    }
+
+    /// Whether appends (boot record, note, identity
+    /// generation) may write to this disk.
+    pub const fn writable(self) -> bool {
+        matches!(self, Self::Fresh | Self::Healthy | Self::Degraded)
+    }
 }
 
 /// Note payload legality: bounded printable ASCII (space
@@ -172,6 +221,13 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
         sector[CRC_OFFSET + 3],
     ]);
     let version = u32::from_le_bytes([sector[8], sector[9], sector[10], sector[11]]);
+    if &sector[..8] == RECORD_MAGIC
+        && version != RECORD_VERSION
+        && version != RECORD_VERSION_V1
+        && stored_crc == sector_crc(sector)
+    {
+        return (SlotClass::Unsupported, None);
+    }
     if &sector[..8] != RECORD_MAGIC
         || (version != RECORD_VERSION && version != RECORD_VERSION_V1)
         || stored_crc != sector_crc(sector)
@@ -239,6 +295,7 @@ pub struct MountScan {
     pub valid_slots: u64,
     pub empty_slots: u64,
     pub corrupt_slots: u64,
+    pub unsupported_slots: u64,
 }
 
 /// Scan every slot; the valid record with the highest
@@ -251,6 +308,7 @@ impl MountScan {
             valid_slots: 0,
             empty_slots: 0,
             corrupt_slots: 0,
+            unsupported_slots: 0,
         }
     }
 
@@ -261,6 +319,7 @@ impl MountScan {
         match decode_sector(sector) {
             (SlotClass::Empty, _) => self.empty_slots += 1,
             (SlotClass::Corrupt, _) => self.corrupt_slots += 1,
+            (SlotClass::Unsupported, _) => self.unsupported_slots += 1,
             (SlotClass::Valid, Some(record)) => {
                 self.valid_slots += 1;
                 let better = match self.best {
@@ -272,6 +331,24 @@ impl MountScan {
                 }
             }
             (SlotClass::Valid, None) => self.corrupt_slots += 1,
+        }
+    }
+}
+
+impl MountScan {
+    /// FIX-02 classification (see `MountState`).
+    pub fn mount_state(&self) -> MountState {
+        match (
+            self.best.is_some(),
+            self.corrupt_slots,
+            self.unsupported_slots,
+        ) {
+            (true, _, unsupported) if unsupported > 0 => MountState::ReadOnly,
+            (true, 0, _) => MountState::Healthy,
+            (true, _, _) => MountState::Degraded,
+            (false, _, unsupported) if unsupported > 0 => MountState::UnsupportedVersion,
+            (false, corrupt, _) if corrupt > 0 => MountState::Corrupt,
+            (false, _, _) => MountState::Fresh,
         }
     }
 }
@@ -490,8 +567,10 @@ impl BlockDevice for RamDisk {
 pub struct StoreState {
     pub record: Record,
     pub next_slot: usize,
+    pub mount_state: MountState,
     pub valid_slots: u64,
     pub corrupt_slots: u64,
+    pub unsupported_slots: u64,
     pub note_at_boot: bool,
     pub reads: u64,
     pub writes: u64,
@@ -500,16 +579,20 @@ pub struct StoreState {
 
 impl StoreState {
     /// Mount from a slot scan, before the boot append: the
-    /// boot counter is the last-good counter (0 on a fresh or
-    /// fully corrupt disk) and the next slot follows the
+    /// boot counter is the last-good counter (0 when no
+    /// valid record exists; the mount state distinguishes
+    /// fresh from corrupt/unsupported, FIX-02) and the
+    /// next slot follows the
     /// last-good slot, overwriting any torn successor first.
     pub fn mount(scan: &MountScan) -> Self {
         match scan.best {
             Some((slot, record)) => Self {
                 record,
                 next_slot: (slot + 1) % SLOT_COUNT,
+                mount_state: scan.mount_state(),
                 valid_slots: scan.valid_slots,
                 corrupt_slots: scan.corrupt_slots,
+                unsupported_slots: scan.unsupported_slots,
                 note_at_boot: record.note_len > 0,
                 reads: 0,
                 writes: 0,
@@ -518,14 +601,21 @@ impl StoreState {
             None => Self {
                 record: Record::EMPTY,
                 next_slot: 0,
+                mount_state: scan.mount_state(),
                 valid_slots: scan.valid_slots,
                 corrupt_slots: scan.corrupt_slots,
+                unsupported_slots: scan.unsupported_slots,
                 note_at_boot: false,
                 reads: 0,
                 writes: 0,
                 flushes: 0,
             },
         }
+    }
+
+    /// FIX-02: whether appends may write to this disk.
+    pub fn writable(&self) -> bool {
+        self.mount_state.writable()
     }
 
     /// The record to append for the boot-counter increment:
@@ -551,7 +641,11 @@ impl StoreState {
     /// appends fall back to the last-good identity.
     pub fn boot_record_with_identity(&self, generated: u64) -> Record {
         let mut record = self.boot_record();
-        if record.node_id == 0 {
+        // FIX-02: identity is generated only on a writable
+        // mount (fresh disk or v1 upgrade). A corrupt or
+        // unsupported disk keeps node_id 0 in recovery; a
+        // new identity is never minted over the old one.
+        if record.node_id == 0 && self.writable() {
             record.node_id = generate_node_id(generated);
         }
         record
@@ -560,7 +654,8 @@ impl StoreState {
     /// The record to append for `write note`, or `None` for
     /// an invalid note (nothing is appended then).
     pub fn note_record(&self, note: &[u8]) -> Option<Record> {
-        if !note_is_valid(note) {
+        // FIX-02: read-only/recovery mounts refuse appends.
+        if !self.writable() || !note_is_valid(note) {
             return None;
         }
         let mut record = Record {
@@ -804,5 +899,67 @@ mod tests {
         let scan = scan_slots(&slots);
         assert_eq!(scan.corrupt_slots, 1);
         assert_eq!(scan.best.expect("last-good").1.node_id, boot.node_id);
+    }
+    #[test]
+    fn fix02_mount_states_and_identity_protection() {
+        // Fresh: all empty, writable, identity generated.
+        let slots = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        let state = StoreState::mount(&scan_slots(&slots));
+        assert_eq!(state.mount_state, MountState::Fresh);
+        assert!(state.writable());
+        assert_ne!(state.boot_record_with_identity(7).node_id, 0);
+
+        // Healthy then Degraded (torn successor).
+        let mut slots = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        slots[0] = encode_record(&record(1, 1, b"hello-zyros"));
+        let state = StoreState::mount(&scan_slots(&slots));
+        assert_eq!(state.mount_state, MountState::Healthy);
+        slots[1] = encode_record(&record(2, 2, b"hello-zyros"));
+        slots[1][40] ^= 0xff;
+        let state = StoreState::mount(&scan_slots(&slots));
+        assert_eq!(state.mount_state, MountState::Degraded);
+        assert!(state.writable());
+        assert_eq!(state.record.seq, 1);
+
+        // Corrupt: every record damaged. Recovery only:
+        // no identity minted, no note append.
+        let mut slots = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        for slot in slots.iter_mut().take(3) {
+            *slot = encode_record(&record(1, 1, b"hello-zyros"));
+            slot[40] ^= 0xff;
+        }
+        let scan = scan_slots(&slots);
+        assert_eq!(scan.mount_state(), MountState::Corrupt);
+        let state = StoreState::mount(&scan);
+        assert!(!state.writable());
+        assert_eq!(state.boot_record_with_identity(7).node_id, 0);
+        assert_eq!(state.note_record(b"x"), None);
+
+        // Unsupported: intact record, unknown version.
+        let mut future = encode_record(&record(9, 9, b"hello-zyros"));
+        future[8..12].copy_from_slice(&99u32.to_le_bytes());
+        let crc = sector_crc(&future);
+        future[CRC_OFFSET..CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(decode_sector(&future).0, SlotClass::Unsupported);
+        let mut slots = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        slots[0] = future;
+        let state = StoreState::mount(&scan_slots(&slots));
+        assert_eq!(state.mount_state, MountState::UnsupportedVersion);
+        assert!(!state.writable());
+        assert_eq!(state.boot_record_with_identity(7).node_id, 0);
+        assert_eq!(state.note_record(b"x"), None);
+
+        // ReadOnly: last-good served, newer record protected.
+        slots[1] = encode_record(&record(1, 1, b"hello-zyros"));
+        let state = StoreState::mount(&scan_slots(&slots));
+        assert_eq!(state.mount_state, MountState::ReadOnly);
+        assert!(!state.writable());
+        assert_eq!(state.record.node_id, 0x5a59_524f_5330_3031);
+        assert_eq!(state.note_record(b"x"), None);
+        // Unknown version with bad CRC is corruption, not
+        // an intact future record.
+        let mut bad = future;
+        bad[40] ^= 0xff;
+        assert_eq!(decode_sector(&bad).0, SlotClass::Corrupt);
     }
 }

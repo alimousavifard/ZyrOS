@@ -1,7 +1,7 @@
 # ADR-107: ABI freeze and SDK (AD-09)
 
-Status: AD-09 candidate pending exact-commit CI
-(34 profiles, version stays `0.2.0`). AD-08 is
+Status: AD-09 accepted: merged to `main` as
+`803516b` (34 profiles, version `0.2.0`). AD-08 is
 accepted: merged to `main` as `c3e8767`. This
 package is based on `c3e8767` and bundles that
 acceptance record (decisions index, STATUS,

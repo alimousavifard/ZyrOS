@@ -35,7 +35,7 @@ GOOD = """\
 [RT-BASE] root=0x0000000000012000 gate_retained=9 arena_frames=64 table_frames=5 buddy_free_before=64899 buddy_alloc_before=9 workers=4 users=1 entities=5 quantum=4 tick_cap=1024 init_pid=1 init_frames=10 apic_window=0xfffffe0000000000 stack_window=0xfffffe0200000000 mode=validation watchdog=bounded if=0
 [RT-APIC] window=0xfffffe0000000000 apic_phys=0x00000000fee00000 aliases=1 pat_uc_index=3 exact_uc=1 calibration_lower=992395819 calibration_upper=1000772541 initial_count=992521 pred_min_pm=3550 pred_max_pm=3580 svr=511 tpr=0 lvtt=65536 unmasked_lvt=0 published=1 retained=1 if=0
 [RT-INIT-BASE] pid=1 root=0x000000000fcb2000 production_root=0x0000000000012000 frames=10 user_leaves=6 guard=1 kernel_half_equal=1 retained=1 if=0
-[RT-STORE-BASE] pci_device=2 io_base=0x000000000000c000 capacity_sectors=32768 queue_size=256 dma_frames=5 buddy_free_before=64804 buddy_free_after=64799 slots=16 valid_slots=2 corrupt_slots=0 boot_count=2 seq=3 note_len=11 note_at_boot=1 flush=virtio retained=1
+[RT-STORE-BASE] pci_device=2 io_base=0x000000000000c000 capacity_sectors=32768 queue_size=256 dma_frames=5 buddy_free_before=64804 buddy_free_after=64799 slots=16 valid_slots=2 corrupt_slots=0 boot_count=2 seq=3 note_len=11 note_at_boot=1 mount=healthy unsupported_slots=0 flush=virtio retained=1
 node: id=0x0123456789abcdef boot_count=2
 [RT-NODE-ID] id=0x0123456789abcdef boot_count=2 generated=0 persisted=1
 [RT-NET-BASE] present=1 pci_device=3 io_base=0x000000000000c0c0 mac=52:54:00:12:34:56 rx_queue_size=256 tx_queue_size=256 rx_buffers=8 tx_buffers=8 dma_frames=16 buddy_free_before=64799 buddy_free_after=64783 features=mac retained=1
@@ -644,7 +644,7 @@ GOOD_BOOT1 = """\
 [RT-BASE] root=0x0000000000012000 gate_retained=9 arena_frames=64 table_frames=5 buddy_free_before=64899 buddy_alloc_before=9 workers=4 users=1 entities=5 quantum=4 tick_cap=1024 init_pid=1 init_frames=10 apic_window=0xfffffe0000000000 stack_window=0xfffffe0200000000 mode=validation watchdog=bounded if=0
 [RT-APIC] window=0xfffffe0000000000 apic_phys=0x00000000fee00000 aliases=1 pat_uc_index=3 exact_uc=1 calibration_lower=996964818 calibration_upper=1000376959 initial_count=997091 pred_min_pm=3567 pred_max_pm=3580 svr=511 tpr=0 lvtt=65536 unmasked_lvt=0 published=1 retained=1 if=0
 [RT-INIT-BASE] pid=1 root=0x000000000fcb2000 production_root=0x0000000000012000 frames=10 user_leaves=6 guard=1 kernel_half_equal=1 retained=1 if=0
-[RT-STORE-BASE] pci_device=2 io_base=0x000000000000c000 capacity_sectors=32768 queue_size=256 dma_frames=5 buddy_free_before=64804 buddy_free_after=64799 slots=16 valid_slots=0 corrupt_slots=0 boot_count=1 seq=1 note_len=0 note_at_boot=0 flush=virtio retained=1
+[RT-STORE-BASE] pci_device=2 io_base=0x000000000000c000 capacity_sectors=32768 queue_size=256 dma_frames=5 buddy_free_before=64804 buddy_free_after=64799 slots=16 valid_slots=0 corrupt_slots=0 boot_count=1 seq=1 note_len=0 note_at_boot=0 mount=fresh unsupported_slots=0 flush=virtio retained=1
 node: id=0x0123456789abcdef boot_count=1
 [RT-NODE-ID] id=0x0123456789abcdef boot_count=1 generated=1 persisted=1
 [RT-NET-BASE] present=1 pci_device=3 io_base=0x000000000000c0c0 mac=52:54:00:12:34:56 rx_queue_size=256 tx_queue_size=256 rx_buffers=8 tx_buffers=8 dma_frames=16 buddy_free_before=64799 buddy_free_after=64783 features=mac retained=1

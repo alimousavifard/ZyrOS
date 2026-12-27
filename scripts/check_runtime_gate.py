@@ -307,6 +307,9 @@ STORE_BASE = re.compile(
     r"buddy_free_before=(\d+) buddy_free_after=(\d+) slots=(\d+) "
     r"valid_slots=(\d+) corrupt_slots=(\d+) boot_count=(\d+) "
     r"seq=(\d+) note_len=(\d+) note_at_boot=(\d+) "
+    r"mount=(fresh|healthy|degraded|corrupt|"
+    r"unsupported-version|read-only) "
+    r"unsupported_slots=(\d+) "
     r"flush=(virtio|writethrough) retained=1"
 )
 STORE_READ = re.compile(
@@ -522,6 +525,16 @@ def check_runtime(serial):
     require(load_init.group(1) == init_base.group(1),
             "LOAD init root differs from INIT-BASE root")
     note_at_boot = int(store_base.group(14))
+    # FIX-02: demo disk is writable; mount class must
+    # agree with the slot counts (fresh iff no valid slot
+    # and no corruption, healthy/degraded otherwise).
+    mount = store_base.group(15)
+    require(int(store_base.group(16)) == 0,
+            "demo disk has unsupported-version slots")
+    require(mount in ("fresh", "healthy", "degraded"),
+            f"demo mount is not writable: {mount}")
+    require((mount == "fresh") == (int(store_base.group(9)) == 0),
+            "mount class disagrees with valid_slots")
     # NV-08 identity/health: nonzero persistent id, health
     # sampled fresh, console line reconstructed exactly.
     require(int(node_id_rec.group(1), 16) != 0, "node id is zero")
@@ -1119,7 +1132,7 @@ def check_runtime(serial):
     (pci_device, io_base, capacity, queue_size, dma_frames,
      store_free_before, store_free_after, slots, valid_slots,
      corrupt_slots, base_boot, base_seq, base_note_len,
-     _note_at_boot, flush_kind) = store_base.groups()
+     _note_at_boot, _mount, _unsupported, flush_kind) = store_base.groups()
     require(int(io_base, 16) != 0 and int(io_base, 16) % 4 == 0,
             "store io_base invalid")
     require(int(capacity) >= 16 and int(dma_frames) == store_frames and int(slots) == 16,
