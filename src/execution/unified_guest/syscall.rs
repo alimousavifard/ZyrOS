@@ -121,7 +121,21 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 frame.rax = (-EINVAL) as u64;
             } else if let Some(buffer) = copyin128(context, root, frame.rdi, len) {
                 let bytes = &buffer[..len as usize];
-                if is_console {
+                if is_console
+                    && !context
+                        .quotas
+                        .admit_console_log(exceptions::userpreempt::tick_cell())
+                {
+                    // RES-01 (ADR-110): per-service log quota
+                    // exhausted: drop the console output
+                    // message, counted, and report the full
+                    // length so the console service (which
+                    // faults on a short write) stays alive.
+                    // Operator replies are orders of magnitude
+                    // below this rate; only a flooding writer
+                    // reaches it.
+                    frame.rax = len;
+                } else if is_console {
                     serial::write_bytes(bytes);
                     serial::write_str("[RT-CONSOLE-OUT] pid=");
                     serial::write_dec_u64(pid);
@@ -134,7 +148,12 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     context.console_out_bytes += len;
                     frame.rax = len;
                 } else {
-                    match context.ipc.console_write(pid, grants, bytes) {
+                    match context.ipc.console_write(
+                        pid,
+                        quota_key(context, pid, slot),
+                        grants,
+                        bytes,
+                    ) {
                         Ok(wake) => {
                             record_ipc_send(pid, CHAN_CONSOLE_OUT, bytes, "write");
                             if pid == 1 {
@@ -205,6 +224,24 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
         SYS_SPAWN if context.production => {
             if pid != 1 {
                 frame.rax = (-EPERM) as u64;
+            } else if !QuotaTable::child_admissible(context.spawn.unreaped_children(1)) {
+                // RES-01 (ADR-110): child quota exhausted.
+                // Checked before the pending spawn is
+                // recorded and before any frame claim, so
+                // the refusal is transactional (FIX-03):
+                // no pid, no frames, classed -EAGAIN.
+                context.quotas.note_child_reject();
+                context.spawn_eagain += 1;
+                serial::write_str("[RT-SPAWN-REJECT] image=");
+                serial::write_dec_u64(frame.rdi);
+                serial::write_str(" class=quota-child errno=");
+                serial::write_dec_u64(EAGAIN as u64);
+                serial::write_str(" children=");
+                serial::write_dec_u64(context.spawn.unreaped_children(1));
+                serial::write_str(" quota=");
+                serial::write_dec_u64(crate::process::quotas::CHILD_QUOTA_PER_PARENT);
+                serial::write_str(" frames=0\r\n");
+                frame.rax = (-EAGAIN) as u64;
             } else if frame.rdx != 0
                 && context
                     .supervisor
@@ -332,13 +369,18 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             let len = frame.rdx;
             let grants = context.spawn.grants_of(pid);
             if channel >= 4 || len == 0 || len > IPC_MSG_BYTES as u64 {
-                let _ = context.ipc.send(pid, grants, channel, b"");
+                let _ = context
+                    .ipc
+                    .send(pid, quota_key(context, pid, slot), grants, channel, b"");
                 frame.rax = (-EINVAL) as u64;
             } else if let Some(buffer) = copyin128(context, root, frame.rsi, len) {
                 // PERF-11 (ADR-105): a supervised service
                 // sends under its per-service IPC quota;
                 // unsupervised processes keep the channel
-                // depth as their bound.
+                // depth as their bound. RES-01 (ADR-110):
+                // accounting keys on the stable
+                // (service, generation) identity, summed
+                // over generations, never the pid.
                 let ipc_quota = context
                     .supervisor
                     .service_of_pid(pid)
@@ -346,6 +388,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     .map_or(u64::MAX, |def| def.ipc_quota);
                 match context.ipc.send_with_quota(
                     pid,
+                    quota_key(context, pid, slot),
                     grants,
                     channel,
                     &buffer[..len as usize],
@@ -689,6 +732,27 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                             resume(context, id, slot, frame);
                             return;
                         };
+                        // RES-01 (ADR-110): storage request/byte
+                        // quota for note writes, charged only
+                        // on a writable mount (a recovery
+                        // refusal above stays classed by its
+                        // mount state) and before any device
+                        // I/O, so a refusal writes nothing.
+                        if !context
+                            .quotas
+                            .admit_storage_write(exceptions::userpreempt::tick_cell(), len)
+                        {
+                            serial::write_str(
+                                "[RT-STORE-WRITE] result=refused class=quota-storage errno=",
+                            );
+                            serial::write_dec_u64(EAGAIN as u64);
+                            serial::write_str(" rejects=");
+                            serial::write_dec_u64(context.quotas.storage_rejects());
+                            serial::write_str("\r\n");
+                            frame.rax = (-EAGAIN) as u64;
+                            resume(context, id, slot, frame);
+                            return;
+                        }
                         io::start(context, id, frame, Some(record));
                         return;
                     }
@@ -700,6 +764,18 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     frame.rax = (-EINVAL) as u64;
                 } else if !recv_buffer_valid(context, root, frame.rsi) {
                     frame.rax = (-EFAULT) as u64;
+                } else if !context
+                    .quotas
+                    .admit_storage_read(exceptions::userpreempt::tick_cell())
+                {
+                    // RES-01 (ADR-110): storage read request
+                    // quota, classed refusal, nothing read.
+                    serial::write_str("[RT-STORE-READ] result=refused class=quota-storage errno=");
+                    serial::write_dec_u64(EAGAIN as u64);
+                    serial::write_str(" rejects=");
+                    serial::write_dec_u64(context.quotas.storage_rejects());
+                    serial::write_str("\r\n");
+                    frame.rax = (-EAGAIN) as u64;
                 } else {
                     context.store.reads += 1;
                     let note_len = context.store.record.note_len;
@@ -808,6 +884,24 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 frame.rax = (-EINVAL) as u64;
             } else if let Some(buffer) = copyin_frame(context, root, frame.rdi, frame.rsi) {
                 let len = frame.rsi;
+                // RES-01 (ADR-110): packet-rate quota for
+                // the frame pipe (netsvc, and through it
+                // operator ping/UDP). Charged after copyin
+                // so an -EFAULT is never charged; refusal
+                // is classed -EAGAIN and transmits nothing.
+                if !context
+                    .quotas
+                    .admit_net_tx(exceptions::userpreempt::tick_cell())
+                {
+                    serial::write_str("[RT-NET-QUOTA] dir=tx class=quota-net errno=");
+                    serial::write_dec_u64(EAGAIN as u64);
+                    serial::write_str(" rejects=");
+                    serial::write_dec_u64(context.quotas.net_tx_rejects());
+                    serial::write_str("\r\n");
+                    frame.rax = (-EAGAIN) as u64;
+                    resume(context, id, slot, frame);
+                    return;
+                }
                 frame.rax = match net_tx(&mut context.net_dev, &buffer[..len as usize]) {
                     Ok(()) => {
                         record_net_frame(pid, "tx", len);

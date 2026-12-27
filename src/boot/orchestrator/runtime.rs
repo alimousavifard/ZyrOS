@@ -944,6 +944,25 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (" net_rx_isr_reads=", snapshot.perf_net_rx_isr_reads),
         (" net_rx_notifies=", snapshot.perf_net_rx_notifies),
         (" tx_reap_skips=", snapshot.perf_tx_reap_skips),
+        // RES-01 (ADR-110): resource-quota accounting,
+        // append-only. Reject/drop counters are zero in
+        // a clean boot; enforcement is proven by host
+        // tests at the bound.
+        (" quota_cpu_ticks=", snapshot.quota_cpu_ticks),
+        (
+            " quota_cpu_throttled_skips=",
+            snapshot.quota_cpu_throttled_skips,
+        ),
+        (
+            " quota_cpu_throttle_idles=",
+            snapshot.quota_cpu_throttle_idles,
+        ),
+        (" quota_ipc_rejects=", snapshot.quota_ipc_rejects),
+        (" quota_storage_rejects=", snapshot.quota_storage_rejects),
+        (" quota_net_tx_rejects=", snapshot.quota_net_tx_rejects),
+        (" quota_net_rx_drops=", snapshot.quota_net_rx_drops),
+        (" quota_child_rejects=", snapshot.quota_child_rejects),
+        (" quota_log_drops=", snapshot.quota_log_drops),
     ] {
         serial::write_str(key);
         serial::write_dec_u64(value);

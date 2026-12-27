@@ -12,6 +12,16 @@
 //! Debug/Trace only in validation and isolated profiles
 //! (`zyros_operational` caps at Info). Suppressed records
 //! are counted, never silently lost from accounting.
+//!
+//! RES-01 (ADR-110): beyond the level cap, a logging
+//! rate quota bounds bracketed non-Error records per
+//! tick window; excess records are dropped and counted
+//! (`log_quota_drops`), never silently. Error records
+//! are never quota-dropped. The window tick is fed by
+//! the dispatcher/timer path (`note_tick`) so this
+//! layer needs no tick-source dependency in profiles
+//! where the runtime is absent; before the first tick
+//! the generous first window covers boot records.
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
@@ -105,6 +115,48 @@ static AT_LINE_START: AtomicBool = AtomicBool::new(true);
 static CURRENT_LEVEL: AtomicUsize = AtomicUsize::new(Level::Info as usize);
 static SUPPRESSED_RECORDS: AtomicU64 = AtomicU64::new(0);
 static SUPPRESSED_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// RES-01 (ADR-110) overall log quota. These constants
+/// mirror `crate::process::quotas::{LOG_WINDOW_TICKS,
+/// LOG_RECORDS_PER_WINDOW}`; the process model is not
+/// compiled in every profile this layer serves, so the
+/// values are duplicated here and pinned equal by a
+/// source-audit test.
+pub const LOG_WINDOW_TICKS: u64 = 1024;
+pub const LOG_RECORDS_PER_WINDOW: u64 = 16384;
+static LOG_TICK: AtomicU64 = AtomicU64::new(0);
+static LOG_EPOCH: AtomicU64 = AtomicU64::new(u64::MAX);
+static LOG_USED: AtomicU64 = AtomicU64::new(0);
+static LOG_QUOTA_DROPS: AtomicU64 = AtomicU64::new(0);
+static QUOTA_SUPPRESSING: AtomicBool = AtomicBool::new(false);
+
+/// Feed the quota window tick (dispatcher loop and
+/// timer path). Monotone in every caller.
+pub fn note_tick(now: u64) {
+    LOG_TICK.store(now, Ordering::Relaxed);
+}
+
+/// Records dropped by the RES-01 log quota this boot.
+pub fn log_quota_drops() -> u64 {
+    LOG_QUOTA_DROPS.load(Ordering::Relaxed)
+}
+
+/// Admit one non-Error record into the current window.
+/// Single-BSP serialized writers only (the ring
+/// discipline); Error records never call this.
+fn admit_log_record() -> bool {
+    let epoch = LOG_TICK.load(Ordering::Relaxed) / LOG_WINDOW_TICKS;
+    if LOG_EPOCH.load(Ordering::Relaxed) != epoch {
+        LOG_EPOCH.store(epoch, Ordering::Relaxed);
+        LOG_USED.store(0, Ordering::Relaxed);
+    }
+    if LOG_USED.load(Ordering::Relaxed) >= LOG_RECORDS_PER_WINDOW {
+        LOG_QUOTA_DROPS.fetch_add(1, Ordering::Relaxed);
+        return false;
+    }
+    LOG_USED.fetch_add(1, Ordering::Relaxed);
+    true
+}
 
 pub fn suppressed_records() -> u64 {
     SUPPRESSED_RECORDS.load(Ordering::Relaxed)
@@ -200,18 +252,27 @@ fn enqueue(byte: u8) {
 fn emit_byte(byte: u8, record_start: Option<Level>) {
     if let Some(level) = record_start {
         CURRENT_LEVEL.store(level as usize, Ordering::Relaxed);
-        let suppress = level > MAX_LEVEL;
-        SUPPRESSING.store(suppress, Ordering::Relaxed);
-        if suppress {
+        // RES-01: the rate quota applies only to records
+        // that pass the level cap, and never to Error.
+        let level_suppress = level > MAX_LEVEL;
+        let quota_suppress = !level_suppress && level != Level::Error && !admit_log_record();
+        SUPPRESSING.store(level_suppress || quota_suppress, Ordering::Relaxed);
+        QUOTA_SUPPRESSING.store(quota_suppress, Ordering::Relaxed);
+        if level_suppress {
             SUPPRESSED_RECORDS.fetch_add(1, Ordering::Relaxed);
         }
     }
     if SUPPRESSING.load(Ordering::Relaxed) {
-        SUPPRESSED_BYTES.fetch_add(1, Ordering::Relaxed);
+        // Quota-dropped bytes are accounted by the drop
+        // counter, not the level-suppression byte count.
+        if !QUOTA_SUPPRESSING.load(Ordering::Relaxed) {
+            SUPPRESSED_BYTES.fetch_add(1, Ordering::Relaxed);
+        }
     } else {
         enqueue(byte);
     }
     if byte == b'\n' {
+        QUOTA_SUPPRESSING.store(false, Ordering::Relaxed);
         let was_suppressing = SUPPRESSING.swap(false, Ordering::Relaxed);
         AT_LINE_START.store(true, Ordering::Relaxed);
         // Failures must reach the console even if the

@@ -1,4 +1,36 @@
-## STB-01+02 — stability suites, error classification (candidate)
+## RES-01 — complete resource quotas (candidate)
+
+STB-01+02 accepted: merged to `main` as `ac7f0bd`,
+version `0.2.0`.
+
+[ADR-110](decisions/ADR-110-resource-quotas.md)
+documents RES-01. One fixed-epoch-window quota model
+(`src/quotas.rs`, covered by the existing process MODEL
+host steps) keyed by stable service identity +
+generation, never pid: CPU budget per service
+(128 ticks/256, netsvc 192; exhaustion throttles
+dispatch until the window resets, never kills, and
+init/console/kernel workers are critical-exempt), IPC
+queued accounting summed over generations so a restart
+inherits the previous generation's queued messages,
+storage note write/read request+byte quotas, net
+packet quotas per direction for netsvc and through it
+operator ping/UDP, a 7-child concurrent quota checked
+before any frame claim (FIX-03 transactional spawn
+preserved), and logging rate quotas overall in the
+serial layer (Error never dropped) plus per-service
+console output, all beyond the PERF-03 level cap.
+Refusals are classed (`quota-*`, STB-02 resource
+domain) with existing errnos; `[RT-PERF]` appends nine
+quota counters (zero rejects/drops in clean boots
+except the demo cap proof's one guest-visible
+quota-child refusal).
+Context 8,992 -> 9,856 B registered in the inventory
+manifest. Exact-commit CI is the acceptance gate. No
+ABI or `ci.yml` change; 34 profiles; version stays
+`0.2.0`.
+
+## STB-01+02 — stability suites, error classification (accepted)
 
 FIX-01..04 accepted: merged to `main` as `bc04e35`,
 version `0.2.0`.

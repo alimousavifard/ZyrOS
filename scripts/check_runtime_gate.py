@@ -473,7 +473,7 @@ def check_runtime(serial):
     require(serial.count("[RT-STORE-READ]") == 2,
             "wrong store-read count")
     require(serial.count("[RT-KILL]") == 3, "wrong kill count")
-    require(serial.count("[RT-") in (536, 582),
+    require(serial.count("[RT-") in (537, 583),
             "unexpected extra [RT- records")
 
     base = BASE.search(serial)
@@ -676,7 +676,7 @@ def check_runtime(serial):
                 else RESUMES_PLUS_WAIT_BLOCKS_ABSENT)
             and v["net_blocks"] == (26 if v["net_present"] else 0)
             and serial.count("[RT-")
-            == (582 if v["net_present"] else 536)
+            == (583 if v["net_present"] else 537)
             and v["first_runs"] == EXITS_TOTAL
             and ENTITIES <= v["queue_max_len"] <= 12,
             "exit/resume/first-run/queue totals wrong")
@@ -1240,7 +1240,12 @@ PERF = re.compile(
     r"child_frames_max=(\d+) net_rx_polls=(\d+) "
     r"net_rx_harvested=(\d+) net_rx_batches=(\d+) "
     r"net_rx_held_max=(\d+) net_rx_isr_reads=(\d+) "
-    r"net_rx_notifies=(\d+) tx_reap_skips=(\d+)")
+    r"net_rx_notifies=(\d+) tx_reap_skips=(\d+) "
+    r"quota_cpu_ticks=(\d+) quota_cpu_throttled_skips=(\d+) "
+    r"quota_cpu_throttle_idles=(\d+) quota_ipc_rejects=(\d+) "
+    r"quota_storage_rejects=(\d+) quota_net_tx_rejects=(\d+) "
+    r"quota_net_rx_drops=(\d+) quota_child_rejects=(\d+) "
+    r"quota_log_drops=(\d+)")
 
 PHASE = re.compile(
     r"\[RT-PHASE\] mode=(\w+) console_tick=(\d+) "
@@ -1357,7 +1362,11 @@ def check_perf(serial, mode, fields):
         spawn_zero, spawn_zero_skipped, frames_freed, \
         child_frames_max, net_rx_polls, net_rx_harvested, \
         net_rx_batches, net_rx_held_max, net_rx_isr_reads, \
-        net_rx_notifies, tx_reap_skips = \
+        net_rx_notifies, tx_reap_skips, quota_cpu_ticks, \
+        quota_cpu_throttled_skips, quota_cpu_throttle_idles, \
+        quota_ipc_rejects, quota_storage_rejects, \
+        quota_net_tx_rejects, quota_net_rx_drops, \
+        quota_child_rejects, quota_log_drops = \
         (int(x) for x in match.groups()[1:])
     require(perf_mode == mode, f"[RT-PERF] mode {perf_mode} != {mode}")
     require(0 < console_dispatches <= dispatches
@@ -1440,6 +1449,26 @@ def check_perf(serial, mode, fields):
                 and net_rx_isr_reads == 0
                 and net_rx_notifies == 0,
             f"{mode} [RT-PERF] RX counters without a NIC")
+    # RES-01 (ADR-110): quota accounting. Charged CPU
+    # ticks are positive and cannot exceed total ticks
+    # (one charge per tick at most); reject/drop counters
+    # are zero in a clean boot because the quotas are
+    # generous, except the validation child quota: the
+    # demo cap proof spawns 7 concurrent children and
+    # the eighth attempt is exactly one classed
+    # quota-child refusal, the guest-visible enforcement
+    # proof. Other bounds are proven by host model tests.
+    require(0 < quota_cpu_ticks <= ticks,
+            f"{mode} [RT-PERF] quota_cpu_ticks out of range")
+    require(quota_cpu_throttled_skips == 0
+            and quota_cpu_throttle_idles == 0
+            and quota_ipc_rejects == 0
+            and quota_storage_rejects == 0
+            and quota_net_tx_rejects == 0
+            and quota_net_rx_drops == 0
+            and quota_child_rejects == (1 if mode == "validation" else 0)
+            and quota_log_drops == 0,
+            f"{mode} [RT-PERF] quota reject/drop in clean boot")
     return {"console_tick": console_tick,
             "console_dispatches": console_dispatches,
             "console_trace_bytes": console_trace,
@@ -1465,6 +1494,15 @@ def check_perf(serial, mode, fields):
             "net_rx_isr_reads": net_rx_isr_reads,
             "net_rx_notifies": net_rx_notifies,
             "tx_reap_skips": tx_reap_skips,
+            "quota_cpu_ticks": quota_cpu_ticks,
+            "quota_cpu_throttled_skips": quota_cpu_throttled_skips,
+            "quota_cpu_throttle_idles": quota_cpu_throttle_idles,
+            "quota_ipc_rejects": quota_ipc_rejects,
+            "quota_storage_rejects": quota_storage_rejects,
+            "quota_net_tx_rejects": quota_net_tx_rejects,
+            "quota_net_rx_drops": quota_net_rx_drops,
+            "quota_child_rejects": quota_child_rejects,
+            "quota_log_drops": quota_log_drops,
             "phase": check_phase(serial, mode, fields, console_tick)}
 
 
