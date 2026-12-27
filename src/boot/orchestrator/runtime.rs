@@ -90,6 +90,11 @@ fn fail(class: &str, detail: u64) -> ! {
     // and a guessed EOI is never attempted. Halt retained.
     serial::write_str("[RT-FAIL] class=");
     serial::write_str(class);
+    // STB-02 (ADR-109): domain= names the owning error
+    // domain (prefix classification, default
+    // kernel-invariant); the halt itself is unchanged.
+    serial::write_str(" domain=");
+    serial::write_str(crate::unified::classify_fail_class(class).as_str());
     serial::write_str(" detail=");
     serial::write_dec_u64(detail);
     serial::write_str(" retained=1\r\n");
