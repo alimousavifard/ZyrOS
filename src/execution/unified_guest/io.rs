@@ -42,7 +42,7 @@ fn contain_io_failure(context: &mut UnifiedContext, class: &str, errno: i64) {
         return;
     };
     let seq = match &op {
-        Operation::Writing(record) | Operation::Flushing(record) => record.seq,
+        Operation::Writing(append) | Operation::Flushing(append) => append.record.seq,
         Operation::Stopping => context.store.record.seq,
     };
     context.store_queue.abandon();
@@ -105,7 +105,7 @@ pub(super) fn check_overdue(context: &mut UnifiedContext) {
         return;
     };
     let seq = match context.io.as_ref() {
-        Some(Operation::Writing(record) | Operation::Flushing(record)) => record.seq,
+        Some(Operation::Writing(append) | Operation::Flushing(append)) => append.record.seq,
         _ => context.store.record.seq,
     };
     context.io_tracker.note_timeout();
@@ -123,9 +123,35 @@ pub(super) fn check_overdue(context: &mut UnifiedContext) {
     contain_io_failure(context, class.timeout_class(), ETIMEDOUT);
 }
 
+/// FS-01: what one append is for, so completion logs
+/// and answers the exact operation (note length, fs
+/// data length, or 0 for delete) instead of assuming
+/// every append is a note write.
+#[derive(Clone, Copy)]
+pub(super) enum AppendKind {
+    Note,
+    FsPut {
+        name: [u8; crate::storage::OBJECT_NAME_MAX_BYTES],
+        name_len: usize,
+        data_len: usize,
+    },
+    FsDelete {
+        name: [u8; crate::storage::OBJECT_NAME_MAX_BYTES],
+        name_len: usize,
+    },
+}
+
+/// One record append in flight (write, then flush,
+/// then commit): the record plus its operation kind.
+#[derive(Clone, Copy)]
+pub(super) struct PendingAppend {
+    pub record: Record,
+    pub kind: AppendKind,
+}
+
 pub(super) enum Operation {
-    Writing(Record),
-    Flushing(Record),
+    Writing(PendingAppend),
+    Flushing(PendingAppend),
     Stopping,
 }
 
@@ -138,12 +164,13 @@ pub(super) fn start(
     context: &mut UnifiedContext,
     id: u64,
     frame: UserFrame,
-    record: Option<Record>,
+    append: Option<PendingAppend>,
 ) -> Option<i64> {
     if id != context.table.workers() + 1 || context.io.is_some() {
         fail("io-owner", id);
     }
-    let op = if let Some(record) = record {
+    let op = if let Some(append) = append {
+        let record = append.record;
         if !submit(
             &mut context.store_dev,
             &mut context.store_queue,
@@ -176,7 +203,7 @@ pub(super) fn start(
             return Some(EIO);
         }
         context.io_tracker.begin(IoClass::StoreWrite, now());
-        Operation::Writing(record)
+        Operation::Writing(append)
     } else {
         if !flush(context) {
             // REC-01: stop-flush submit refused; the
@@ -242,39 +269,73 @@ pub(super) fn service(context: &mut UnifiedContext) {
         Ok(true) => {}
     }
     let outcome = match context.io.take().expect("pending I/O") {
-        Operation::Writing(record) => {
+        Operation::Writing(append) => {
             context.io_tracker.complete(now());
             if !flush(context) {
                 // REC-01: flush submit refused after the
                 // write landed; persistence is uncertain,
                 // so the record is not committed.
-                context.io = Some(Operation::Flushing(record));
+                context.io = Some(Operation::Flushing(append));
                 contain_io_failure(context, "store-flush-uncertain", EIO);
                 return;
             }
             context.io_tracker.begin(IoClass::StoreFlush, now());
-            context.io = Some(Operation::Flushing(record));
+            context.io = Some(Operation::Flushing(append));
             return;
         }
-        Operation::Flushing(record) => {
+        Operation::Flushing(append) => {
             context.io_tracker.complete(now());
             context
                 .phase
                 .mark(crate::unified::Phase::StoreWriteComplete, now());
+            let record = append.record;
             context.store.commit_append(record);
             context.store.writes += 1;
-            let note = record.note_bytes();
-            let len = note.len() as u64;
-            serial::write_str("[RT-STORE-WRITE] seq=");
-            serial::write_dec_u64(context.store.record.seq);
-            serial::write_str(" boot_count=");
-            serial::write_dec_u64(context.store.record.boot_count);
-            serial::write_str(" note_len=");
-            serial::write_dec_u64(len);
-            serial::write_str(" checksum=");
-            serial::write_hex_u64(checksum_fnv1a64(note));
-            serial::write_str(" flushed=1\r\n");
-            len
+            match append.kind {
+                AppendKind::Note => {
+                    let note = record.note_bytes();
+                    let len = note.len() as u64;
+                    serial::write_str("[RT-STORE-WRITE] seq=");
+                    serial::write_dec_u64(context.store.record.seq);
+                    serial::write_str(" boot_count=");
+                    serial::write_dec_u64(context.store.record.boot_count);
+                    serial::write_str(" note_len=");
+                    serial::write_dec_u64(len);
+                    serial::write_str(" checksum=");
+                    serial::write_hex_u64(checksum_fnv1a64(note));
+                    serial::write_str(" flushed=1\r\n");
+                    len
+                }
+                // FS-01: object appends log their own
+                // exact record; the note record above
+                // stays note-only for the demo checker.
+                AppendKind::FsPut {
+                    name,
+                    name_len,
+                    data_len,
+                } => {
+                    serial::write_str("[RT-STORE-FS] op=put result=ok seq=");
+                    serial::write_dec_u64(context.store.record.seq);
+                    serial::write_str(" name=");
+                    serial::write_str(core::str::from_utf8(&name[..name_len]).unwrap_or("?"));
+                    serial::write_str(" len=");
+                    serial::write_dec_u64(data_len as u64);
+                    serial::write_str(" objects=");
+                    serial::write_dec_u64(context.store.record.object_count() as u64);
+                    serial::write_str(" flushed=1\r\n");
+                    data_len as u64
+                }
+                AppendKind::FsDelete { name, name_len } => {
+                    serial::write_str("[RT-STORE-FS] op=delete result=ok seq=");
+                    serial::write_dec_u64(context.store.record.seq);
+                    serial::write_str(" name=");
+                    serial::write_str(core::str::from_utf8(&name[..name_len]).unwrap_or("?"));
+                    serial::write_str(" objects=");
+                    serial::write_dec_u64(context.store.record.object_count() as u64);
+                    serial::write_str(" flushed=1\r\n");
+                    0
+                }
+            }
         }
         Operation::Stopping => {
             context.io_tracker.complete(now());

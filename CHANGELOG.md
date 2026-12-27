@@ -12,8 +12,27 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- FS-01 general persistent storage service —
+  named objects (ADR-118, candidate): up to 8 named
+  objects (names 1..=16 bytes, data 0..=192 bytes,
+  404-byte shared packed region) inside the existing
+  append-slot record as format v3; every put/delete
+  is the same crash-safe whole-state append + flush
+  as a note write (torn appends fall back to
+  last-good objects/identity/note/boot), object-free
+  records stay v2, and recovery/read-only mounts
+  refuse object writes classed without minting
+  identity. ABI v0.16 appends `store` put/get/list/
+  delete ops and `ENOSPC` (no new syscall number)
+  with typed SDK wrappers; operator `fs put/get/
+  ls/rm` in Rust init with classed replies, help
+  gains `fs` (console pins 967 -> 970, 973 -> 976).
+  Storage quotas charge object writes/reads.
+  ARCH-01 + PERF-12 acceptance at `f6c047a` is
+  bundled.
+
 - ARCH-01 + PERF-12 module split and performance
-  regression gate (ADR-117, candidate):
+  regression gate (ADR-117, accepted `f6c047a`):
   `src/process.rs` (6,759 -> 2,727) split into six
   `#[path]` submodules under `src/process/` and
   `unified_guest/mod.rs` (4,852 -> 1,001) into

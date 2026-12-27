@@ -49,6 +49,14 @@ pub enum OperatorCommand {
     /// replies `net: stopped` instead of sending a
     /// request nobody will answer.
     NetStopped,
+    /// FS-01 (ADR-118) named-object commands:
+    /// `fs put <name> <text>`, `fs get <name>`,
+    /// `fs ls`, `fs rm <name>` over the persistent
+    /// object store. Codes append after NetStopped.
+    FsPut,
+    FsGet,
+    FsList,
+    FsDelete,
     Unknown,
     Empty,
 }
@@ -94,6 +102,10 @@ impl OperatorCommand {
                 }
             }
             Self::NetStopped => 29,
+            Self::FsPut => 30,
+            Self::FsGet => 31,
+            Self::FsList => 32,
+            Self::FsDelete => 33,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -132,6 +144,10 @@ impl OperatorCommand {
                 _ => "svc-control-unknown",
             },
             Self::NetStopped => "net-stopped",
+            Self::FsPut => "fs-put",
+            Self::FsGet => "fs-get",
+            Self::FsList => "fs-list",
+            Self::FsDelete => "fs-delete",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -159,6 +175,46 @@ pub fn note_text(line: &[u8]) -> Option<&[u8]> {
         return None;
     }
     Some(text)
+}
+
+/// FS-01 object name contract, duplicated from the
+/// storage model so this model stays standalone (the
+/// cross-layer contract test pins both sides): 1..=16
+/// bytes, first `[a-z0-9]`, rest `[a-z0-9._-]`.
+pub fn object_name_is_valid(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name.len() <= 16
+        && (name[0].is_ascii_lowercase() || name[0].is_ascii_digit())
+        && name.iter().all(|&byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
+        })
+}
+
+/// The (name, text) of an `fs put <name> <text>` line:
+/// exact shape, valid name, text 1..=192 printable
+/// ASCII with no leading/trailing space (inner spaces
+/// are data). Takes the already-trimmed line.
+pub fn fs_put_parts(line: &[u8]) -> Option<(&[u8], &[u8])> {
+    let rest = line.strip_prefix(b"fs put ".as_slice())?;
+    let split = rest.iter().position(|&byte| byte == b' ')?;
+    let (name, text) = (&rest[..split], &rest[split + 1..]);
+    if !object_name_is_valid(name)
+        || text.is_empty()
+        || text.len() > 192
+        || !text.iter().all(|&byte| (0x20..=0x7e).contains(&byte))
+        || text.first() == Some(&b' ')
+        || text.last() == Some(&b' ')
+    {
+        return None;
+    }
+    Some((name, text))
+}
+
+/// The name of an `fs get <name>` / `fs rm <name>` line
+/// for the given prefix, exact shape and valid name.
+pub fn fs_name_arg<'a>(line: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    let name = line.strip_prefix(prefix)?;
+    object_name_is_valid(name).then_some(name)
 }
 
 /// The IPv4 target of a `ping <a.b.c.d>` line, if the line
@@ -232,6 +288,7 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         b"net status" => OperatorCommand::NetStatus,
         b"kill net" => OperatorCommand::KillNet,
         b"udp" => OperatorCommand::Udp,
+        b"fs ls" => OperatorCommand::FsList,
         b"svc start fault" => svc_command(ServiceControlOp::Start, 1),
         b"svc stop fault" => svc_command(ServiceControlOp::Stop, 1),
         b"svc restart fault" => svc_command(ServiceControlOp::Restart, 1),
@@ -249,6 +306,9 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         b"svc restart kill" => svc_command(ServiceControlOp::Restart, 5),
         _ if ping_target(trimmed).is_some() => OperatorCommand::Ping,
         _ if note_text(trimmed).is_some() => OperatorCommand::WriteNote,
+        _ if fs_put_parts(trimmed).is_some() => OperatorCommand::FsPut,
+        _ if fs_name_arg(trimmed, b"fs get ").is_some() => OperatorCommand::FsGet,
+        _ if fs_name_arg(trimmed, b"fs rm ").is_some() => OperatorCommand::FsDelete,
         _ => OperatorCommand::Unknown,
     }
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! AD-09 (ADR-107): the typed userspace SDK over the
-//! frozen ABI (v0.15 since USR-01, ADR-116, which adds
-//! the init-only wrappers below for the Rust init). Enabled with the `sdk` cargo
+//! frozen ABI (v0.16 since FS-01, ADR-118, which adds
+//! the named-object store wrappers below). Enabled with the `sdk` cargo
 //! feature; the kernel builds this crate without it and
 //! sees only the numeric contract in `numbers`.
 //!
@@ -272,6 +272,92 @@ pub fn store_read_note(buffer: &mut [u8]) -> Result<usize, Error> {
             STORE_READ_NOTE,
             buffer.as_mut_ptr() as u64,
             buffer.len() as u64,
+        )
+    };
+    Error::decode(raw).map(|value| value as usize)
+}
+
+/// FS-01 (ADR-118) named objects over `store`, init-only.
+/// `buffer` must be exactly `FS_BUFFER_BYTES` writable
+/// bytes (the kernel validates the whole span); the
+/// wrappers pack the documented input shape into it.
+/// A wrong buffer length is `-EINVAL` from the SDK
+/// without a syscall, so accounting stays exact.
+
+/// Create or replace object `name` with `data`
+/// (0..=192 arbitrary bytes), appended and flushed
+/// before returning the data length. `-EPERM`
+/// recovery/read-only mount, `-ENOSPC` capacity,
+/// `-EAGAIN` storage quota, `-EIO`/`-ETIMEDOUT`
+/// contained device failure.
+pub fn store_fs_put(buffer: &mut [u8], name: &[u8], data: &[u8]) -> Result<usize, Error> {
+    if buffer.len() != FS_BUFFER_BYTES
+        || name.is_empty()
+        || name.len() > OBJECT_NAME_MAX_BYTES
+        || data.len() > OBJECT_DATA_MAX_BYTES
+    {
+        return Err(Error(EINVAL));
+    }
+    buffer[0] = name.len() as u8;
+    buffer[1..1 + name.len()].copy_from_slice(name);
+    buffer[1 + name.len()..1 + name.len() + data.len()].copy_from_slice(data);
+    // SAFETY: ptr/len describe the caller's own buffer.
+    let raw = unsafe {
+        raw_syscall(
+            SYS_STORE,
+            STORE_FS_PUT,
+            buffer.as_mut_ptr() as u64,
+            (1 + name.len() + data.len()) as u64,
+        )
+    };
+    Error::decode(raw).map(|value| value as usize)
+}
+
+/// Read object `name` into `buffer` (data at the buffer
+/// start), returning its length or `-ENOENT`.
+pub fn store_fs_get(buffer: &mut [u8], name: &[u8]) -> Result<usize, Error> {
+    if buffer.len() != FS_BUFFER_BYTES || name.is_empty() || name.len() > OBJECT_NAME_MAX_BYTES {
+        return Err(Error(EINVAL));
+    }
+    buffer[..name.len()].copy_from_slice(name);
+    // SAFETY: ptr/len describe the caller's own buffer.
+    let raw = unsafe {
+        raw_syscall(
+            SYS_STORE,
+            STORE_FS_GET,
+            buffer.as_mut_ptr() as u64,
+            name.len() as u64,
+        )
+    };
+    Error::decode(raw).map(|value| value as usize)
+}
+
+/// List objects into `buffer` as `name:len` entries
+/// joined by single spaces, returning that length
+/// (0 when no objects are stored).
+pub fn store_fs_list(buffer: &mut [u8]) -> Result<usize, Error> {
+    if buffer.len() != FS_BUFFER_BYTES {
+        return Err(Error(EINVAL));
+    }
+    // SAFETY: ptr describes the caller's own buffer.
+    let raw = unsafe { raw_syscall(SYS_STORE, STORE_FS_LIST, buffer.as_mut_ptr() as u64, 0) };
+    Error::decode(raw).map(|value| value as usize)
+}
+
+/// Delete object `name`, appended and flushed before
+/// returning 0; `-ENOENT` when it is not present.
+pub fn store_fs_delete(buffer: &mut [u8], name: &[u8]) -> Result<usize, Error> {
+    if buffer.len() != FS_BUFFER_BYTES || name.is_empty() || name.len() > OBJECT_NAME_MAX_BYTES {
+        return Err(Error(EINVAL));
+    }
+    buffer[..name.len()].copy_from_slice(name);
+    // SAFETY: ptr/len describe the caller's own buffer.
+    let raw = unsafe {
+        raw_syscall(
+            SYS_STORE,
+            STORE_FS_DELETE,
+            buffer.as_mut_ptr() as u64,
+            name.len() as u64,
         )
     };
     Error::decode(raw).map(|value| value as usize)

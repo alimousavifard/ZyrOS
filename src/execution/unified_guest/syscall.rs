@@ -1,5 +1,21 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
+/// FS-01 classed fs refusal record. `mount` is set
+/// only for the recovery/read-only class, naming the
+/// exact mount state that refused the append.
+fn log_fs_refused(op: &str, class: &str, errno: i64, mount: Option<&str>) {
+    serial::write_str("[RT-STORE-FS] op=");
+    serial::write_str(op);
+    serial::write_str(" result=refused class=");
+    serial::write_str(class);
+    if let Some(mount) = mount {
+        serial::write_str(" mount=");
+        serial::write_str(mount);
+    }
+    serial::write_str(" errno=");
+    serial::write_dec_u64(errno as u64);
+    serial::write_str("\r\n");
+}
 fn resume(context: &mut UnifiedContext, id: u64, slot: usize, frame: UserFrame) {
     context.user_frames[slot] = frame;
     if context.table.syscall_resume(id).is_err() {
@@ -823,7 +839,11 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                         // -EIO immediately (mount degraded,
                         // init keeps serving); otherwise
                         // init io-blocks until completion.
-                        if let Some(errno) = io::start(context, id, frame, Some(record)) {
+                        let append = io::PendingAppend {
+                            record,
+                            kind: io::AppendKind::Note,
+                        };
+                        if let Some(errno) = io::start(context, id, frame, Some(append)) {
                             frame.rax = (-errno) as u64;
                             resume(context, id, slot, frame);
                         }
@@ -873,6 +893,267 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                         serial::write_hex_u64(checksum_fnv1a64(&note[..note_len]));
                         serial::write_str("\r\n");
                         frame.rax = note_len as u64;
+                    }
+                }
+            } else if matches!(
+                op,
+                STORE_FS_PUT | STORE_FS_GET | STORE_FS_LIST | STORE_FS_DELETE
+            ) {
+                // FS-01 (ADR-118) named objects, init-only
+                // like the note: put/delete append one
+                // whole-state v3 record and flush before
+                // returning (io-blocked exactly like a note
+                // write); get/list serve the mounted
+                // last-good objects, including on recovery
+                // mounts. Refusal order mirrors the note:
+                // shape, buffer, mount/model class, then
+                // the RES-01 storage quota, then device.
+                let op_name = match op {
+                    STORE_FS_PUT => "put",
+                    STORE_FS_GET => "get",
+                    STORE_FS_LIST => "list",
+                    _ => "delete",
+                };
+                let input_len = frame.rdx;
+                let shape_ok = match op {
+                    STORE_FS_PUT => (2..=(1
+                        + crate::storage::OBJECT_NAME_MAX_BYTES
+                        + crate::storage::OBJECT_DATA_MAX_BYTES)
+                        as u64)
+                        .contains(&input_len),
+                    STORE_FS_LIST => input_len == 0,
+                    _ => (1..=crate::storage::OBJECT_NAME_MAX_BYTES as u64).contains(&input_len),
+                };
+                if !shape_ok {
+                    frame.rax = (-EINVAL) as u64;
+                    resume(context, id, slot, frame);
+                    return;
+                }
+                if !node_buffer_valid(context, root, frame.rsi) {
+                    frame.rax = (-EFAULT) as u64;
+                    resume(context, id, slot, frame);
+                    return;
+                }
+                let input = if input_len == 0 {
+                    [0u8; NODE_LINE_BYTES]
+                } else {
+                    match copyin256(context, root, frame.rsi, input_len) {
+                        Some(buffer) => buffer,
+                        None => {
+                            frame.rax = (-EFAULT) as u64;
+                            resume(context, id, slot, frame);
+                            return;
+                        }
+                    }
+                };
+                // Parse the name (and put data) out of the
+                // copied input; an invalid shape is EINVAL
+                // and the unvalidated name never reaches
+                // the serial log.
+                let (name_len, data_range) = if op == STORE_FS_PUT {
+                    let name_len = usize::from(input[0]);
+                    if name_len == 0
+                        || name_len > crate::storage::OBJECT_NAME_MAX_BYTES
+                        || 1 + name_len > input_len as usize
+                    {
+                        frame.rax = (-EINVAL) as u64;
+                        resume(context, id, slot, frame);
+                        return;
+                    }
+                    (name_len, 1 + name_len..input_len as usize)
+                } else {
+                    (input_len as usize, 0..0)
+                };
+                let name_offset = if op == STORE_FS_PUT { 1 } else { 0 };
+                let mut name = [0u8; crate::storage::OBJECT_NAME_MAX_BYTES];
+                name[..name_len].copy_from_slice(&input[name_offset..name_offset + name_len]);
+                let name_valid = crate::storage::object_name_is_valid(&name[..name_len]);
+                if op != STORE_FS_LIST && !name_valid {
+                    log_fs_refused(op_name, "invalid", EINVAL, None);
+                    frame.rax = (-EINVAL) as u64;
+                    resume(context, id, slot, frame);
+                    return;
+                }
+                match op {
+                    STORE_FS_PUT | STORE_FS_DELETE => {
+                        let data_len = data_range.end - data_range.start;
+                        let outcome = if op == STORE_FS_PUT {
+                            context
+                                .store
+                                .fs_put_record(&name[..name_len], &input[data_range])
+                        } else {
+                            context.store.fs_delete_record(&name[..name_len])
+                        };
+                        let record = match outcome {
+                            Ok(record) => record,
+                            Err(error) => {
+                                // FIX-02/FS-01 classed refusal:
+                                // nothing appended, node up.
+                                let (class, errno) = match error {
+                                    crate::storage::FsError::ReadOnly => ("read-only", EPERM),
+                                    crate::storage::FsError::InvalidName
+                                    | crate::storage::FsError::InvalidData => ("invalid", EINVAL),
+                                    crate::storage::FsError::Full => ("full", ENOSPC),
+                                    crate::storage::FsError::NotFound => ("missing", ENOENT),
+                                };
+                                let mount = (error == crate::storage::FsError::ReadOnly)
+                                    .then_some(context.store.mount_state.as_str());
+                                log_fs_refused(op_name, class, errno, mount);
+                                frame.rax = (-errno) as u64;
+                                resume(context, id, slot, frame);
+                                return;
+                            }
+                        };
+                        // RES-01 storage quota, charged
+                        // before any device I/O (put bytes
+                        // are the data length, delete bytes
+                        // the name length).
+                        let charge = if op == STORE_FS_PUT {
+                            data_len as u64
+                        } else {
+                            name_len as u64
+                        };
+                        if !context
+                            .quotas
+                            .admit_storage_write(exceptions::userpreempt::tick_cell(), charge)
+                        {
+                            serial::write_str("[RT-STORE-FS] op=");
+                            serial::write_str(op_name);
+                            serial::write_str(" result=refused class=quota-storage errno=");
+                            serial::write_dec_u64(EAGAIN as u64);
+                            serial::write_str(" rejects=");
+                            serial::write_dec_u64(context.quotas.storage_rejects());
+                            serial::write_str("\r\n");
+                            frame.rax = (-EAGAIN) as u64;
+                            resume(context, id, slot, frame);
+                            return;
+                        }
+                        let kind = if op == STORE_FS_PUT {
+                            io::AppendKind::FsPut {
+                                name,
+                                name_len,
+                                data_len,
+                            }
+                        } else {
+                            io::AppendKind::FsDelete { name, name_len }
+                        };
+                        if let Some(errno) =
+                            io::start(context, id, frame, Some(io::PendingAppend { record, kind }))
+                        {
+                            frame.rax = (-errno) as u64;
+                            resume(context, id, slot, frame);
+                        }
+                        return;
+                    }
+                    STORE_FS_GET => {
+                        if !context
+                            .quotas
+                            .admit_storage_read(exceptions::userpreempt::tick_cell())
+                        {
+                            serial::write_str(
+                                "[RT-STORE-FS] op=get result=refused class=quota-storage errno=",
+                            );
+                            serial::write_dec_u64(EAGAIN as u64);
+                            serial::write_str(" rejects=");
+                            serial::write_dec_u64(context.quotas.storage_rejects());
+                            serial::write_str("\r\n");
+                            frame.rax = (-EAGAIN) as u64;
+                            resume(context, id, slot, frame);
+                            return;
+                        }
+                        context.store.reads += 1;
+                        let mut data = [0u8; crate::storage::OBJECT_DATA_MAX_BYTES];
+                        let found =
+                            context
+                                .store
+                                .record
+                                .object_get(&name[..name_len])
+                                .map(|bytes| {
+                                    data[..bytes.len()].copy_from_slice(bytes);
+                                    bytes.len()
+                                });
+                        match found {
+                            Some(len) => {
+                                copyout(context, root, frame.rsi, &data[..len]);
+                                serial::write_str("[RT-STORE-FS] op=get result=ok seq=");
+                                serial::write_dec_u64(context.store.record.seq);
+                                serial::write_str(" name=");
+                                serial::write_str(
+                                    core::str::from_utf8(&name[..name_len]).unwrap_or("?"),
+                                );
+                                serial::write_str(" len=");
+                                serial::write_dec_u64(len as u64);
+                                serial::write_str("\r\n");
+                                frame.rax = len as u64;
+                            }
+                            None => {
+                                log_fs_refused("get", "missing", ENOENT, None);
+                                frame.rax = (-ENOENT) as u64;
+                            }
+                        }
+                    }
+                    _ => {
+                        // STORE_FS_LIST: `name:len` entries
+                        // joined by single spaces; the
+                        // bound (8 x 20 + 7) fits the
+                        // 256-byte buffer by construction.
+                        if !context
+                            .quotas
+                            .admit_storage_read(exceptions::userpreempt::tick_cell())
+                        {
+                            serial::write_str(
+                                "[RT-STORE-FS] op=list result=refused class=quota-storage errno=",
+                            );
+                            serial::write_dec_u64(EAGAIN as u64);
+                            serial::write_str(" rejects=");
+                            serial::write_dec_u64(context.quotas.storage_rejects());
+                            serial::write_str("\r\n");
+                            frame.rax = (-EAGAIN) as u64;
+                            resume(context, id, slot, frame);
+                            return;
+                        }
+                        context.store.reads += 1;
+                        let mut listing = [0u8; NODE_LINE_BYTES];
+                        let mut len = 0usize;
+                        for index in 0..context.store.record.object_count() {
+                            let (entry_name, entry_data) = context
+                                .store
+                                .record
+                                .object_at(index)
+                                .expect("validated region");
+                            if index > 0 {
+                                listing[len] = b' ';
+                                len += 1;
+                            }
+                            listing[len..len + entry_name.len()].copy_from_slice(entry_name);
+                            len += entry_name.len();
+                            listing[len] = b':';
+                            len += 1;
+                            let mut digits = [0u8; 3];
+                            let mut value = entry_data.len();
+                            let mut count = 0usize;
+                            loop {
+                                digits[count] = b'0' + (value % 10) as u8;
+                                count += 1;
+                                value /= 10;
+                                if value == 0 {
+                                    break;
+                                }
+                            }
+                            for digit in (0..count).rev() {
+                                listing[len] = digits[digit];
+                                len += 1;
+                            }
+                        }
+                        copyout(context, root, frame.rsi, &listing[..len]);
+                        serial::write_str("[RT-STORE-FS] op=list result=ok seq=");
+                        serial::write_dec_u64(context.store.record.seq);
+                        serial::write_str(" objects=");
+                        serial::write_dec_u64(context.store.record.object_count() as u64);
+                        serial::write_str(" len=");
+                        serial::write_dec_u64(len as u64);
+                        serial::write_str("\r\n");
+                        frame.rax = len as u64;
                     }
                 }
             } else {

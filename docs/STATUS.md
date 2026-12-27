@@ -1,4 +1,62 @@
-## ARCH-01 + PERF-12 — module split and perf gate (candidate)
+## FS-01 — general persistent storage: named objects (candidate)
+
+ARCH-01 + PERF-12 accepted: merged to `main` as
+`f6c047a`, version `0.2.0`.
+
+[ADR-118](decisions/ADR-118-fs-named-objects.md)
+documents FS-01. Named objects (small files) live
+inside the existing append-slot record: a v3 record
+packs up to 8 objects (names 1..=16 bytes
+`[a-z0-9][a-z0-9._-]*`, data 0..=192 arbitrary
+bytes, 404-byte shared packed region at sector
+bytes 108..512) and every put/delete is the same
+crash-safe whole-state append + flush as a note
+write, so torn appends fall back to last-good
+objects/identity/note/boot together and boot/note
+appends preserve objects. Object-free records stay
+v2 (demo and note-only disks byte-compatible with
+older kernels; deleting the last object returns to
+v2); a v3 disk is intact-unknown-version to an older
+kernel, served read-only recovery under FIX-02.
+ABI v0.16 appends `store` ops put/get/list/delete
+(2..=5, 256-byte buffer) and `ENOSPC` 28, no new
+syscall number; SDK gains `store_fs_*` wrappers.
+Operator `fs put/get/ls/rm` (codes 30..=33) in Rust
+init with classed replies (`fs: stored/missing/
+refused/busy/full/error`); help gains `fs` (+3
+bytes), moving derived console pins 967 -> 970 and
+973 -> 976 exactly and no other demo count.
+Refusals mirror the note: shape/buffer, mount/model
+class (recovery `-EPERM` with exact mount logged,
+capacity `-ENOSPC`, missing `-ENOENT`), RES-01
+storage quota `-EAGAIN` (put by data bytes, delete
+by name bytes, get/list read quota), contained
+device failure `-EIO`/`-ETIMEDOUT` with read-only
+degradation; nothing appends on refusal. Dispatcher
+context 9976 -> 10848 bytes (packed region +
+in-flight append kind), inventory registry updated.
+Local evidence: format all workspaces, 14 unique
+MODEL steps standalone (storage 9 -> 12, process 64,
+unified 29, timer_lifecycle 205) + pm_clock/layout,
+ABI cargo test (1+3, sdk 2+4), Python 849 (incl.
+FS cross-layer contract), metadata/license/
+memory-core pass, footprint+inventory (26 objects,
+99.66% BSS), serial guest proof
+`scripts/test_fs_guest.py` (put/get/ls/rm +
+overwrite, reboot persistence same identity
+boot_count 2, torn-append degraded last-good,
+corrupt/unsupported recovery refusal with disk
+byte-unchanged, clean shutdowns), storage fault
+injection write+flush contained, quota guest
+(32/16 writes, 128/32 reads, rejects 48 exact),
+serial production clean (buddy_delta=88), no-NIC
+demo clean both boots (console 970/976,
+buddy_delta=104, bootstrap headroom 41,168 >=
+32,768). Not run locally: present-NIC demo (local
+watchdog/slirp limit, as before). Exact-commit CI
+(34 profiles) is the gate.
+
+## ARCH-01 + PERF-12 — module split and perf gate (accepted)
 
 USR-01 accepted: merged to `main` as `e6ac6e8`,
 version `0.2.0`.

@@ -40,7 +40,7 @@ use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 
 use zyros_abi::sdk::{self, Error};
 use zyros_abi::{
-    DATA_VA, EAGAIN, ECHILD, EINVAL, ENOENT, ENOMEM, EPERM, EPIPE, INIT_BOOT_FLAG_DEMO,
+    DATA_VA, EAGAIN, ECHILD, EINVAL, ENOENT, ENOMEM, ENOSPC, EPERM, EPIPE, INIT_BOOT_FLAG_DEMO,
     NODE_OP_HEALTH, NODE_OP_STATUS, POWER_REBOOT, POWER_SHUTDOWN, SVC_CONTROL_RESTART,
     SVC_CONTROL_START, SVC_CONTROL_STOP,
 };
@@ -52,7 +52,7 @@ use zyros_abi::{
 /// supervisor/operator model.
 const REPLY_UNKNOWN: &[u8] = b"unknown command\n";
 const REPLY_HELP: &[u8] =
-    b"commands: help health status spawn kill svc net ping udp read write reboot shutdown\n";
+    b"commands: help health status spawn kill svc net ping udp read write fs reboot shutdown\n";
 const REPLY_SPAWN_ERROR: &[u8] = b"spawn: error\n";
 const REPLY_SPAWN_EXIT: &[u8] = b"spawn: exit=42\n";
 const REPLY_KILL: &[u8] = b"kill: status=265 restarted=1\n";
@@ -69,6 +69,14 @@ const REPLY_SVC_OK: &[u8] = b"svc: ok\n";
 const REPLY_NOTE_BUSY: &[u8] = b"note: busy\n";
 const REPLY_NOTE_ERROR: &[u8] = b"note: error\n";
 const REPLY_NET_STOPPED: &[u8] = b"net: stopped\n";
+const REPLY_FS_STORED: &[u8] = b"fs: stored\n";
+const REPLY_FS_REMOVED: &[u8] = b"fs: removed\n";
+const REPLY_FS_EMPTY: &[u8] = b"fs: empty\n";
+const REPLY_FS_MISSING: &[u8] = b"fs: missing\n";
+const REPLY_FS_REFUSED: &[u8] = b"fs: refused\n";
+const REPLY_FS_BUSY: &[u8] = b"fs: busy\n";
+const REPLY_FS_FULL: &[u8] = b"fs: full\n";
+const REPLY_FS_ERROR: &[u8] = b"fs: error\n";
 const BANNER: &[u8] = b"ZYROS-INIT\n";
 const CONSOLE_OK: &[u8] = b"ZYROS-CONSOLE-OK\n";
 /// Net/ping/udp reply templates; digits and the arp
@@ -483,6 +491,11 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
             // FIX-08: net request while netsvc is stopped
             // (kernel-mapped from supervisor state).
             29 => reply(REPLY_NET_STOPPED),
+            // FS-01 named-object commands (codes 30..=33).
+            30 => fs_put_command(),
+            31 => fs_get_command(),
+            32 => fs_list_command(),
+            33 => fs_delete_command(),
             _ => bad(),
         }
     }
@@ -640,6 +653,119 @@ fn read_note_command() {
         Ok(_) => bad(),
         Err(Error(ENOENT)) => reply(REPLY_NOTE_EMPTY),
         Err(error) => note_error_reply(error),
+    }
+}
+
+/// FS-01 errno mapping, mirroring the note replies:
+/// missing, recovery-mount refusal, storage-quota
+/// refusal and capacity are distinct replies, every
+/// other errno is the classed fs error; init keeps
+/// serving after each.
+fn fs_error_reply(error: Error) {
+    match error {
+        Error(ENOENT) => reply(REPLY_FS_MISSING),
+        Error(EPERM) => reply(REPLY_FS_REFUSED),
+        Error(EAGAIN) => reply(REPLY_FS_BUSY),
+        Error(ENOSPC) => reply(REPLY_FS_FULL),
+        _ => reply(REPLY_FS_ERROR),
+    }
+}
+
+/// The zero-padded opcmd line length (the kernel model
+/// already validated the exact command shape).
+fn line_len() -> usize {
+    let mut len = 0usize;
+    while len < 128 && line()[len] != 0 {
+        len += 1;
+    }
+    len
+}
+
+fn fs_put_command() {
+    // "fs put <name> <text>": name up to the next
+    // space, text is the rest of the line.
+    let total = line_len();
+    let mut split = 7usize;
+    while split < total && line()[split] != b' ' {
+        split += 1;
+    }
+    if split >= total || split == 7 {
+        bad();
+    }
+    // Name/text slices ride in the RW line buffer; the
+    // SDK packs them into the reply buffer.
+    let line_ptr = line().as_ptr();
+    // SAFETY: both slices describe line-buffer bytes
+    // inside this process's RW page, lengths checked
+    // against the line the kernel validated.
+    let name = unsafe { core::slice::from_raw_parts(line_ptr.add(7), split - 7) };
+    // SAFETY: see above.
+    let text = unsafe { core::slice::from_raw_parts(line_ptr.add(split + 1), total - split - 1) };
+    match sdk::store_fs_put(out(), name, text) {
+        Ok(written) if written == text.len() => reply(REPLY_FS_STORED),
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+fn fs_get_command() {
+    // "fs get <name>": data lands at the reply buffer
+    // start; shift it right and prefix `fs: <name>=`.
+    let total = line_len();
+    if total <= 7 {
+        bad();
+    }
+    let mut name = [0u8; 16];
+    let name_len = total - 7;
+    if name_len > name.len() {
+        bad();
+    }
+    name[..name_len].copy_from_slice(&line()[7..total]);
+    match sdk::store_fs_get(out(), &name[..name_len]) {
+        Ok(len) if len <= 192 => {
+            let prefix = 4 + name_len + 1;
+            out().copy_within(0..len, prefix);
+            out()[..4].copy_from_slice(b"fs: ");
+            out()[4..4 + name_len].copy_from_slice(&name[..name_len]);
+            out()[4 + name_len] = b'=';
+            out()[prefix + len] = b'\n';
+            write_exact(&out()[..prefix + len + 1]);
+        }
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+fn fs_list_command() {
+    match sdk::store_fs_list(out()) {
+        Ok(0) => reply(REPLY_FS_EMPTY),
+        Ok(len) if len <= 167 => {
+            out().copy_within(0..len, 4);
+            out()[..4].copy_from_slice(b"fs: ");
+            out()[4 + len] = b'\n';
+            write_exact(&out()[..5 + len]);
+        }
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+fn fs_delete_command() {
+    // "fs rm <name>".
+    let total = line_len();
+    if total <= 6 {
+        bad();
+    }
+    let mut name = [0u8; 16];
+    let name_len = total - 6;
+    if name_len > name.len() {
+        bad();
+    }
+    name[..name_len].copy_from_slice(&line()[6..total]);
+    match sdk::store_fs_delete(out(), &name[..name_len]) {
+        Ok(0) => reply(REPLY_FS_REMOVED),
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
     }
 }
 

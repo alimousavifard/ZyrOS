@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! NV-07/NV-08 persistent storage model (ADR-092/093): block layer,
-//! ramdisk and a deliberately tiny append-slot filesystem.
+//! NV-07/NV-08/FS-01 persistent storage model
+//! (ADR-092/093/118): block layer, ramdisk and a
+//! deliberately tiny append-slot filesystem.
 //!
 //! Pure, allocation-free host model, standalone via
 //! `rustc --test` (new `MODEL=` CI step; see the prepared
@@ -21,9 +22,21 @@
 //! only after every other slot holds a newer record, so the
 //! last-good record is never the slot being written. A record
 //! carries the boot counter and the single `note` value
-//! (bounded, printable ASCII). There are no directories, no
-//! general files and no deletion: this is the Node v0 minimal
-//! persistent state, not a general filesystem.
+//! (bounded, printable ASCII). FS-01 (ADR-118) adds
+//! named objects (small files) inside the same record:
+//! a v3 record packs up to `MAX_OBJECTS` name/data
+//! entries into the sector tail (bytes 108..512), so
+//! every object change is the same crash-safe whole-
+//! state append (torn newest falls back to last-good
+//! objects, identity, note and boot count together).
+//! A record with no objects is still written as v2, so
+//! disks that never used objects stay byte-compatible
+//! with older kernels; a v3 disk is an intact unknown
+//! version to an older kernel, which serves it
+//! read-only recovery and never overwrites the newer
+//! identity (FIX-02). There are no directories and no
+//! multi-sector files: objects share the 404-byte
+//! packed region, the honest FS-01 bound.
 
 /// Sector size of the block layer (virtio-blk logical block).
 pub const SECTOR_BYTES: usize = 512;
@@ -47,8 +60,24 @@ pub const RECORD_MAGIC: &[u8; 8] = b"ZYROSFS1";
 /// writes version 2 (adds the persistent node identity at
 /// bytes 100..108, formerly zero padding); version 1
 /// records from NV-07 disks still decode, with node_id 0
-/// meaning "identity not yet generated".
+/// meaning "identity not yet generated". FS-01 writes
+/// version 3 only when the record carries at least one
+/// named object (packed at bytes 108..512, formerly zero
+/// padding); an object-free record stays version 2.
 pub const RECORD_VERSION: u32 = 2;
+/// FS-01 (ADR-118) record version carrying named objects.
+pub const RECORD_VERSION_V3: u32 = 3;
+/// Byte offset of the packed object region in a v3 sector.
+pub const OBJECTS_OFFSET: usize = 108;
+/// Packed object region capacity (sector tail).
+pub const OBJECT_REGION_BYTES: usize = SECTOR_BYTES - OBJECTS_OFFSET;
+/// Maximum named objects in one record.
+pub const MAX_OBJECTS: usize = 8;
+/// Maximum object name length in bytes.
+pub const OBJECT_NAME_MAX_BYTES: usize = 16;
+/// Maximum object data length in bytes (the packed
+/// region is the tighter bound when objects coexist).
+pub const OBJECT_DATA_MAX_BYTES: usize = 192;
 /// Legacy NV-07 record version, still accepted on decode.
 pub const RECORD_VERSION_V1: u32 = 1;
 /// Byte offset of the node identity inside a v2 record.
@@ -89,6 +118,13 @@ pub struct Record {
     pub node_id: u64,
     pub note_len: usize,
     pub note: [u8; NOTE_MAX_BYTES],
+    /// FS-01 packed object region verbatim (count byte
+    /// plus name/data entries); `objects_len` 0 means no
+    /// objects and the record encodes as v2. Keeping the
+    /// packed form in the record makes boot/note appends
+    /// preserve objects by construction.
+    pub objects_len: usize,
+    pub objects: [u8; OBJECT_REGION_BYTES],
 }
 
 impl Record {
@@ -98,11 +134,118 @@ impl Record {
         node_id: 0,
         note_len: 0,
         note: [0; NOTE_MAX_BYTES],
+        objects_len: 0,
+        objects: [0; OBJECT_REGION_BYTES],
     };
 
     pub fn note_bytes(&self) -> &[u8] {
         &self.note[..self.note_len]
     }
+
+    /// Number of named objects (0 when the region is empty).
+    pub fn object_count(&self) -> usize {
+        if self.objects_len == 0 {
+            0
+        } else {
+            usize::from(self.objects[0])
+        }
+    }
+
+    /// The `index`-th object as (name, data), in packed
+    /// (insertion) order. The region is validated at
+    /// decode and at every mutation, so walking it here
+    /// cannot run past `objects_len`.
+    pub fn object_at(&self, index: usize) -> Option<(&[u8], &[u8])> {
+        if index >= self.object_count() {
+            return None;
+        }
+        let mut cursor = 1usize;
+        for _ in 0..index {
+            cursor += 2 + usize::from(self.objects[cursor]) + usize::from(self.objects[cursor + 1]);
+        }
+        let name_len = usize::from(self.objects[cursor]);
+        let data_len = usize::from(self.objects[cursor + 1]);
+        let name = &self.objects[cursor + 2..cursor + 2 + name_len];
+        let data = &self.objects[cursor + 2 + name_len..cursor + 2 + name_len + data_len];
+        Some((name, data))
+    }
+
+    /// Data of the named object, if present.
+    pub fn object_get(&self, name: &[u8]) -> Option<&[u8]> {
+        (0..self.object_count()).find_map(|index| {
+            let (entry_name, data) = self.object_at(index)?;
+            (entry_name == name).then_some(data)
+        })
+    }
+}
+
+/// FS-01 object mutation refusal classes. The guest maps
+/// them to `-EPERM`/`-EINVAL`/`-ENOSPC`/`-ENOENT`; a
+/// refused mutation appends nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FsError {
+    /// Recovery/read-only mount (FIX-02/REC-01).
+    ReadOnly,
+    /// Name outside the object name contract.
+    InvalidName,
+    /// Data longer than `OBJECT_DATA_MAX_BYTES`.
+    InvalidData,
+    /// Object count or packed-region capacity reached.
+    Full,
+    /// Delete of a name that is not present.
+    NotFound,
+}
+
+/// Object name contract: 1..=16 bytes, first byte
+/// `[a-z0-9]`, rest `[a-z0-9._-]`. Flat namespace, no
+/// path separators, console- and record-safe verbatim.
+pub fn object_name_is_valid(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name.len() <= OBJECT_NAME_MAX_BYTES
+        && (name[0].is_ascii_lowercase() || name[0].is_ascii_digit())
+        && name.iter().all(|&byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
+        })
+}
+
+/// Validate a packed object region (the bytes after the
+/// count byte are entries; the rest of the sector tail
+/// must be zero padding). Returns the used length.
+fn validate_object_region(region: &[u8; OBJECT_REGION_BYTES]) -> Option<usize> {
+    let count = usize::from(region[0]);
+    if count == 0 || count > MAX_OBJECTS {
+        return None;
+    }
+    let mut cursor = 1usize;
+    let mut names: [(&[u8], usize); MAX_OBJECTS] = [(&[], 0); MAX_OBJECTS];
+    for slot in names.iter_mut().take(count) {
+        if cursor + 2 > OBJECT_REGION_BYTES {
+            return None;
+        }
+        let name_len = usize::from(region[cursor]);
+        let data_len = usize::from(region[cursor + 1]);
+        let end = cursor + 2 + name_len + data_len;
+        if end > OBJECT_REGION_BYTES || data_len > OBJECT_DATA_MAX_BYTES {
+            return None;
+        }
+        let name = &region[cursor + 2..cursor + 2 + name_len];
+        if !object_name_is_valid(name) {
+            return None;
+        }
+        *slot = (name, name_len);
+        cursor = end;
+    }
+    for index in 0..count {
+        for other in index + 1..count {
+            if names[index].0 == names[other].0 {
+                return None;
+            }
+        }
+    }
+    if region[cursor..].iter().any(|&byte| byte != 0) {
+        return None;
+    }
+    Some(cursor)
 }
 
 /// Why a sector is not a usable record.
@@ -196,13 +339,20 @@ pub fn generate_node_id(seed: u64) -> u64 {
 pub fn encode_record(record: &Record) -> [u8; SECTOR_BYTES] {
     let mut sector = [0u8; SECTOR_BYTES];
     sector[..8].copy_from_slice(RECORD_MAGIC);
-    sector[8..12].copy_from_slice(&RECORD_VERSION.to_le_bytes());
+    let version = if record.objects_len == 0 {
+        RECORD_VERSION
+    } else {
+        RECORD_VERSION_V3
+    };
+    sector[8..12].copy_from_slice(&version.to_le_bytes());
     sector[12..16].copy_from_slice(&(record.note_len as u32).to_le_bytes());
     sector[16..24].copy_from_slice(&record.seq.to_le_bytes());
     sector[24..32].copy_from_slice(&record.boot_count.to_le_bytes());
     sector[NODE_ID_OFFSET..NODE_ID_OFFSET + 8].copy_from_slice(&record.node_id.to_le_bytes());
     sector[NOTE_OFFSET..NOTE_OFFSET + record.note_len]
         .copy_from_slice(&record.note[..record.note_len]);
+    sector[OBJECTS_OFFSET..OBJECTS_OFFSET + record.objects_len]
+        .copy_from_slice(&record.objects[..record.objects_len]);
     let crc = sector_crc(&sector);
     sector[CRC_OFFSET..CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
     sector
@@ -224,17 +374,20 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
     if &sector[..8] == RECORD_MAGIC
         && version != RECORD_VERSION
         && version != RECORD_VERSION_V1
+        && version != RECORD_VERSION_V3
         && stored_crc == sector_crc(sector)
     {
         return (SlotClass::Unsupported, None);
     }
     if &sector[..8] != RECORD_MAGIC
-        || (version != RECORD_VERSION && version != RECORD_VERSION_V1)
+        || (version != RECORD_VERSION
+            && version != RECORD_VERSION_V1
+            && version != RECORD_VERSION_V3)
         || stored_crc != sector_crc(sector)
     {
         return (SlotClass::Corrupt, None);
     }
-    let node_id = if version == RECORD_VERSION {
+    let node_id = if version != RECORD_VERSION_V1 {
         u64::from_le_bytes([
             sector[NODE_ID_OFFSET],
             sector[NODE_ID_OFFSET + 1],
@@ -257,6 +410,21 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
         sector[24], sector[25], sector[26], sector[27], sector[28], sector[29], sector[30],
         sector[31],
     ]);
+    // FS-01: v1/v2 sectors keep a zero object region;
+    // v3 must carry a well-formed packed region and a
+    // node identity, exactly like v2.
+    let mut region = [0u8; OBJECT_REGION_BYTES];
+    region.copy_from_slice(&sector[OBJECTS_OFFSET..]);
+    let objects_len = if version == RECORD_VERSION_V3 {
+        match validate_object_region(&region) {
+            Some(used) => used,
+            None => return (SlotClass::Corrupt, None),
+        }
+    } else if region.iter().any(|&byte| byte != 0) {
+        return (SlotClass::Corrupt, None);
+    } else {
+        0
+    };
     if note_len > NOTE_MAX_BYTES
         || seq == 0
         || boot_count == 0
@@ -264,11 +432,10 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
         || sector[NOTE_OFFSET + note_len..CRC_OFFSET]
             .iter()
             .any(|&byte| byte != 0)
-        || (version == RECORD_VERSION && node_id == 0)
+        || (version != RECORD_VERSION_V1 && node_id == 0)
         || sector[CRC_OFFSET + 4..NODE_ID_OFFSET]
             .iter()
             .any(|&byte| byte != 0)
-        || sector[NODE_ID_OFFSET + 8..].iter().any(|&byte| byte != 0)
         || (version == RECORD_VERSION_V1
             && sector[NODE_ID_OFFSET..NODE_ID_OFFSET + 8]
                 .iter()
@@ -282,8 +449,11 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
         node_id,
         note_len,
         note: [0; NOTE_MAX_BYTES],
+        objects_len,
+        objects: [0; OBJECT_REGION_BYTES],
     };
     record.note[..note_len].copy_from_slice(&sector[NOTE_OFFSET..NOTE_OFFSET + note_len]);
+    record.objects[..objects_len].copy_from_slice(&region[..objects_len]);
     (SlotClass::Valid, Some(record))
 }
 
@@ -710,9 +880,123 @@ impl StoreState {
             node_id: self.record.node_id,
             note_len: note.len(),
             note: [0; NOTE_MAX_BYTES],
+            objects_len: self.record.objects_len,
+            objects: self.record.objects,
         };
         record.note[..note.len()].copy_from_slice(note);
         Some(record)
+    }
+
+    /// FS-01: the record to append for `fs put`
+    /// (create or replace one named object; data is
+    /// arbitrary bytes up to `OBJECT_DATA_MAX_BYTES`,
+    /// the operator surface supplies printable text).
+    /// Replacement keeps the object's list position.
+    /// Every refusal appends nothing.
+    pub fn fs_put_record(&self, name: &[u8], data: &[u8]) -> Result<Record, FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        if !object_name_is_valid(name) {
+            return Err(FsError::InvalidName);
+        }
+        if data.len() > OBJECT_DATA_MAX_BYTES {
+            return Err(FsError::InvalidData);
+        }
+        let existing = (0..self.record.object_count())
+            .find(|&index| self.record.object_at(index).map(|(n, _)| n) == Some(name));
+        let count = self.record.object_count();
+        if existing.is_none() && count >= MAX_OBJECTS {
+            return Err(FsError::Full);
+        }
+        // Rebuild the packed region with the new entry
+        // substituted (or appended) and check the total
+        // against the region capacity before committing
+        // to an append: capacity refusal is transactional.
+        let mut objects = [0u8; OBJECT_REGION_BYTES];
+        let new_count = if existing.is_some() { count } else { count + 1 };
+        objects[0] = new_count as u8;
+        let mut cursor = 1usize;
+        for index in 0..count {
+            let (entry_name, entry_data) = self.record.object_at(index).expect("validated");
+            let (entry_name, entry_data) = if Some(index) == existing {
+                (name, data)
+            } else {
+                (entry_name, entry_data)
+            };
+            let end = cursor + 2 + entry_name.len() + entry_data.len();
+            if end > OBJECT_REGION_BYTES {
+                return Err(FsError::Full);
+            }
+            objects[cursor] = entry_name.len() as u8;
+            objects[cursor + 1] = entry_data.len() as u8;
+            objects[cursor + 2..cursor + 2 + entry_name.len()].copy_from_slice(entry_name);
+            objects[cursor + 2 + entry_name.len()..end].copy_from_slice(entry_data);
+            cursor = end;
+        }
+        if existing.is_none() {
+            let end = cursor + 2 + name.len() + data.len();
+            if end > OBJECT_REGION_BYTES {
+                return Err(FsError::Full);
+            }
+            objects[cursor] = name.len() as u8;
+            objects[cursor + 1] = data.len() as u8;
+            objects[cursor + 2..cursor + 2 + name.len()].copy_from_slice(name);
+            objects[cursor + 2 + name.len()..end].copy_from_slice(data);
+            cursor = end;
+        }
+        Ok(Record {
+            seq: self.record.seq + 1,
+            objects_len: cursor,
+            objects,
+            ..self.record
+        })
+    }
+
+    /// FS-01: the record to append for `fs rm` (delete
+    /// one named object, compacting the packed region).
+    /// Deleting the last object returns the record to
+    /// v2 form. Every refusal appends nothing.
+    pub fn fs_delete_record(&self, name: &[u8]) -> Result<Record, FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        if !object_name_is_valid(name) {
+            return Err(FsError::InvalidName);
+        }
+        if self.record.object_get(name).is_none() {
+            return Err(FsError::NotFound);
+        }
+        let count = self.record.object_count();
+        if count == 1 {
+            return Ok(Record {
+                seq: self.record.seq + 1,
+                objects_len: 0,
+                objects: [0; OBJECT_REGION_BYTES],
+                ..self.record
+            });
+        }
+        let mut objects = [0u8; OBJECT_REGION_BYTES];
+        objects[0] = (count - 1) as u8;
+        let mut cursor = 1usize;
+        for index in 0..count {
+            let (entry_name, entry_data) = self.record.object_at(index).expect("validated");
+            if entry_name == name {
+                continue;
+            }
+            let end = cursor + 2 + entry_name.len() + entry_data.len();
+            objects[cursor] = entry_name.len() as u8;
+            objects[cursor + 1] = entry_data.len() as u8;
+            objects[cursor + 2..cursor + 2 + entry_name.len()].copy_from_slice(entry_name);
+            objects[cursor + 2 + entry_name.len()..end].copy_from_slice(entry_data);
+            cursor = end;
+        }
+        Ok(Record {
+            seq: self.record.seq + 1,
+            objects_len: cursor,
+            objects,
+            ..self.record
+        })
     }
 
     /// Commit an appended record after the device write and
@@ -735,6 +1019,8 @@ mod tests {
             node_id: 0x5a59_524f_5330_3031,
             note_len: note.len(),
             note: [0; NOTE_MAX_BYTES],
+            objects_len: 0,
+            objects: [0; OBJECT_REGION_BYTES],
         };
         out.note[..note.len()].copy_from_slice(note);
         out
@@ -1051,5 +1337,207 @@ mod tests {
         assert!(queue.submit_device(write, 16, true));
         assert_eq!(queue.complete(), Some(write));
         assert_eq!(queue.completed(), 1);
+    }
+    fn mounted_with_objects() -> (RamDisk, StoreState) {
+        // Fresh disk -> boot append -> two objects + note,
+        // each appended and flushed through the ramdisk.
+        let mut disk = RamDisk::new();
+        let mut state = StoreState::mount(&scan_slots(&disk.sectors));
+        let boot = state.boot_record_with_identity(0x1234);
+        assert!(disk.write_sector(state.next_slot as u64, &encode_record(&boot)));
+        assert!(disk.flush());
+        state.commit_append(boot);
+        for (name, data) in [
+            (b"alpha".as_slice(), b"one".as_slice()),
+            (b"beta.txt".as_slice(), b"two two".as_slice()),
+        ] {
+            let record = state.fs_put_record(name, data).expect("put");
+            assert!(disk.write_sector(state.next_slot as u64, &encode_record(&record)));
+            assert!(disk.flush());
+            state.commit_append(record);
+        }
+        let note = state.note_record(b"hello-zyros").expect("note");
+        assert!(disk.write_sector(state.next_slot as u64, &encode_record(&note)));
+        state.commit_append(note);
+        (disk, state)
+    }
+
+    #[test]
+    fn fs01_objects_round_trip_reboot_and_v2_compat() {
+        let (disk, state) = mounted_with_objects();
+        // Object-free records stay v2; object records are v3.
+        let version = |sector: &[u8; SECTOR_BYTES]| {
+            u32::from_le_bytes([sector[8], sector[9], sector[10], sector[11]])
+        };
+        assert_eq!(version(&disk.sectors[0]), RECORD_VERSION);
+        assert_eq!(version(&disk.sectors[1]), RECORD_VERSION_V3);
+        // Note append preserved the objects (whole-state).
+        assert_eq!(state.record.object_count(), 2);
+        assert_eq!(state.record.object_get(b"alpha"), Some(b"one".as_slice()));
+        // Reboot: remount from sectors, identity/note/objects
+        // together, boot append preserves all three.
+        let mut state = StoreState::mount(&scan_slots(&disk.sectors));
+        assert_eq!(state.mount_state, MountState::Healthy);
+        assert_eq!(
+            state.record.object_get(b"beta.txt"),
+            Some(b"two two".as_slice())
+        );
+        assert_eq!(state.record.note_bytes(), b"hello-zyros");
+        let boot = state.boot_record_with_identity(9999);
+        assert_eq!(boot.node_id, state.record.node_id);
+        assert_eq!(boot.object_count(), 2);
+        state.commit_append(boot);
+        // Replace keeps list position; delete compacts;
+        // deleting the last object returns to v2 encoding.
+        let replaced = state.fs_put_record(b"alpha", b"ONE!").expect("replace");
+        assert_eq!(
+            replaced.object_at(0),
+            Some((b"alpha".as_slice(), b"ONE!".as_slice()))
+        );
+        state.commit_append(replaced);
+        let deleted = state.fs_delete_record(b"alpha").expect("delete");
+        assert_eq!(deleted.object_count(), 1);
+        assert_eq!(
+            deleted.object_at(0).map(|(n, _)| n),
+            Some(b"beta.txt".as_slice())
+        );
+        state.commit_append(deleted);
+        let empty = state.fs_delete_record(b"beta.txt").expect("delete last");
+        assert_eq!(empty.objects_len, 0);
+        assert_eq!(version(&encode_record(&empty)), RECORD_VERSION);
+        assert_eq!(decode_sector(&encode_record(&empty)).1, Some(empty));
+    }
+
+    #[test]
+    fn fs01_torn_append_falls_back_and_corrupt_region_rejected() {
+        let (mut disk, state) = mounted_with_objects();
+        // Torn newest append (an fs put): last-good objects win.
+        let torn = state.fs_put_record(b"alpha", b"torn-value").expect("put");
+        disk.sectors[state.next_slot] = encode_record(&torn);
+        disk.sectors[state.next_slot][200] ^= 0xff;
+        let scan = scan_slots(&disk.sectors);
+        assert_eq!(scan.mount_state(), MountState::Degraded);
+        let recovered = StoreState::mount(&scan);
+        assert_eq!(
+            recovered.record.object_get(b"alpha"),
+            Some(b"one".as_slice())
+        );
+        assert_eq!(recovered.record.node_id, state.record.node_id);
+        // Malformed packed regions are corrupt even with a
+        // recomputed CRC: duplicate names, bad name, count
+        // over the bound, non-zero padding, v2 with objects,
+        // v3 without objects.
+        let good = encode_record(&state.record);
+        let recrc = |sector: &mut [u8; SECTOR_BYTES]| {
+            let crc = sector_crc(sector);
+            sector[CRC_OFFSET..CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
+        };
+        let mut dup = good;
+        let mut region = [0u8; OBJECT_REGION_BYTES];
+        region[0] = 2;
+        region[1] = 5;
+        region[2] = 1;
+        region[3..8].copy_from_slice(b"alpha");
+        region[8] = b'x';
+        region[9] = 5;
+        region[10] = 1;
+        region[11..16].copy_from_slice(b"alpha");
+        region[16] = b'y';
+        dup[OBJECTS_OFFSET..].copy_from_slice(&region);
+        recrc(&mut dup);
+        assert_eq!(decode_sector(&dup).0, SlotClass::Corrupt);
+        let mut bad_name = good;
+        bad_name[OBJECTS_OFFSET + 3] = b'A';
+        recrc(&mut bad_name);
+        assert_eq!(decode_sector(&bad_name).0, SlotClass::Corrupt);
+        let mut over_count = good;
+        over_count[OBJECTS_OFFSET] = (MAX_OBJECTS + 1) as u8;
+        recrc(&mut over_count);
+        assert_eq!(decode_sector(&over_count).0, SlotClass::Corrupt);
+        let mut padded = good;
+        padded[511] = 1;
+        recrc(&mut padded);
+        assert_eq!(decode_sector(&padded).0, SlotClass::Corrupt);
+        let mut v2_objects = good;
+        v2_objects[8..12].copy_from_slice(&RECORD_VERSION.to_le_bytes());
+        recrc(&mut v2_objects);
+        assert_eq!(decode_sector(&v2_objects).0, SlotClass::Corrupt);
+        let mut v3_empty = encode_record(&record(4, 2, b"hello-zyros"));
+        v3_empty[8..12].copy_from_slice(&RECORD_VERSION_V3.to_le_bytes());
+        recrc(&mut v3_empty);
+        assert_eq!(decode_sector(&v3_empty).0, SlotClass::Corrupt);
+    }
+
+    #[test]
+    fn fs01_capacity_name_data_and_recovery_refusals() {
+        let (_, mut state) = mounted_with_objects();
+        assert_eq!(state.fs_put_record(b"", b"x"), Err(FsError::InvalidName));
+        assert_eq!(
+            state.fs_put_record(b".hidden", b"x"),
+            Err(FsError::InvalidName)
+        );
+        assert_eq!(state.fs_put_record(b"a/b", b"x"), Err(FsError::InvalidName));
+        assert_eq!(
+            state.fs_put_record(b"Upper", b"x"),
+            Err(FsError::InvalidName)
+        );
+        assert_eq!(
+            state.fs_put_record(&[b'a'; OBJECT_NAME_MAX_BYTES + 1], b"x"),
+            Err(FsError::InvalidName)
+        );
+        assert_eq!(
+            state.fs_put_record(b"big", &[0u8; OBJECT_DATA_MAX_BYTES + 1]),
+            Err(FsError::InvalidData)
+        );
+        assert_eq!(state.fs_delete_record(b"missing"), Err(FsError::NotFound));
+        // Binary data is legal at the model/API layer.
+        let binary = state
+            .fs_put_record(b"bin", &[0, 1, 2, 255])
+            .expect("binary");
+        assert_eq!(binary.object_get(b"bin"), Some([0, 1, 2, 255].as_slice()));
+        // Count capacity: 8 objects fit, the 9th is Full,
+        // replacing an existing one still works.
+        let mut full = StoreState::mount(&scan_slots(&[[0u8; SECTOR_BYTES]; SLOT_COUNT]));
+        let boot = full.boot_record_with_identity(7);
+        full.commit_append(boot);
+        for index in 0..MAX_OBJECTS {
+            let name = [b'o', b'0' + index as u8];
+            let record = full.fs_put_record(&name, b"v").expect("fill");
+            full.commit_append(record);
+        }
+        assert_eq!(full.fs_put_record(b"o9", b"v"), Err(FsError::Full));
+        assert!(full.fs_put_record(b"o0", b"w").is_ok());
+        // Region capacity: two 192-byte objects plus names
+        // exceed 404 packed bytes; the second is Full and
+        // nothing was appended (state unchanged).
+        let mut region_full = StoreState::mount(&scan_slots(&[[0u8; SECTOR_BYTES]; SLOT_COUNT]));
+        let boot = region_full.boot_record_with_identity(7);
+        region_full.commit_append(boot);
+        let first = region_full
+            .fs_put_record(b"aaaaaaaaaaaaaaaa", &[b'x'; OBJECT_DATA_MAX_BYTES])
+            .expect("first big");
+        region_full.commit_append(first);
+        let before = region_full.record;
+        assert_eq!(
+            region_full.fs_put_record(b"bbbbbbbbbbbbbbbb", &[b'y'; OBJECT_DATA_MAX_BYTES]),
+            Err(FsError::Full)
+        );
+        assert_eq!(region_full.record, before);
+        // Recovery mounts refuse fs mutation classed and
+        // never mint identity (FIX-02 preserved): corrupt,
+        // unsupported, read-only (incl. REC-01 degradation).
+        let mut corrupt = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        corrupt[0] = encode_record(&state.record);
+        corrupt[0][40] ^= 0xff;
+        let recovery = StoreState::mount(&scan_slots(&corrupt));
+        assert_eq!(recovery.mount_state, MountState::Corrupt);
+        assert_eq!(recovery.fs_put_record(b"a", b"x"), Err(FsError::ReadOnly));
+        assert_eq!(recovery.fs_delete_record(b"a"), Err(FsError::ReadOnly));
+        assert_eq!(recovery.boot_record_with_identity(7).node_id, 0);
+        state.note_io_failure();
+        assert_eq!(state.mount_state, MountState::ReadOnly);
+        assert_eq!(state.fs_put_record(b"a", b"x"), Err(FsError::ReadOnly));
+        // Reads still serve last-good objects read-only.
+        assert_eq!(state.record.object_get(b"alpha"), Some(b"one".as_slice()));
     }
 }

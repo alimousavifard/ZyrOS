@@ -1,11 +1,11 @@
 # ADR-117: Module split and performance regression gate (ARCH-01 + PERF-12)
 
-Status: ARCH-01 + PERF-12 candidate pending exact-commit
-CI (34 profiles, version stays `0.2.0`). USR-01 is
-accepted: merged to `main` as `e6ac6e8`. This package is
-based on `e6ac6e8` and bundles that acceptance record
-(decisions index, STATUS, CHANGELOG, ADR-116 status
-line).
+Status: ARCH-01 + PERF-12 accepted: merged to
+`main` as `f6c047a` (34 profiles, version `0.2.0`).
+USR-01 is accepted: merged to `main` as `e6ac6e8`.
+This package was based on `e6ac6e8` and bundled that
+acceptance record (decisions index, STATUS,
+CHANGELOG, ADR-116 status line).
 
 ## Context
 
