@@ -15,7 +15,7 @@
 
 use core::arch::asm;
 use core::panic::PanicInfo;
-use core::ptr::{addr_of, addr_of_mut};
+use core::ptr::{addr_of, addr_of_mut, read_volatile};
 
 /// Heartbeat frame, in the RW segment because syscall
 /// copy-in requires a writable NX leaf.
@@ -24,6 +24,10 @@ static mut FRAME: [u8; 8] = [0; 8];
 /// Console-in channel: the heartbeat channel the
 /// supervisor grant (`grant_send(CHAN_CONSOLE_IN)`) names.
 const CHAN_CONSOLE_IN: u64 = 1;
+/// Data-page slots the loader publishes for every process:
+/// magic at `DATA_VA`, pid at `DATA_VA + 8` (as the blob
+/// checked before its heartbeat).
+const DATA_VA: u64 = 0x401000;
 const HEARTBEAT_TAG: u8 = 0xb0;
 
 #[panic_handler]
@@ -65,11 +69,22 @@ unsafe fn exit(code: u64) -> ! {
 }
 
 #[no_mangle]
-pub extern "C" fn _start(pid: u64, _magic: u64) -> ! {
+pub extern "C" fn _start(pid: u64, magic: u64) -> ! {
     // SAFETY: single-threaded ring-3 entry; FRAME is this
     // process's own RW page and the syscall copies from it
     // synchronously.
     unsafe {
+        // Blob parity (PERF-10): verify the loader-published
+        // magic/pid and getpid before the heartbeat, so the
+        // migration keeps the exact syscall/resume accounting
+        // the validation totals pin.
+        if magic == 0
+            || read_volatile(DATA_VA as *const u64) != magic
+            || read_volatile((DATA_VA + 8) as *const u64) != pid
+            || syscall(zyros_abi::SYS_GETPID, 0, 0, 0) != pid
+        {
+            exit(94);
+        }
         let frame = addr_of_mut!(FRAME);
         (*frame)[0] = HEARTBEAT_TAG;
         (*frame)[1] = pid as u8;
