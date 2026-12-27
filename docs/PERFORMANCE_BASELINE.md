@@ -151,3 +151,21 @@ No-NIC validation demo completes locally;
 present-NIC still reaches the local cap at the net
 phase as on the base, so no present-NIC local total
 is claimed.
+
+## PERF-12 regression gate (ADR-117)
+
+`scripts/perf_gate.py` parses `[RT-PERF]`/`[RT-PHASE]`
+from one boot log and fails loudly when a gated metric
+exceeds `docs/perf-baseline.json`. Calibrated
+2026-12-27 on local QEMU 8.2.2, three runs per
+scenario: validation (no-NIC demo) dispatches 573-574,
+console dispatches 398-399, trace bytes 98,610 exact,
+ticks 602-607; production (serial script) dispatches
+729 exact, console dispatches 18 exact, trace bytes
+47,726 exact, console tick 10-12. Count metrics carry
+~10% headroom (ring drains ~25%); tick metrics gate
+only at the PERF-05 phase budgets / 1024 tick cap / a
+generous production console bound, and production
+total ticks are not gated (scripted idle dominates).
+Local/manual until CI wiring; recalibrate on the CI
+runner class first (ADR-117).

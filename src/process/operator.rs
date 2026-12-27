@@ -1,0 +1,468 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! NV-06/NV-07 operator command parsing and node health/status line formatting (ARCH-01 split of `process.rs`; behavior unchanged).
+//!
+//! Declared from `src/process.rs` with `#[path]` and
+//! re-exported at the process root, so the standalone
+//! `MODEL=src/process.rs` host steps and every caller
+//! path (`crate::process::...`) are unchanged.
+use super::*;
+
+/// NV-06/NV-07 operator commands (ADR-091/092). Init is the
+/// operator shell: it parks in `opcmd` for one console line,
+/// this pure model parses the line, and init executes the
+/// command with the existing spawn/wait/svc_status/write
+/// machinery plus the kill/power/store syscalls. NV-07 adds
+/// `write note <text>` and `read note` over the tiny
+/// persistent filesystem.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperatorCommand {
+    Help,
+    Health,
+    Status,
+    Spawn,
+    Kill,
+    Reboot,
+    Shutdown,
+    WriteNote,
+    ReadNote,
+    NetStatus,
+    Ping,
+    KillNet,
+    Udp,
+    /// SVC-01 operator lifecycle control of any table
+    /// service: `svc start|stop|restart
+    /// <fault|ok|once|net|kill>`. AD-08 wired only
+    /// netsvc (codes 14/15/16, kept exact); the other
+    /// services take codes 17..=28 in
+    /// fault/ok/once/kill order. The supervisor model
+    /// decides legality (validation-only services are
+    /// refused `policy-never` operationally); init
+    /// executes the accepted intent.
+    SvcControl {
+        op: ServiceControlOp,
+        service: u64,
+    },
+    /// FIX-08 (ADR-113): a net request (`net status`,
+    /// `ping`, `udp`, `kill net`) while netsvc is not
+    /// running. The kernel maps the parsed command to
+    /// this code from live supervisor state, so init
+    /// replies `net: stopped` instead of sending a
+    /// request nobody will answer.
+    NetStopped,
+    Unknown,
+    Empty,
+}
+
+impl OperatorCommand {
+    /// Code returned by `opcmd` for a known command; unknown
+    /// and empty lines return -EINVAL at the guest boundary.
+    pub const fn code(self) -> u64 {
+        match self {
+            Self::Help => 1,
+            Self::Health => 9,
+            Self::Status => 2,
+            Self::Spawn => 3,
+            Self::Kill => 4,
+            Self::Reboot => 5,
+            Self::Shutdown => 6,
+            Self::WriteNote => 7,
+            Self::ReadNote => 8,
+            Self::NetStatus => 10,
+            Self::Ping => 11,
+            Self::KillNet => 12,
+            Self::Udp => 13,
+            Self::SvcControl { op, service } => {
+                // Net keeps its AD-08 codes 14/15/16;
+                // fault/ok/once/kill follow in blocks
+                // of three (start/stop/restart).
+                let base = match service {
+                    4 => 14,
+                    1 => 17,
+                    2 => 20,
+                    3 => 23,
+                    5 => 26,
+                    _ => 0,
+                };
+                if base == 0 {
+                    0
+                } else {
+                    base + match op {
+                        ServiceControlOp::Start => 0,
+                        ServiceControlOp::Stop => 1,
+                        ServiceControlOp::Restart => 2,
+                    }
+                }
+            }
+            Self::NetStopped => 29,
+            Self::Unknown | Self::Empty => 0,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Help => "help",
+            Self::Health => "health",
+            Self::Status => "status",
+            Self::Spawn => "spawn",
+            Self::Kill => "kill",
+            Self::Reboot => "reboot",
+            Self::Shutdown => "shutdown",
+            Self::WriteNote => "write-note",
+            Self::ReadNote => "read-note",
+            Self::NetStatus => "net-status",
+            Self::Ping => "ping",
+            Self::KillNet => "kill-net",
+            Self::Udp => "udp",
+            Self::SvcControl { op, service } => match (service, op) {
+                (1, ServiceControlOp::Start) => "svc-start-fault",
+                (1, ServiceControlOp::Stop) => "svc-stop-fault",
+                (1, ServiceControlOp::Restart) => "svc-restart-fault",
+                (2, ServiceControlOp::Start) => "svc-start-ok",
+                (2, ServiceControlOp::Stop) => "svc-stop-ok",
+                (2, ServiceControlOp::Restart) => "svc-restart-ok",
+                (3, ServiceControlOp::Start) => "svc-start-once",
+                (3, ServiceControlOp::Stop) => "svc-stop-once",
+                (3, ServiceControlOp::Restart) => "svc-restart-once",
+                (4, ServiceControlOp::Start) => "svc-start-net",
+                (4, ServiceControlOp::Stop) => "svc-stop-net",
+                (4, ServiceControlOp::Restart) => "svc-restart-net",
+                (5, ServiceControlOp::Start) => "svc-start-kill",
+                (5, ServiceControlOp::Stop) => "svc-stop-kill",
+                (5, ServiceControlOp::Restart) => "svc-restart-kill",
+                _ => "svc-control-unknown",
+            },
+            Self::NetStopped => "net-stopped",
+            Self::Unknown => "unknown",
+            Self::Empty => "empty",
+        }
+    }
+
+    pub const fn is_known(self) -> bool {
+        !matches!(self, Self::Unknown | Self::Empty)
+    }
+}
+
+/// The note text of a `write note <text>` line, if the line
+/// is exactly that shape with a bounded printable note
+/// (the storage model's note contract, duplicated here so
+/// this model stays standalone). Leading/trailing spaces
+/// around the whole line are ignored by the caller shape:
+/// this helper takes the already-trimmed line.
+pub fn note_text(line: &[u8]) -> Option<&[u8]> {
+    let text = line.strip_prefix(b"write note ".as_slice())?;
+    if text.is_empty()
+        || text.len() > 64
+        || !text.iter().all(|&byte| (0x20..=0x7e).contains(&byte))
+        || text.first() == Some(&b' ')
+        || text.last() == Some(&b' ')
+    {
+        return None;
+    }
+    Some(text)
+}
+
+/// The IPv4 target of a `ping <a.b.c.d>` line, if the line
+/// is exactly that shape: four decimal octets, 1-3 digits
+/// each, no leading zeros unless the octet is exactly `0`,
+/// each at most 255. Takes the already-trimmed line.
+pub fn ping_target(line: &[u8]) -> Option<[u8; 4]> {
+    let rest = line.strip_prefix(b"ping ".as_slice())?;
+    let mut target = [0u8; 4];
+    let mut parts = rest.split(|&byte| byte == b'.');
+    for octet in target.iter_mut() {
+        let part = parts.next()?;
+        if part.is_empty()
+            || part.len() > 3
+            || !part.iter().all(|byte| byte.is_ascii_digit())
+            || (part.len() > 1 && part[0] == b'0')
+        {
+            return None;
+        }
+        let mut value = 0u32;
+        for &byte in part {
+            value = value * 10 + u32::from(byte - b'0');
+        }
+        if value > 255 {
+            return None;
+        }
+        *octet = value as u8;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(target)
+}
+
+/// Parse one completed console line. Leading/trailing ASCII
+/// spaces are ignored; the command must match exactly
+/// (`spawn` runs the ELF workload, `kill` runs the waiter
+/// kill demo, `write note <text>` / `read note` are the
+/// NV-07 storage commands, `net status` / `ping <ipv4>` /
+/// `kill net` are the NW-03 net commands, `udp` is
+/// the NW-04 UDP echo command). Anything else
+/// is `Unknown`.
+pub fn operator_line(line: &[u8]) -> &[u8] {
+    let mut start = 0;
+    let mut end = line.len();
+    while start < end && line[start] == b' ' {
+        start += 1;
+    }
+    while end > start && line[end - 1] == b' ' {
+        end -= 1;
+    }
+    &line[start..end]
+}
+
+const fn svc_command(op: ServiceControlOp, service: u64) -> OperatorCommand {
+    OperatorCommand::SvcControl { op, service }
+}
+
+pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
+    let trimmed = operator_line(line);
+    match trimmed {
+        b"" => OperatorCommand::Empty,
+        b"help" => OperatorCommand::Help,
+        b"health" => OperatorCommand::Health,
+        b"status" => OperatorCommand::Status,
+        b"spawn" => OperatorCommand::Spawn,
+        b"kill" => OperatorCommand::Kill,
+        b"reboot" => OperatorCommand::Reboot,
+        b"shutdown" => OperatorCommand::Shutdown,
+        b"read note" => OperatorCommand::ReadNote,
+        b"net status" => OperatorCommand::NetStatus,
+        b"kill net" => OperatorCommand::KillNet,
+        b"udp" => OperatorCommand::Udp,
+        b"svc start fault" => svc_command(ServiceControlOp::Start, 1),
+        b"svc stop fault" => svc_command(ServiceControlOp::Stop, 1),
+        b"svc restart fault" => svc_command(ServiceControlOp::Restart, 1),
+        b"svc start ok" => svc_command(ServiceControlOp::Start, 2),
+        b"svc stop ok" => svc_command(ServiceControlOp::Stop, 2),
+        b"svc restart ok" => svc_command(ServiceControlOp::Restart, 2),
+        b"svc start once" => svc_command(ServiceControlOp::Start, 3),
+        b"svc stop once" => svc_command(ServiceControlOp::Stop, 3),
+        b"svc restart once" => svc_command(ServiceControlOp::Restart, 3),
+        b"svc start net" => svc_command(ServiceControlOp::Start, 4),
+        b"svc stop net" => svc_command(ServiceControlOp::Stop, 4),
+        b"svc restart net" => svc_command(ServiceControlOp::Restart, 4),
+        b"svc start kill" => svc_command(ServiceControlOp::Start, 5),
+        b"svc stop kill" => svc_command(ServiceControlOp::Stop, 5),
+        b"svc restart kill" => svc_command(ServiceControlOp::Restart, 5),
+        _ if ping_target(trimmed).is_some() => OperatorCommand::Ping,
+        _ if note_text(trimmed).is_some() => OperatorCommand::WriteNote,
+        _ => OperatorCommand::Unknown,
+    }
+}
+
+/// FIX-05 (ADR-113): bounded node-line builder. The
+/// 256-byte frame is provably sufficient and truncation
+/// is impossible for supervisor-reachable values: full
+/// 64-bit boot/uptime/RAM digits plus restart counts
+/// bounded by the service table (max 3) and the longest
+/// state/cause names stay under 180 bytes for both the
+/// health and status lines (host tests pin the extremes).
+struct NodeLine {
+    out: [u8; NODE_LINE_BYTES],
+    len: usize,
+}
+
+impl NodeLine {
+    fn new() -> Self {
+        Self {
+            out: [0u8; NODE_LINE_BYTES],
+            len: 0,
+        }
+    }
+    fn push(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            if self.len < NODE_LINE_BYTES {
+                self.out[self.len] = byte;
+                self.len += 1;
+            }
+        }
+    }
+    fn push_hex16(&mut self, value: u64) {
+        for shift in (0..16).rev() {
+            let digit = ((value >> (shift * 4)) & 0xf) as u8;
+            self.push(&[if digit < 10 {
+                b'0' + digit
+            } else {
+                b'a' + digit - 10
+            }]);
+        }
+    }
+    // FIX-04 (ADR-108): `width` is a minimum, never a
+    // modulus; the full 64-bit decimal value is emitted.
+    fn push_padded(&mut self, value: u64, width: usize) {
+        let mut digits = [0u8; 20];
+        let mut count = 0usize;
+        let mut rest = value;
+        loop {
+            digits[count] = b'0' + (rest % 10) as u8;
+            count += 1;
+            rest /= 10;
+            if rest == 0 {
+                break;
+            }
+        }
+        for _ in count..width {
+            self.push(b"0");
+        }
+        for index in (0..count).rev() {
+            self.push(&[digits[index]]);
+        }
+    }
+    fn finish(self) -> ([u8; NODE_LINE_BYTES], usize) {
+        (self.out, self.len)
+    }
+}
+
+/// Format the NV-08 node health line; returns the line
+/// and its variable length. Fixed minimum-width numeric
+/// fields keep the demo shape exact (127 bytes) while
+/// long uptime/boot/RAM values print in full (FIX-04)
+/// and init accepts and writes the whole line (FIX-05).
+/// Service states/restarts are in table order,
+/// abbreviated (idle/run/back/stop/fail/stpg). Inventory
+/// is the discovered single BSP, Buddy RAM frames and
+/// the devices the node actually uses (virtio-blk store,
+/// COM1 console, LAPIC timer, `net1`/`net0` NIC class).
+pub fn format_health_line(
+    node_id: u64,
+    boot_count: u64,
+    uptime_ticks: u64,
+    services: [(ServiceState, u64); SERVICE_TABLE.len()],
+    ram_frames: u64,
+    net_present: bool,
+) -> ([u8; NODE_LINE_BYTES], usize) {
+    let mut line = NodeLine::new();
+    line.push(b"health: id=");
+    line.push_hex16(node_id);
+    line.push(b" boot=");
+    line.push_padded(boot_count, 4);
+    line.push(b" up=");
+    line.push_padded(uptime_ticks, 6);
+    line.push(b" svc=");
+    for (index, (state, restarts)) in services.iter().enumerate() {
+        if index > 0 {
+            line.push(b",");
+        }
+        line.push(match state {
+            ServiceState::Idle => b"idle".as_slice(),
+            ServiceState::Running => b"run".as_slice(),
+            ServiceState::Backoff => b"back".as_slice(),
+            ServiceState::Stopped => b"stop".as_slice(),
+            ServiceState::Failed => b"fail".as_slice(),
+            ServiceState::Stopping => b"stpg".as_slice(),
+        });
+        line.push(b"/");
+        line.push_padded(*restarts, 1);
+    }
+    line.push(b" cpu=1 ram=");
+    line.push_padded(ram_frames, 6);
+    line.push(if net_present {
+        b" dev=blk,com1,lapic,net1\n".as_slice()
+    } else {
+        b" dev=blk,com1,lapic,net0\n".as_slice()
+    });
+    line.finish()
+}
+
+/// FIX-08 (ADR-113): dynamic supervisor status line,
+/// generated from live state at the call: per service
+/// `name=state/restarts/last-cause` in table order with
+/// short operator names (fault/ok/once/net/kill). This
+/// replaces the static template that claimed netsvc was
+/// running even after `svc stop net`.
+pub fn format_status_line(
+    services: [(ServiceState, u64, FailureClass); SERVICE_TABLE.len()],
+) -> ([u8; NODE_LINE_BYTES], usize) {
+    const NAMES: [&[u8]; SERVICE_TABLE.len()] = [b"fault", b"ok", b"once", b"net", b"kill"];
+    let mut line = NodeLine::new();
+    line.push(b"status:");
+    for (index, (state, restarts, last)) in services.iter().enumerate() {
+        line.push(b" ");
+        line.push(NAMES[index]);
+        line.push(b"=");
+        line.push(state.as_str().as_bytes());
+        line.push(b"/");
+        line.push_padded(*restarts, 1);
+        line.push(b"/");
+        line.push(last.as_str().as_bytes());
+    }
+    line.push(b"\n");
+    line.finish()
+}
+
+/// Operator-phase accounting: exact command counts and the
+/// single recorded power request. A power request is final:
+/// no further command is accepted after `shutdown`/`reboot`
+/// is recorded, and a second power request is refused.
+pub struct OperatorState {
+    commands: u64,
+    unknown: u64,
+    kills: u64,
+    power: Option<u64>,
+}
+
+impl Default for OperatorState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OperatorState {
+    pub const fn new() -> Self {
+        Self {
+            commands: 0,
+            unknown: 0,
+            kills: 0,
+            power: None,
+        }
+    }
+
+    pub fn commands(&self) -> u64 {
+        self.commands
+    }
+
+    pub fn unknown(&self) -> u64 {
+        self.unknown
+    }
+
+    pub fn kills(&self) -> u64 {
+        self.kills
+    }
+
+    pub fn power(&self) -> Option<u64> {
+        self.power
+    }
+
+    /// Record one delivered command line. Returns false when
+    /// a power request is already recorded (the line is not
+    /// counted; the guest fails closed instead of executing
+    /// past shutdown).
+    pub fn note_command(&mut self, command: OperatorCommand) -> bool {
+        if self.power.is_some() {
+            return false;
+        }
+        self.commands += 1;
+        if !command.is_known() {
+            self.unknown += 1;
+        }
+        true
+    }
+
+    /// Record one delivered operator kill.
+    pub fn note_kill(&mut self) {
+        self.kills += 1;
+    }
+
+    /// Record the power request (`POWER_SHUTDOWN` or
+    /// `POWER_REBOOT`). False when one is already recorded.
+    pub fn note_power(&mut self, request: u64) -> bool {
+        if self.power.is_some() || !matches!(request, POWER_REBOOT | POWER_SHUTDOWN) {
+            return false;
+        }
+        self.power = Some(request);
+        true
+    }
+}

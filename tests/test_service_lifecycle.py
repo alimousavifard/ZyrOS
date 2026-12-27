@@ -21,7 +21,7 @@ def read(path):
 class ServiceLifecycleAuditTests(unittest.TestCase):
     def test_heartbeat_period_matches_kernel_window(self):
         userspace = read("userspace/oksvc/src/main.rs")
-        process = read("src/process.rs")
+        process = read("src/process/supervisor.rs")
         period = re.search(
             r"const HEARTBEAT_PERIOD_TICKS: u64 = (\d+);", userspace)
         kernel = re.search(
@@ -43,18 +43,19 @@ class ServiceLifecycleAuditTests(unittest.TestCase):
         self.assertTrue("exit(0)" not in userspace, "exit(0)")
 
     def test_stop_timeout_and_backoff_cap_in_table(self):
-        process = read("src/process.rs")
+        process = read("src/process/supervisor.rs")
         self.assertEqual(
             len(re.findall(r"stop_timeout_ticks: 64", process)), 5)
         self.assertTrue("max_backoff_ticks: 32" in process, "max_backoff_ticks: 32")
         self.assertTrue("pub const fn effective_backoff_ticks" in process, "pub const fn effective_backoff_ticks")
         self.assertTrue("pub fn stop_escalation" in process, "pub fn stop_escalation")
-        guest = read("src/execution/unified_guest/mod.rs")
+        guest = read("src/execution/unified_guest/recovery.rs")
         self.assertTrue("[RT-SVC-STOP-TIMEOUT]" in guest, "[RT-SVC-STOP-TIMEOUT]")
-        self.assertTrue("with_context(svc_stop_escalation_check)" in guest, "with_context(svc_stop_escalation_check)")
+        dispatcher = read("src/execution/unified_guest/dispatcher.rs")
+        self.assertTrue("with_context(svc_stop_escalation_check)" in dispatcher, "with_context(svc_stop_escalation_check)")
 
     def test_operator_commands_all_services(self):
-        process = read("src/process.rs")
+        process = read("src/process/operator.rs")
         for name in ("fault", "ok", "once", "net", "kill"):
             for op in ("start", "stop", "restart"):
                 self.assertTrue(f'b"svc {op} {name}"' in process, f'b"svc {op} {name}"')
@@ -71,7 +72,7 @@ class ServiceLifecycleAuditTests(unittest.TestCase):
         self.assertIn("[SVC_KILL, SVC_NET, SVC_OK]", stop_all[:200])
 
     def test_shutdown_order_generic(self):
-        process = read("src/process.rs")
+        process = read("src/process/supervisor.rs")
         self.assertTrue("pub fn shutdown_order" in process, "pub fn shutdown_order")
         syscall = read("src/execution/unified_guest/syscall.rs")
         self.assertTrue("shutdown_order()" in syscall, "shutdown_order()")

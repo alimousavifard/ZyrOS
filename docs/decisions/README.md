@@ -115,4 +115,5 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.
 | [115](ADR-115-error-recovery-completion.md) | Error recovery completion: stall auto-restart, storage/device I/O degradation to read-only, contained console/net-recv/kill refusals, ABI v0.14 EIO | REC-01 accepted (merged `46e8e1a`, version 0.2.0) |
-| [116](ADR-116-rust-init-userspace.md) | Rust init in userspace: pid 1 as image 13 loaded through the ELF quota path, ABI v0.15 boot-flags slot, typed SDK init-only wrappers, blob removed | USR-01 candidate pending exact-commit CI |
+| [116](ADR-116-rust-init-userspace.md) | Rust init in userspace: pid 1 as image 13 loaded through the ELF quota path, ABI v0.15 boot-flags slot, typed SDK init-only wrappers, blob removed | USR-01 accepted (merged `e6ac6e8`, version 0.2.0) |
+| [117](ADR-117-arch-split-perf-gate.md) | Module split (process/unified_guest submodules, behavior-preserving) and PERF-12 performance regression gate over calibrated [RT-PERF]/[RT-PHASE] counts | ARCH-01 + PERF-12 candidate pending exact-commit CI |

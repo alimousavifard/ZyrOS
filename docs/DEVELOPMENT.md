@@ -186,6 +186,18 @@ are not substitutes for the full CI workflow, ISO generation, all nine QEMU
 profiles, dependency governance or exact-commit acceptance. Keep all mandatory
 security and correctness gates in CI.
 
+After a QEMU boot, the PERF-12 regression gate (ADR-117)
+compares the log's `[RT-PERF]`/`[RT-PHASE]` count metrics
+against `docs/perf-baseline.json`:
+
+```bash
+python3 scripts/perf_gate.py build/qemu-normal-serial.log  # validation demo
+python3 scripts/perf_gate.py build/runtime-serial.log      # serial production
+```
+
+It is local/manual until wired into CI; thresholds were
+calibrated on one host's QEMU (see the baseline file).
+
 The `kernel` mode also runs `scripts/resource_workspace_inventory.py` against
 the complete `nm` symbol output and `docs/resource-workspaces.json`. The
 inventory checks registered capacities and rejects unregistered BSS/data

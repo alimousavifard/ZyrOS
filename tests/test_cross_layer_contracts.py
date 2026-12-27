@@ -49,7 +49,8 @@ def abi_consts():
 
 def service_table():
     """(id, name) pairs from SERVICE_TABLE, in table order."""
-    process = read("src/process.rs")
+    # ARCH-01: service table lives in the supervisor submodule.
+    process = read("src/process/supervisor.rs")
     table = segment(process, "pub const SERVICE_TABLE", "\n];")
     return [(int(svc_id), name) for svc_id, name in
             re.findall(r'id: (\d+),\s*\n\s*name: "(\w+)"', table)]
@@ -170,7 +171,7 @@ class KernelInitContractTests(unittest.TestCase):
         # The kernel publishes the flags word in init's
         # data page, demo bit from the scenario; init
         # reads exactly that slot through the SDK.
-        guest = read("src/execution/unified_guest/mod.rs")
+        guest = read("src/execution/unified_guest/production.rs")
         self.assertIn("INIT_BOOT_FLAGS_OFFSET,", guest)
         self.assertIn(
             "if validation { INIT_BOOT_FLAG_DEMO } else { 0 }", guest)
@@ -196,7 +197,8 @@ class KernelInitContractTests(unittest.TestCase):
         self.assertEqual(image, 13)
         # Absent from the spawnable set: spawn(13) is
         # -ENOENT, init can never spawn a second init.
-        check = segment(process, "pub fn check_spawn",
+        check = segment(read("src/process/spawn.rs"),
+                        "pub fn check_spawn",
                         "pub fn commit_spawn")
         self.assertNotIn("IMAGE_INIT", check)
         # The guest resolves image 13 to the embedded
@@ -204,7 +206,7 @@ class KernelInitContractTests(unittest.TestCase):
         # under the per-process frame quota at boot.
         guest_mod = read("src/execution/mod.rs")
         self.assertIn("IMAGE_INIT => Some(INIT_ELF)", guest_mod)
-        guest = read("src/execution/unified_guest/mod.rs")
+        guest = read("src/execution/unified_guest/production.rs")
         self.assertIn("image_elf_bytes(IMAGE_INIT)", guest)
         self.assertIn("init_elf.child_frames() > PROCESS_FRAME_QUOTA",
                       guest)
@@ -215,7 +217,7 @@ class SupervisorInitContractTests(unittest.TestCase):
         table = service_table()
         self.assertEqual([svc_id for svc_id, _ in table],
                          list(range(1, len(table) + 1)))
-        process = read("src/process.rs")
+        process = read("src/process/operator.rs")
         status = segment(process, "pub fn format_status_line",
                          "pub struct OperatorState")
         names = re.findall(r'b"(\w+)"',
@@ -239,7 +241,7 @@ class SupervisorInitContractTests(unittest.TestCase):
                                  (op.capitalize(), svc_id))
 
     def test_svc_operator_codes_match_init_dispatch(self):
-        process = read("src/process.rs")
+        process = read("src/process/operator.rs")
         code = segment(process, "Self::SvcControl { op, service } => {",
                        "Self::NetStopped")
         bases = {int(svc): int(base) for svc, base in
@@ -294,7 +296,7 @@ class SupervisorInitContractTests(unittest.TestCase):
         # constants, byte-exact with the blob-era
         # kernel-written slots. The kernel no longer
         # writes reply strings into init's data page.
-        guest = read("src/execution/unified_guest/mod.rs")
+        guest = read("src/execution/unified_guest/production.rs")
         for text in ("unknown command", "note: refused",
                      "svc stop net: stopped", "net: stopped"):
             self.assertNotIn(text, guest)
@@ -437,7 +439,7 @@ class StorageNodeContractTests(unittest.TestCase):
         # The one boot-append call site sits inside the
         # writable guard, and the generated flag the node
         # reports is the same conjunction.
-        guest = read("src/execution/unified_guest/mod.rs")
+        guest = read("src/execution/unified_guest/production.rs")
         self.assertIn(
             "let node_id_generated = store_state.writable() "
             "&& !store_state.has_node_id();", guest)

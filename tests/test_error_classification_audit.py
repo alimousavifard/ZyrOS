@@ -112,8 +112,12 @@ class AuditTests(unittest.TestCase):
     def test_contained_sites_no_longer_halt(self):
         console = (ROOT / "src/execution/unified_guest/console.rs"
                    ).read_text(encoding="utf-8")
-        guest = (ROOT / "src/execution/unified_guest/mod.rs"
-                 ).read_text(encoding="utf-8")
+        # ARCH-01: guest code is split across submodules;
+        # audit the whole unified_guest directory.
+        guest = "\n".join(
+            path.read_text(encoding="utf-8")
+            for path in sorted(
+                (ROOT / "src/execution/unified_guest").glob("*.rs")))
         self.assertNotIn('fail("console-echo"', console)
         # Only the wake state error still halts (below).
         self.assertEqual(console.count('fail("opcmd"'), 1)

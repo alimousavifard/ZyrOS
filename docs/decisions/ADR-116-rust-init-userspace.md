@@ -1,11 +1,9 @@
 # ADR-116: Rust init in userspace (USR-01)
 
-Status: USR-01 candidate pending exact-commit CI
-(34 profiles, version stays `0.2.0`). REC-01 is
-accepted: merged to `main` as `46e8e1a`. This package
-is based on `46e8e1a` and bundles that acceptance
-record (decisions index, STATUS, CHANGELOG, ADR-115
-status line).
+Status: USR-01 accepted: merged to `main` as
+`e6ac6e8` (34 profiles, version `0.2.0`). REC-01 was
+accepted at `46e8e1a`; this package bundled that
+acceptance record.
 
 ## Context
 
