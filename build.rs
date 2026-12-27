@@ -26,8 +26,9 @@ fn feature(name: &str) -> bool {
     std::env::var_os(format!("CARGO_FEATURE_{name}")).is_some()
 }
 
-/// Build `userspace/hello` and export the ELF path as
-/// `ZYROS_HELLO_ELF` for `include_bytes!` in the guest.
+/// Build the userspace workspace and export each ELF
+/// path (`ZYROS_HELLO_ELF` etc.) for `include_bytes!`
+/// in the guest.
 fn build_userspace() {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     for relative in [
@@ -45,6 +46,10 @@ fn build_userspace() {
         "userspace/netsvc/build.rs",
         "userspace/netsvc/linker.ld",
         "userspace/netsvc/src/main.rs",
+        "userspace/init/Cargo.toml",
+        "userspace/init/build.rs",
+        "userspace/init/linker.ld",
+        "userspace/init/src/main.rs",
         "crates/zyros-abi/src/sdk.rs",
         "crates/zyros-abi/src/lib.rs",
         "crates/zyros-abi/src/numbers.rs",
@@ -96,6 +101,12 @@ fn build_userspace() {
     let netsvc = target_dir.join("x86_64-unknown-none/release/zyros-netsvc");
     assert!(netsvc.is_file(), "netsvc ELF missing: {}", netsvc.display());
     println!("cargo:rustc-env=ZYROS_NETSVC_ELF={}", netsvc.display());
+    // USR-01 (ADR-116): init migrated from the assembly
+    // blob to Rust userspace, embedded as image 13 and
+    // loaded by the kernel at boot.
+    let init = target_dir.join("x86_64-unknown-none/release/zyros-init");
+    assert!(init.is_file(), "init ELF missing: {}", init.display());
+    println!("cargo:rustc-env=ZYROS_INIT_ELF={}", init.display());
 }
 
 fn main() {

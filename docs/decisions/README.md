@@ -114,4 +114,5 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [114](ADR-114-test-stability-quota-contracts.md) | Semantic stability verdict (health identity/uptime, ping 4/4, boot-loop sequence), guest storage-quota boundary proof, cross-layer contract tests | Accepted; TEST-01..03 merged as `656fe29` |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.
-| [115](ADR-115-error-recovery-completion.md) | Error recovery completion: stall auto-restart, storage/device I/O degradation to read-only, contained console/net-recv/kill refusals, ABI v0.14 EIO | REC-01 candidate pending exact-commit CI |
+| [115](ADR-115-error-recovery-completion.md) | Error recovery completion: stall auto-restart, storage/device I/O degradation to read-only, contained console/net-recv/kill refusals, ABI v0.14 EIO | REC-01 accepted (merged `46e8e1a`, version 0.2.0) |
+| [116](ADR-116-rust-init-userspace.md) | Rust init in userspace: pid 1 as image 13 loaded through the ELF quota path, ABI v0.15 boot-flags slot, typed SDK init-only wrappers, blob removed | USR-01 candidate pending exact-commit CI |

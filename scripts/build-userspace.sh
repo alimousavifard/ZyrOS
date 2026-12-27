@@ -3,7 +3,7 @@
 # AD-07 (ADR-099): build the independent userspace workspace
 # as static multi-page ELF64 images. The kernel build
 # (build.rs) runs the same cargo invocation and embeds the
-# hello/oksvc/netsvc images; this script is the
+# hello/oksvc/netsvc/init images; this script is the
 # standalone entry point.
 #
 # RUSTFLAGS is set explicitly because the repository-root
@@ -27,4 +27,4 @@ RUSTFLAGS="-C relocation-model=static -C code-model=small -C no-redzone=yes" \
   --target x86_64-unknown-none
 
 echo
-echo "Userspace built: zyros-hello, zyros-oksvc, zyros-netsvc (userspace/target/x86_64-unknown-none/release/)"
+echo "Userspace built: zyros-hello, zyros-oksvc, zyros-netsvc, zyros-init (userspace/target/x86_64-unknown-none/release/)"

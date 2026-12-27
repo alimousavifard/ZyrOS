@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! AD-09 (ADR-107): the typed userspace SDK over the
-//! frozen ABI v0.11. Enabled with the `sdk` cargo
+//! frozen ABI (v0.15 since USR-01, ADR-116, which adds
+//! the init-only wrappers below for the Rust init). Enabled with the `sdk` cargo
 //! feature; the kernel builds this crate without it and
 //! sees only the numeric contract in `numbers`.
 //!
@@ -88,19 +89,19 @@ pub fn write_console(bytes: &[u8]) -> Result<usize, Error> {
 }
 
 /// Voluntarily yield the rest of this dispatch.
-pub fn yield_now() {
+/// Returns the raw result (0 on success) so a caller
+/// with an exactness obligation (init) can check it;
+/// ignoring it is fine.
+pub fn yield_now() -> u64 {
     // SAFETY: no arguments, no pointers.
-    unsafe {
-        raw_syscall(SYS_YIELD, 0, 0, 0);
-    }
+    unsafe { raw_syscall(SYS_YIELD, 0, 0, 0) }
 }
 
-/// Sleep for `ticks` scheduler ticks.
-pub fn sleep(ticks: u64) {
+/// Sleep for `ticks` scheduler ticks. Returns the raw
+/// result (0 on wake) for exactness-checking callers.
+pub fn sleep(ticks: u64) -> u64 {
     // SAFETY: plain integer argument.
-    unsafe {
-        raw_syscall(SYS_SLEEP, ticks, 0, 0);
-    }
+    unsafe { raw_syscall(SYS_SLEEP, ticks, 0, 0) }
 }
 
 /// Send one IPC message (1..=IPC_MSG_BYTES) on
@@ -175,6 +176,151 @@ pub fn net_mac() -> Result<u64, Error> {
 pub fn net_info(selector: u64) -> Result<u64, Error> {
     // SAFETY: plain integer argument.
     Error::decode(unsafe { raw_syscall(SYS_NET_INFO, selector, 0, 0) })
+}
+
+/// USR-01 (ADR-116) init-only wrappers. Each is
+/// exactly one gate over an existing frozen number;
+/// the kernel refuses non-init callers with `-EPERM`.
+/// Negative results decode to [`Error`] as everywhere
+/// in this SDK, so a refused spawn can never be
+/// mistaken for a pid (FIX-07 signed handling).
+
+/// Spawn embedded image `image` with grant mask
+/// `grants`; `service` is 0 for unsupervised or a
+/// supervisor table id whose image/grants must match
+/// exactly. Returns the child pid.
+pub fn spawn(image: u64, grants: u64, service: u64) -> Result<u64, Error> {
+    // SAFETY: plain integer arguments.
+    Error::decode(unsafe { raw_syscall(SYS_SPAWN, image, grants, service) })
+}
+
+/// Block until child `pid` is a zombie, reap it and
+/// return its exit status (exit code, or 256 + fault
+/// vector for a killed child). `-ECHILD` when `pid`
+/// is not an unreaped child of the caller.
+pub fn wait(pid: u64) -> Result<u64, Error> {
+    // SAFETY: plain integer argument.
+    Error::decode(unsafe { raw_syscall(SYS_WAIT, pid, 0, 0) })
+}
+
+/// Packed supervisor status word for service `id`
+/// (state | restarts<<8 | starts<<16 |
+/// heartbeats<<24 | last_status<<32).
+pub fn svc_status(id: u64) -> Result<u64, Error> {
+    // SAFETY: plain integer argument.
+    Error::decode(unsafe { raw_syscall(SYS_SVC_STATUS, id, 0, 0) })
+}
+
+/// Block for one operator console line into `buffer`
+/// (cap must equal IPC_MSG_BYTES exactly) and return
+/// the parsed command code. An unknown/empty line is
+/// `Err(Error(EINVAL))` with the line still copied.
+pub fn opcmd(buffer: &mut [u8]) -> Result<u64, Error> {
+    // SAFETY: ptr/len describe the caller's own buffer.
+    let raw = unsafe {
+        raw_syscall(
+            SYS_OPCMD,
+            buffer.as_mut_ptr() as u64,
+            buffer.len() as u64,
+            0,
+        )
+    };
+    Error::decode(raw)
+}
+
+/// Terminate child `pid` (zombie status 256 + 9),
+/// blocking until delivery when needed.
+pub fn kill(pid: u64) -> Result<u64, Error> {
+    // SAFETY: plain integer argument.
+    Error::decode(unsafe { raw_syscall(SYS_KILL, pid, 0, 0) })
+}
+
+/// Record a power request (`POWER_SHUTDOWN` or
+/// `POWER_REBOOT`); the mechanism runs after init
+/// stops the console service and exits clean.
+pub fn power(request: u64) -> Result<u64, Error> {
+    // SAFETY: plain integer argument.
+    Error::decode(unsafe { raw_syscall(SYS_POWER, request, 0, 0) })
+}
+
+/// Write the persistent note (1..=64 printable ASCII,
+/// appended and flushed before returning its length).
+/// `-EPERM` is a recovery-mount refusal, `-EAGAIN`
+/// the storage quota, `-EIO`/`-ETIMEDOUT` contained
+/// device failure (FIX-06/REC-01).
+pub fn store_write_note(bytes: &[u8]) -> Result<usize, Error> {
+    // SAFETY: ptr/len describe the caller's own slice.
+    let raw = unsafe {
+        raw_syscall(
+            SYS_STORE,
+            STORE_WRITE_NOTE,
+            bytes.as_ptr() as u64,
+            bytes.len() as u64,
+        )
+    };
+    Error::decode(raw).map(|value| value as usize)
+}
+
+/// Read the persistent note into `buffer` (cap 64),
+/// returning its length or `-ENOENT` when none is
+/// stored.
+pub fn store_read_note(buffer: &mut [u8]) -> Result<usize, Error> {
+    // SAFETY: ptr/len describe the caller's own buffer.
+    let raw = unsafe {
+        raw_syscall(
+            SYS_STORE,
+            STORE_READ_NOTE,
+            buffer.as_mut_ptr() as u64,
+            buffer.len() as u64,
+        )
+    };
+    Error::decode(raw).map(|value| value as usize)
+}
+
+/// Format one node line into `buffer` (cap must equal
+/// NODE_LINE_BYTES exactly): selector
+/// `NODE_OP_HEALTH` or `NODE_OP_STATUS`. Returns the
+/// variable line length, never truncated (FIX-05).
+pub fn node_line(buffer: &mut [u8], selector: u64) -> Result<usize, Error> {
+    // SAFETY: ptr/len describe the caller's own buffer.
+    let raw = unsafe {
+        raw_syscall(
+            SYS_NODE,
+            buffer.as_mut_ptr() as u64,
+            buffer.len() as u64,
+            selector,
+        )
+    };
+    Error::decode(raw).map(|value| value as usize)
+}
+
+/// Operator lifecycle intent for service `id`:
+/// `SVC_CONTROL_START`/`STOP`/`RESTART`. The
+/// supervisor validates and records it; init then
+/// executes the accepted intent.
+pub fn svc_control(op: u64, id: u64) -> Result<u64, Error> {
+    // SAFETY: plain integer arguments.
+    Error::decode(unsafe { raw_syscall(SYS_SVC_CONTROL, op, id, 0) })
+}
+
+/// Versioned `net_status` query (NW-04): version 2
+/// selectors return the header word or one full
+/// 64-bit counter; version 0 selector 0 is the legacy
+/// packed word. Absent NIC answers present=0 with
+/// zero counters, never an error.
+pub fn net_status(version: u64, selector: u64) -> Result<u64, Error> {
+    // SAFETY: plain integer arguments.
+    Error::decode(unsafe { raw_syscall(SYS_NET_STATUS, version, selector, 0) })
+}
+
+/// The init boot-flags word the kernel published at
+/// `DATA_VA + INIT_BOOT_FLAGS_OFFSET` (USR-01). Only
+/// init's data page carries it; other processes read
+/// the zero their loader left there.
+pub fn init_boot_flags() -> u64 {
+    // SAFETY: DATA_VA is the loader-published data page
+    // in every process window (entry ABI v1).
+    unsafe { core::ptr::read_volatile((DATA_VA + INIT_BOOT_FLAGS_OFFSET) as *const u64) }
 }
 
 /// Entry ABI v1 check every program performs first:

@@ -21,8 +21,8 @@ def operational_log(mode="production", **overrides):
         idle_ticks=4850, dispatches=2000, switches=4000,
         exits=28, first_runs=28, spawn_ok=27, reaps=27,
         buddy_child_frames=10, buddy_free_before=64899,
-        buddy_free_after=64815, buddy_delta=84,
-        arena_frames=64, table_frames=5, init_frames=10,
+        buddy_free_after=64811, buddy_delta=88,
+        arena_frames=64, table_frames=5, init_frames=14,
         guard_pages=1, init_pid=1, store_dma_frames=5,
         power_shutdown=1)
     fields.update(overrides)
@@ -32,13 +32,13 @@ def operational_log(mode="production", **overrides):
         "[RT-BASE] root=0x0000000000012000 gate_retained=9 "
         "arena_frames=64 table_frames=5 buddy_free_before=64899 "
         "buddy_alloc_before=9 workers=0 users=1 entities=1 "
-        "quantum=4 tick_cap=0 init_pid=1 init_frames=10 "
+        "quantum=4 tick_cap=0 init_pid=1 init_frames=14 "
         "apic_window=0xfffffe0000000000 "
         "stack_window=0xfffffe0200000000 "
         f"mode={mode} watchdog=progress if=0\n"
         "[RT-LOAD] id=1 kind=user_process pid=1 "
-        "root=0x000000000fcb2000 user_leaves=6 guard=1 "
-        "frames=10 kernel_half_equal=1\n"
+        "root=0x000000000fcb2000 user_leaves=10 guard=1 "
+        "frames=14 kernel_half_equal=1\n"
         "[RT-LIVE] lvtt=131136 vector=64 spurious_vector=255 "
         "syscall_vector=128 quantum=4 workers=0 users=1 "
         "entities=1 tick_cap=0 "

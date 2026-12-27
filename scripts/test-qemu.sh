@@ -1794,7 +1794,7 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
     echo "BOOT DIAGNOSIS: validation scenario geometry is missing in normal boot." >&2
     exit 1
   fi
-  if ! grep -Eq '\[RT-RESULT\] terminal=clean ticks=[1-9][0-9]* .*spurious=0 .*dispatcher_ticks=0 irq_ticks=0 .*buddy_delta=(100|116) .*mode=validation watchdog=bounded .*retained=1 if=0' "$SERIAL_LOG" 2>/dev/null; then
+  if ! grep -Eq '\[RT-RESULT\] terminal=clean ticks=[1-9][0-9]* .*spurious=0 .*dispatcher_ticks=0 irq_ticks=0 .*buddy_delta=(104|120) .*mode=validation watchdog=bounded .*retained=1 if=0' "$SERIAL_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: NV-01b clean terminal evidence is missing or inconsistent." >&2
     exit 1
   fi
