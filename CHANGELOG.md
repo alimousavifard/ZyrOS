@@ -12,7 +12,16 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
-- AD-08 service lifecycle (ADR-106, candidate):
+- AD-09 ABI freeze and SDK (ADR-107, candidate):
+  ABI v0.11 frozen append-only with version/entry
+  constants in `zyros-abi` (crate `0.11.0`); typed
+  `sdk` feature wrappers, each exactly one gate;
+  `hello` and `oksvc` migrate onto the SDK with
+  unchanged syscall totals; compatibility test pins
+  the frozen table; `docs/ABI_SDK.md` documents the
+  contract and example.
+
+- AD-08 service lifecycle (ADR-106, accepted `c3e8767`):
   explicit `stopping` state with desired state,
   init-only `svc_control` syscall (ABI v0.11) and
   operator commands `svc start/stop/restart net` over

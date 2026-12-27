@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! AD-09 (ADR-107) ABI compatibility gate: the frozen
+//! v0.11 contract, pinned from outside the crate the
+//! way a third-party program would depend on it. Any
+//! renumbering, errno drift or entry-ABI change fails
+//! here before it can break a built program. New
+//! capability must append and bump the minor version,
+//! updating this table deliberately in the same change.
+
+use zyros_abi::*;
+
+#[test]
+fn frozen_v011_syscall_table() {
+    assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 11));
+    assert_eq!(SYSCALL_VECTOR, 0x80);
+    let table = [
+        ("exit", SYS_EXIT, 0),
+        ("write", SYS_WRITE, 1),
+        ("yield", SYS_YIELD, 2),
+        ("getpid", SYS_GETPID, 3),
+        ("sleep", SYS_SLEEP, 4),
+        ("spawn", SYS_SPAWN, 5),
+        ("wait", SYS_WAIT, 6),
+        ("send", SYS_SEND, 7),
+        ("recv", SYS_RECV, 8),
+        ("svc_status", SYS_SVC_STATUS, 9),
+        ("opcmd", SYS_OPCMD, 10),
+        ("kill", SYS_KILL, 11),
+        ("power", SYS_POWER, 12),
+        ("store", SYS_STORE, 13),
+        ("node", SYS_NODE, 14),
+        ("net_send", SYS_NET_SEND, 15),
+        ("net_recv", SYS_NET_RECV, 16),
+        ("net_status", SYS_NET_STATUS, 17),
+        ("net_mac", SYS_NET_MAC, 18),
+        ("svc_control", SYS_SVC_CONTROL, 19),
+    ];
+    for (name, number, frozen) in table {
+        assert_eq!(number, frozen, "syscall {name} renumbered");
+    }
+}
+
+#[test]
+fn frozen_v011_errno_and_constants() {
+    assert_eq!(
+        [EPERM, ENOENT, ECHILD, EAGAIN, ENOMEM, EFAULT, EBUSY, EINVAL, EPIPE, ENOSYS, ESRCH],
+        [1, 2, 10, 11, 12, 14, 16, 22, 32, 38, 3]
+    );
+    assert_eq!(IPC_MSG_BYTES, 128);
+    assert_eq!(GRANT_NET, 256);
+    assert_eq!((STORE_WRITE_NOTE, STORE_READ_NOTE), (0, 1));
+    assert_eq!((POWER_SHUTDOWN, POWER_REBOOT), (0, 1));
+    assert_eq!(
+        (SVC_CONTROL_START, SVC_CONTROL_STOP, SVC_CONTROL_RESTART),
+        (0, 1, 2)
+    );
+}
+
+#[test]
+fn frozen_entry_abi_v1() {
+    assert_eq!(ENTRY_ABI_VERSION, 1);
+    assert_eq!(DATA_VA, 0x401000);
+    assert_eq!((CHAN_CONSOLE_OUT, CHAN_CONSOLE_IN), (0, 1));
+}
+
+#[cfg(feature = "sdk")]
+#[test]
+fn sdk_error_decode_matches_errno_contract() {
+    use zyros_abi::sdk::Error;
+    assert_eq!(Error::decode(8), Ok(8));
+    assert_eq!(Error::decode((-EPIPE) as u64), Err(Error(EPIPE)));
+}

@@ -2,10 +2,12 @@
 
 AD-07 (ADR-099): the independent Rust userspace workspace.
 Programs here are freestanding ring-3 ELF64 images, not
-kernel code. They share only the append-only syscall
-constants in `crates/zyros-abi` and enter through entry
+kernel code. They build against the frozen ABI v0.11
+in `crates/zyros-abi` through its typed `sdk` feature
+(AD-09; see `docs/ABI_SDK.md`) and enter through entry
 ABI v1 (`rdi = pid`, `rsi = process magic`,
-`rsp = STACK_TOP`, no argv/envp/auxv).
+`rsp = STACK_TOP`, no argv/envp/auxv). `hello` and
+`oksvc` both run entirely on the SDK.
 
 `hello` is the first program: a static, non-PIE,
 multi-page ELF (text RX at `0x410000`, rodata R, data/bss

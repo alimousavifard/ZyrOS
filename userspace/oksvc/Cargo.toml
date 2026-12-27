@@ -8,4 +8,4 @@ description = "Supervised heartbeat service migrated to Rust userspace (PERF-10)
 publish = false
 
 [dependencies]
-zyros-abi = { path = "../../crates/zyros-abi" }
+zyros-abi = { path = "../../crates/zyros-abi", features = ["sdk"] }

@@ -1,6 +1,6 @@
 # ADR-106: Service lifecycle (AD-08)
 
-Status: AD-08 candidate pending exact-commit CI
+Status: AD-08 accepted: merged to `main` as `c3e8767` (exact-commit CI green, 34 profiles)
 (34 profiles, version stays `0.2.0`). PERF-10+11 is
 accepted: merged to `main` as `4ac936f`. This package
 is based on `4ac936f` and bundles that acceptance
