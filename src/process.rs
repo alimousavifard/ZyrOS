@@ -391,6 +391,9 @@ pub const NET_INFO_LINK_TRANSITIONS: u64 = abi::NET_INFO_LINK_TRANSITIONS;
 /// (NET-01 classed reply errno).
 #[allow(dead_code)]
 pub const ETIMEDOUT: i64 = abi::ETIMEDOUT;
+/// REC-01 (ADR-115): contained storage/device I/O failure.
+#[allow(dead_code)]
+pub const EIO: i64 = abi::EIO;
 #[allow(dead_code)]
 pub const SVC_CONTROL_START: u64 = abi::SVC_CONTROL_START;
 #[allow(dead_code)]
@@ -3402,6 +3405,24 @@ struct ServiceRuntime {
     /// SVC-01: the stop deadline already escalated to
     /// a kill for this stop; escalation fires once.
     stop_escalated: bool,
+    /// REC-01 (ADR-115): the progress watchdog found
+    /// this heartbeat service stalled and a stall kill
+    /// is in flight; the termination class is
+    /// `heartbeat-missing`, never a plain kill.
+    stall_pending: bool,
+    /// REC-01: kernel-owned auto-restart is armed for
+    /// this heartbeat service (failure termination in
+    /// the operational scenario): the guest reaps the
+    /// zombie and respawns after backoff without init,
+    /// whose tracked pid then lags one incarnation
+    /// (its wait accepts -ECHILD). Operator intent
+    /// (start/stop/restart control) disarms it.
+    auto_restart: bool,
+    /// REC-01: zombie pid awaiting kernel reap after a
+    /// heartbeat-service failure (0 = none). Set with
+    /// `auto_restart`, and also when the budget is
+    /// exhausted (`Failed`), so no zombie leaks.
+    zombie_pid: u64,
 }
 
 impl ServiceRuntime {
@@ -3422,6 +3443,9 @@ impl ServiceRuntime {
             control_ops: 0,
             stop_deadline_tick: 0,
             stop_escalated: false,
+            stall_pending: false,
+            auto_restart: false,
+            zombie_pid: 0,
         }
     }
 }
@@ -3606,6 +3630,14 @@ impl Supervisor {
         runtime.heartbeats_at_start = runtime.heartbeats;
         runtime.stop_deadline_tick = 0;
         runtime.stop_escalated = false;
+        // REC-01: a committed start (init or kernel
+        // auto-respawn) disarms stall/auto state and
+        // records that the service is wanted running;
+        // only operator stop clears that desire.
+        runtime.stall_pending = false;
+        runtime.auto_restart = false;
+        runtime.zombie_pid = 0;
+        runtime.desired_running = true;
         Ok(runtime.restarts)
     }
 
@@ -3688,6 +3720,90 @@ impl Supervisor {
                     && now.saturating_sub(svc.last_progress_tick) >= window
             })
             .map(|(def, _)| def.id)
+    }
+
+    /// REC-01 (ADR-115): record a stall verdict for a
+    /// running heartbeat service and return the pid to
+    /// kill, exactly once per stall. `None` when the
+    /// service is not a running heartbeat service or a
+    /// stall kill is already in flight, so the watchdog
+    /// can consult this every pass without double-kill.
+    /// The termination that lands is classed
+    /// `heartbeat-missing` and arms kernel auto-restart
+    /// (operational scenario) under the ordinary
+    /// policy/budget/backoff decision.
+    pub fn note_stall(&mut self, id: u64) -> Option<u64> {
+        let def = Self::def(id)?;
+        if !def.heartbeat {
+            return None;
+        }
+        let slot = Self::slot(id)?;
+        let runtime = &mut self.services[slot];
+        if runtime.state != ServiceState::Running || runtime.stall_pending {
+            return None;
+        }
+        runtime.stall_pending = true;
+        Some(runtime.pid)
+    }
+
+    /// REC-01: zombie pid the kernel must reap now for
+    /// service `id` (heartbeat-service failure in the
+    /// operational scenario), if any. Reaping is not
+    /// gated on the backoff: the slot frees immediately
+    /// and init's stale tracked pid then waits -ECHILD.
+    pub fn zombie_pid(&self, id: u64) -> u64 {
+        Self::slot(id).map_or(0, |slot| self.services[slot].zombie_pid)
+    }
+
+    /// REC-01: the kernel reaped the zombie; clear it
+    /// so the reap fires exactly once.
+    pub fn note_zombie_reaped(&mut self, id: u64) {
+        if let Some(slot) = Self::slot(id) {
+            self.services[slot].zombie_pid = 0;
+        }
+    }
+
+    /// REC-01: first heartbeat service whose kernel
+    /// auto-restart is due at `now` (failure Backoff,
+    /// backoff elapsed, operator still wants it
+    /// running, dependencies up), as its table entry.
+    /// The guest respawns it through the pending-spawn
+    /// machinery; `commit_start` disarms the flag, so
+    /// each failure respawns at most once.
+    pub fn auto_restart_due(&self, now: u64) -> Option<ServiceDef> {
+        SERVICE_TABLE
+            .iter()
+            .zip(self.services.iter())
+            .find(|(def, svc)| {
+                def.heartbeat
+                    && svc.auto_restart
+                    && svc.state == ServiceState::Backoff
+                    && svc.desired_running
+                    && now >= svc.ready_tick
+                    && SERVICE_TABLE
+                        .iter()
+                        .zip(self.services.iter())
+                        .all(|(dep_def, dep_svc)| {
+                            def.depends_on & (1u64 << dep_def.id) == 0
+                                || dep_svc.state == ServiceState::Running
+                        })
+            })
+            .map(|(def, _)| *def)
+    }
+
+    /// REC-01: a kernel auto-respawn was refused after
+    /// the claim check (memory exhaustion / quota):
+    /// mark the service `Failed` and disarm, so the
+    /// dispatcher does not retry every pass. The node
+    /// stays up; an operator `svc start` recovers it
+    /// (manual start resets the budget, AD-08).
+    pub fn note_auto_spawn_refused(&mut self, id: u64, now: u64) {
+        if let Some(slot) = Self::slot(id) {
+            let runtime = &mut self.services[slot];
+            runtime.auto_restart = false;
+            runtime.state = ServiceState::Failed;
+            runtime.ready_tick = now;
+        }
     }
 
     /// AD-08: operator desired state of one service.
@@ -3817,10 +3933,36 @@ impl Supervisor {
                 runtime.desired_running = true;
                 runtime.stop_deadline_tick = 0;
                 runtime.stop_escalated = false;
+                // REC-01: manual start takes lifecycle
+                // ownership back from kernel auto-restart.
+                runtime.auto_restart = false;
                 runtime.control_ops += 1;
                 Ok(ServiceState::Idle)
             }
             ServiceControlOp::Stop | ServiceControlOp::Restart => {
+                // REC-01: operator intent during a
+                // kernel auto-restart Backoff wins over
+                // the pending respawn. Stop parks the
+                // service Stopped; restart hands the
+                // respawn back to init (which waits,
+                // sleeps the backoff and spawns). The
+                // zombie was already kernel-reaped, so
+                // init's wait answers -ECHILD.
+                if self.services[slot].state == ServiceState::Backoff
+                    && self.services[slot].auto_restart
+                {
+                    let runtime = &mut self.services[slot];
+                    runtime.auto_restart = false;
+                    runtime.control_ops += 1;
+                    if op == ServiceControlOp::Stop {
+                        runtime.state = ServiceState::Stopped;
+                        runtime.desired_running = false;
+                        return Ok(ServiceState::Stopped);
+                    }
+                    runtime.desired_running = true;
+                    runtime.restarts = 0;
+                    return Ok(ServiceState::Backoff);
+                }
                 if self.services[slot].state != ServiceState::Running {
                     return Err(ServiceError::NotRunning);
                 }
@@ -3877,7 +4019,11 @@ impl Supervisor {
         // AD-08 failure classes: operator intent first
         // (a requested stop/restart is never a failure),
         // then heartbeat obligation, then kill/exit.
-        let class = if runtime.state == ServiceState::Stopping {
+        let class = if runtime.stall_pending {
+            // REC-01: watchdog stall kill, classed by
+            // the missed heartbeat, not the kill itself.
+            FailureClass::HeartbeatMissing
+        } else if runtime.state == ServiceState::Stopping {
             if runtime.desired_running {
                 FailureClass::OperatorRestart
             } else {
@@ -3895,6 +4041,7 @@ impl Supervisor {
             FailureClass::CleanExit
         };
         let failure = class.is_failure();
+        runtime.stall_pending = false;
         runtime.last_failure = class;
         runtime.last_status = status;
         runtime.last_progress_tick = now;
@@ -3924,6 +4071,21 @@ impl Supervisor {
             runtime.state = ServiceState::Stopped;
             runtime.ready_tick = now;
             ServiceAction::Stopped
+        };
+        // REC-01: heartbeat-service failure in the
+        // operational scenario is kernel-recovered:
+        // reap the zombie immediately and, when the
+        // policy decision is Restart, respawn after
+        // backoff without init. Validation keeps the
+        // init-driven lifecycle exactly (demo pins),
+        // and non-heartbeat services keep theirs
+        // (ack/clean-stop channels init owns).
+        runtime.auto_restart =
+            !self.validation && def.heartbeat && failure && action == ServiceAction::Restart;
+        runtime.zombie_pid = if !self.validation && def.heartbeat && failure {
+            pid
+        } else {
+            0
         };
         Some((def, action, runtime.restarts, runtime.ready_tick))
     }
@@ -5707,6 +5869,115 @@ mod tests {
         let mut sup = Supervisor::new();
         sup.commit_start(1, 22, 0).unwrap();
         assert_eq!(sup.stalled(1_000_000, 8192), None);
+    }
+
+    #[test]
+    fn rec01_stall_kill_arms_kernel_auto_restart() {
+        // Operational: oksvc stalls, watchdog note_stall
+        // fires exactly once, termination classes
+        // heartbeat-missing (not killed), zombie is
+        // kernel-reaped and respawn is due at backoff.
+        let mut sup = Supervisor::for_scenario(false);
+        sup.commit_start(2, 30, 0).unwrap();
+        assert_eq!(sup.heartbeat(30, 10), Some((2, 1)));
+        let window = 4 * HEARTBEAT_PERIOD_TICKS;
+        assert_eq!(sup.stalled(10 + window, 8192), Some(2));
+        assert_eq!(sup.note_stall(2), Some(30));
+        assert_eq!(sup.note_stall(2), None);
+        let (_, action, restarts, ready) = sup.terminate(30, 265, true, 10 + window).unwrap();
+        assert_eq!(action, ServiceAction::Restart);
+        assert_eq!(restarts, 0);
+        assert_eq!(sup.last_failure(2), Some(FailureClass::HeartbeatMissing));
+        assert_eq!(sup.state(2), Some(ServiceState::Backoff));
+        assert_eq!(sup.zombie_pid(2), 30);
+        sup.note_zombie_reaped(2);
+        assert_eq!(sup.zombie_pid(2), 0);
+        assert_eq!(sup.auto_restart_due(ready - 1), None);
+        assert_eq!(sup.auto_restart_due(ready).map(|def| def.id), Some(2));
+        // Respawn commit disarms; next stall re-arms.
+        sup.commit_start(2, 31, ready).unwrap();
+        assert_eq!(sup.auto_restart_due(ready + 100_000), None);
+        assert_eq!(sup.note_stall(2), Some(31));
+        let (_, action, _, _) = sup.terminate(31, 265, true, ready + window).unwrap();
+        assert_eq!(action, ServiceAction::Restart);
+        assert_eq!(sup.zombie_pid(2), 31);
+    }
+
+    #[test]
+    fn rec01_auto_restart_budget_exhaustion_and_operator_override() {
+        // Budget: oksvc max 3 restarts; the fourth
+        // failure is Failed, zombie still kernel-reaped,
+        // no auto-restart due. Operator start recovers.
+        let mut sup = Supervisor::for_scenario(false);
+        let mut pid = 40;
+        let mut now = 0;
+        sup.commit_start(2, pid, now).unwrap();
+        for _ in 0..4 {
+            assert_eq!(sup.note_stall(2), Some(pid));
+            let (_, action, _, ready) = sup.terminate(pid, 265, true, now + 5000).unwrap();
+            assert_eq!(sup.zombie_pid(2), pid);
+            sup.note_zombie_reaped(2);
+            if action == ServiceAction::Restart {
+                assert!(sup.auto_restart_due(ready).is_some());
+                pid += 1;
+                now = ready;
+                sup.commit_start(2, pid, now).unwrap();
+            } else {
+                assert_eq!(action, ServiceAction::Failed);
+                assert_eq!(sup.state(2), Some(ServiceState::Failed));
+                assert_eq!(sup.auto_restart_due(now + 1_000_000), None);
+            }
+        }
+        assert_eq!(
+            sup.control(2, ServiceControlOp::Start, now),
+            Ok(ServiceState::Idle)
+        );
+        // Operator stop during auto-restart Backoff wins.
+        let mut sup = Supervisor::for_scenario(false);
+        sup.commit_start(2, 50, 0).unwrap();
+        assert_eq!(sup.note_stall(2), Some(50));
+        sup.terminate(50, 265, true, 5000).unwrap();
+        sup.note_zombie_reaped(2);
+        assert_eq!(
+            sup.control(2, ServiceControlOp::Stop, 5001),
+            Ok(ServiceState::Stopped)
+        );
+        assert_eq!(sup.auto_restart_due(1_000_000), None);
+        assert_eq!(sup.desired_running(2), Some(false));
+        // Operator restart during Backoff hands respawn
+        // back to init (auto disarmed, state Backoff).
+        let mut sup = Supervisor::for_scenario(false);
+        sup.commit_start(2, 60, 0).unwrap();
+        assert_eq!(sup.note_stall(2), Some(60));
+        sup.terminate(60, 265, true, 5000).unwrap();
+        sup.note_zombie_reaped(2);
+        assert_eq!(
+            sup.control(2, ServiceControlOp::Restart, 5001),
+            Ok(ServiceState::Backoff)
+        );
+        assert_eq!(sup.auto_restart_due(1_000_000), None);
+        // Auto-spawn refusal marks Failed, disarmed.
+        let mut sup = Supervisor::for_scenario(false);
+        sup.commit_start(2, 70, 0).unwrap();
+        assert_eq!(sup.note_stall(2), Some(70));
+        let (_, _, _, ready) = sup.terminate(70, 265, true, 5000).unwrap();
+        sup.note_zombie_reaped(2);
+        assert!(sup.auto_restart_due(ready).is_some());
+        sup.note_auto_spawn_refused(2, ready);
+        assert_eq!(sup.state(2), Some(ServiceState::Failed));
+        assert_eq!(sup.auto_restart_due(ready + 1_000_000), None);
+        // Validation scenario never arms kernel recovery:
+        // init-driven lifecycle and demo pins unchanged.
+        let mut sup = Supervisor::for_scenario(true);
+        sup.commit_start(2, 80, 0).unwrap();
+        assert_eq!(sup.note_stall(2), Some(80));
+        sup.terminate(80, 265, true, 5000).unwrap();
+        assert_eq!(sup.zombie_pid(2), 0);
+        assert_eq!(sup.auto_restart_due(1_000_000), None);
+        // Non-heartbeat services never stall-note.
+        let mut sup = Supervisor::for_scenario(false);
+        sup.commit_start(4, 90, 0).unwrap();
+        assert_eq!(sup.note_stall(4), None);
     }
 
     #[test]

@@ -324,6 +324,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                             image: frame.rdi,
                             grants: frame.rsi,
                             service: frame.rdx,
+                            auto: false,
                         });
                         frame.rax = 0;
                     }
@@ -677,7 +678,18 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     resume(context, id, slot, frame);
                 } else {
                     if context.kill_pending != 0 {
-                        fail("kill", target);
+                        // REC-01: one deferred kill is
+                        // already in flight; refuse the
+                        // second -EAGAIN instead of halting.
+                        record_contained(
+                            context,
+                            "kill",
+                            crate::unified::RecoveryAction::RejectRequest,
+                            target,
+                        );
+                        frame.rax = (-EAGAIN) as u64;
+                        resume(context, id, slot, frame);
+                        return;
                     }
                     context.kill_pending = target;
                     context.user_frames[slot] = frame;
@@ -744,7 +756,11 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 // NV-07: flush storage in the stop
                 // sequence, after the supervised services
                 // and before the console stop.
-                io::start(context, id, frame, None);
+                // REC-01: a refused stop-flush submit is
+                // contained inside io::start (power stop
+                // proceeds degraded); init is io-blocked
+                // either way and wakes with 0.
+                let _ = io::start(context, id, frame, None);
                 return;
             }
             resume(context, id, slot, frame);
@@ -803,7 +819,14 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                             resume(context, id, slot, frame);
                             return;
                         }
-                        io::start(context, id, frame, Some(record));
+                        // REC-01: submit refusal answers
+                        // -EIO immediately (mount degraded,
+                        // init keeps serving); otherwise
+                        // init io-blocks until completion.
+                        if let Some(errno) = io::start(context, id, frame, Some(record)) {
+                            frame.rax = (-errno) as u64;
+                            resume(context, id, slot, frame);
+                        }
                         return;
                     }
                     Some(_) => frame.rax = (-EINVAL) as u64,
@@ -1036,7 +1059,19 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 // frame wait is exactly one net block
                 // transition regardless of wire timing.
                 if context.net_recv_pid != 0 {
-                    fail("net-recv-park", pid);
+                    // REC-01: a second frame waiter is a
+                    // user-process error, not a kernel
+                    // invariant: refuse -EBUSY, the parked
+                    // waiter keeps its frame wait.
+                    record_contained(
+                        context,
+                        "net-recv-park",
+                        crate::unified::RecoveryAction::RejectRequest,
+                        pid,
+                    );
+                    frame.rax = (-EBUSY) as u64;
+                    resume(context, id, slot, frame);
+                    return;
                 }
                 context.net_recv_ptr = frame.rdi;
                 context.net_recv_pid = pid;

@@ -400,6 +400,9 @@ pub struct RequestQueue {
     submitted: u64,
     completed: u64,
     refused: u64,
+    /// REC-01: head requests abandoned after a device
+    /// error/timeout (counted, never completed).
+    abandoned: u64,
 }
 
 impl Default for RequestQueue {
@@ -417,6 +420,7 @@ impl RequestQueue {
             submitted: 0,
             completed: 0,
             refused: 0,
+            abandoned: 0,
         }
     }
 
@@ -486,6 +490,27 @@ impl RequestQueue {
 
     pub fn refused(&self) -> u64 {
         self.refused
+    }
+
+    /// REC-01 (ADR-115): abandon the head request after
+    /// a device error or I/O deadline expiry. The
+    /// request is counted abandoned, never completed,
+    /// and the queue is empty for the degraded device
+    /// (which refuses further appends at the mount).
+    /// The DMA bounce frame stays claimed by the
+    /// retained device state; nothing is recycled
+    /// under a possibly-live device transfer.
+    pub fn abandon(&mut self) -> Option<BlockRequest> {
+        let request = self.head()?;
+        self.entries[self.head] = None;
+        self.head = (self.head + 1) % QUEUE_DEPTH;
+        self.len -= 1;
+        self.abandoned += 1;
+        Some(request)
+    }
+
+    pub fn abandoned(&self) -> u64 {
+        self.abandoned
     }
 }
 
@@ -575,6 +600,9 @@ pub struct StoreState {
     pub reads: u64,
     pub writes: u64,
     pub flushes: u64,
+    /// REC-01: contained device I/O failures this boot
+    /// (error completion, submit refusal, deadline).
+    pub io_failures: u64,
 }
 
 impl StoreState {
@@ -597,6 +625,7 @@ impl StoreState {
                 reads: 0,
                 writes: 0,
                 flushes: 0,
+                io_failures: 0,
             },
             None => Self {
                 record: Record::EMPTY,
@@ -609,6 +638,7 @@ impl StoreState {
                 reads: 0,
                 writes: 0,
                 flushes: 0,
+                io_failures: 0,
             },
         }
     }
@@ -616,6 +646,22 @@ impl StoreState {
     /// FIX-02: whether appends may write to this disk.
     pub fn writable(&self) -> bool {
         self.mount_state.writable()
+    }
+
+    /// REC-01 (ADR-115): a device I/O failure degrades
+    /// the mount to read-only recovery: last-good keeps
+    /// serving reads, appends refuse classed (-EPERM
+    /// at the syscall, mount=read-only), and the node
+    /// stays up. A mount already in recovery keeps its
+    /// exact state (corrupt/unsupported identity rules
+    /// are never weakened by a later device error).
+    /// Returns the mount state after degradation.
+    pub fn note_io_failure(&mut self) -> MountState {
+        self.io_failures += 1;
+        if self.mount_state.writable() {
+            self.mount_state = MountState::ReadOnly;
+        }
+        self.mount_state
     }
 
     /// The record to append for the boot-counter increment:
@@ -961,5 +1007,49 @@ mod tests {
         let mut bad = future;
         bad[40] ^= 0xff;
         assert_eq!(decode_sector(&bad).0, SlotClass::Corrupt);
+    }
+    #[test]
+    fn rec01_io_failure_degrades_mount_and_abandons_head() {
+        // Healthy mount with a note: device failure
+        // degrades to read-only, last-good identity and
+        // note keep serving, appends refuse.
+        let mut slots = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        slots[0] = encode_record(&record(3, 2, b"hello-zyros"));
+        let mut state = StoreState::mount(&scan_slots(&slots));
+        assert_eq!(state.mount_state, MountState::Healthy);
+        assert!(state.writable());
+        assert_eq!(state.note_io_failure(), MountState::ReadOnly);
+        assert_eq!(state.io_failures, 1);
+        assert!(!state.writable());
+        assert_eq!(state.record.node_id, 0x5a59_524f_5330_3031);
+        assert_eq!(state.note_record(b"x"), None);
+        // Repeated failures stay read-only and count.
+        assert_eq!(state.note_io_failure(), MountState::ReadOnly);
+        assert_eq!(state.io_failures, 2);
+        // Recovery mounts keep their exact state: a
+        // device error never weakens identity rules.
+        let mut corrupt = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        corrupt[0] = encode_record(&record(1, 1, b"hello-zyros"));
+        corrupt[0][40] ^= 0xff;
+        let mut state = StoreState::mount(&scan_slots(&corrupt));
+        assert_eq!(state.mount_state, MountState::Corrupt);
+        assert_eq!(state.note_io_failure(), MountState::Corrupt);
+        assert_eq!(state.record.node_id, 0);
+        // Queue abandon: head counted abandoned, never
+        // completed, queue empty and reusable.
+        let mut queue = RequestQueue::new();
+        let write = BlockRequest {
+            op: BlockOp::Write,
+            sector: 1,
+        };
+        assert!(queue.submit_device(write, 16, true));
+        assert_eq!(queue.abandon(), Some(write));
+        assert_eq!(queue.abandoned(), 1);
+        assert_eq!(queue.completed(), 0);
+        assert!(queue.is_empty());
+        assert_eq!(queue.abandon(), None);
+        assert!(queue.submit_device(write, 16, true));
+        assert_eq!(queue.complete(), Some(write));
+        assert_eq!(queue.completed(), 1);
     }
 }

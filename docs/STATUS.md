@@ -1,4 +1,56 @@
-## TEST-01..03 — stability validation, guest quota boundary, cross-layer contracts (candidate)
+## REC-01 — error recovery completion (candidate)
+
+TEST-01..03 accepted: merged to `main` as `656fe29`,
+version `0.2.0`.
+
+[ADR-115](decisions/ADR-115-error-recovery-completion.md)
+documents REC-01. A stalled heartbeat service
+(oksvc, operational scenario) is no longer a retained
+halt: the watchdog records `[RT-SVC-STALLED]
+retained=0 action=restart`, kills with class
+`heartbeat-missing`, the supervisor budget/backoff
+decides Restart vs Failed, the kernel reaps the
+zombie itself and respawns after backoff as
+`spawn=auto` without writing init's return register;
+operator stop/restart/start during auto-restart
+Backoff wins, a refused auto-respawn marks Failed
+and `svc start` recovers, and init `wait_slot`
+accepts `-ECHILD` for a kernel-reaped incarnation.
+Storage/device I/O failure (error completion, submit
+refusal, deadline expiry) is contained: head request
+abandoned and counted, last-good record never
+advanced or acknowledged, DMA bounce frame not
+recycled, writable mount degrades to read-only with
+last-good reads still served and later appends
+refused classed, recovery mounts keep exact
+Corrupt/UnsupportedVersion state, init wakes `-EIO`/
+`-ETIMEDOUT` and replies `note: error`, and a failed
+stop-flush completes power stop degraded. First
+console-line IPC refusal drops one line classed,
+second blocking net-recv waiter refuses `-EBUSY`,
+second deferred operator kill refuses `-EAGAIN`.
+ABI v0.14 appends `EIO=5`; `store_io_failures` joins
+the `[RT-RESULT]` evidence with an exact degraded
+accounting shape; dispatcher context 9920 -> 9976
+bytes registered. Classification audit: 722 fail
+sites, 140 classes, contained classes asserted
+non-halting. Local evidence: format all workspaces,
+ABI cargo test + layout 2, 15 MODEL steps
+(timer_lifecycle 205, process 64, storage 9, unified
+29, runtime 20), Python 837, metadata/license/
+memory-core/platform pass, footprint+inventory pass
+(26 objects, 99.66% BSS coverage), serial production
+clean (ticks=3606), demo no-NIC clean (bootstrap
+final headroom 42112), storage fault injection
+write+flush contained with clean shutdown, quota
+guest exact 48 rejects, stability boot-loop 3 /
+idle 5 s / mixed / churn clean. Not run locally:
+present-NIC demo, isolated profiles; stall
+auto-restart is host-model proven, not yet
+guest-injected (no operator injection path).
+Exact-commit CI (34 profiles) is the gate.
+
+## TEST-01..03 — stability validation, guest quota boundary, cross-layer contracts (accepted)
 
 FIX-05..08 accepted: merged to `main` as `6eaf422`,
 version `0.2.0`.

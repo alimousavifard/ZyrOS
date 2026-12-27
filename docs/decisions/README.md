@@ -111,6 +111,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 
 | [113](ADR-113-health-status-contract-quota-errno-signed-spawn.md) | Health/status 256-byte node-line contract, quota errno replies in init, signed spawn handling, dynamic supervisor status, stopped-service net requests, ABI v0.13 | FIX-05..08 accepted (merged `6eaf422`, 34 profiles, version 0.2.0) |
 
-| [114](ADR-114-test-stability-quota-contracts.md) | Semantic stability verdict (health identity/uptime, ping 4/4, boot-loop sequence), guest storage-quota boundary proof, cross-layer contract tests | TEST-01..03 candidate pending exact-commit CI |
+| [114](ADR-114-test-stability-quota-contracts.md) | Semantic stability verdict (health identity/uptime, ping 4/4, boot-loop sequence), guest storage-quota boundary proof, cross-layer contract tests | Accepted; TEST-01..03 merged as `656fe29` |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.
+| [115](ADR-115-error-recovery-completion.md) | Error recovery completion: stall auto-restart, storage/device I/O degradation to read-only, contained console/net-recv/kill refusals, ABI v0.14 EIO | REC-01 candidate pending exact-commit CI |

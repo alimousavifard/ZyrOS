@@ -1,7 +1,7 @@
 # ZyrOS ABI & SDK (AD-09)
 
-The user/kernel contract is **frozen at ABI v0.13**
-(ADR-107, appended by ADR-112 and ADR-113). The single source of truth is the
+The user/kernel contract is **frozen at ABI v0.14**
+(ADR-107, appended by ADR-112, ADR-113 and ADR-115). The single source of truth is the
 `zyros-abi` crate (`crates/zyros-abi`): the kernel and
 every ring-3 program compile against the same
 constants, so the two sides cannot drift.
@@ -36,7 +36,7 @@ return `-errno` with the frozen errno values
 (`EPERM` 1, `ENOENT` 2, `ESRCH` 3, `ECHILD` 10,
 `EAGAIN` 11, `ENOMEM` 12, `EFAULT` 14, `EBUSY` 16,
 `EINVAL` 22, `EPIPE` 32, `ENOSYS` 38,
-`ETIMEDOUT` 110). Pointer
+`ETIMEDOUT` 110, `EIO` 5). Pointer
 arguments are copy-in/out through writable NX leaves
 only: a message in rodata is rejected, so copy
 constants into a RW buffer first. IPC messages are at

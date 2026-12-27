@@ -996,13 +996,19 @@ zyros_init_blob_spawn_table:
 zyros_init_blob_wait_slot:
         // Wait the pid parked at data offset edi for
         // the exact killed status 265 (stop escalation
-        // or operator kill).
+        // or operator kill). REC-01: -ECHILD is also
+        // exact -- the kernel already reaped that
+        // incarnation for a heartbeat-service
+        // auto-restart, so init's tracked pid lags.
         mov rax, rdi
         mov rdi, qword ptr [r12 + rax]
         mov eax, {SYS_WAIT}
         int 0x80
         cmp rax, 265
+        je zyros_init_blob_wait_slot_done
+        cmp rax, -10
         jne zyros_init_blob_bad
+zyros_init_blob_wait_slot_done:
         ret
 zyros_init_blob_op_reply_loop:
         call zyros_init_blob_reply

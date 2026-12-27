@@ -40,7 +40,8 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
         && context.ipc.all_queues_empty()
         && context.console_out_msgs == 39
         && ((context.store.note_at_boot && context.console_out_bytes == 973)
-            || (!context.store.note_at_boot && context.console_out_bytes == 967))
+            || (!context.store.note_at_boot && context.console_out_bytes == 967)
+            || (context.store.io_failures == 1 && context.console_out_bytes < 967))
         && context.console_line_len == 8
         && context.console_lines == 17
         && context.echo_batch.batches() == 17
@@ -68,15 +69,31 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
         && context.supervisor.all_terminal()
         && context.store_dev.present()
         && context.store.record.boot_count >= 1
-        && context.store.record.seq > context.store.record.boot_count
-        && context.store.record.seq <= 2 * context.store.record.boot_count
-        && context.store.record.note_len == 11
-        && context.store.record.note_bytes() == b"hello-zyros"
+        && ((context.store.io_failures == 0
+            && context.store.record.seq > context.store.record.boot_count
+            && context.store.record.seq <= 2 * context.store.record.boot_count
+            && context.store.record.note_len == 11
+            && context.store.record.note_bytes() == b"hello-zyros"
+            && context.store.writes == 1
+            && context.store.flushes == 3
+            && context.store_queue.submitted() == 21
+            && context.store_queue.completed() == 21
+            && context.store_queue.abandoned() == 0)
+            // REC-01 degraded demo shape (storage fault
+            // injection): the note write/flush failed
+            // contained, nothing was acknowledged or
+            // committed, and the demo still shut down
+            // clean. Exact degraded accounting.
+            || (context.store.io_failures == 1
+                && context.store.record.seq == context.store.record.boot_count
+                && context.store.record.note_len == 0
+                && context.store.writes <= 1
+                && context.store.flushes == 2
+                && (20..=21).contains(&context.store_queue.submitted())
+                && context.store_queue.completed()
+                    == context.store_queue.submitted() - 1
+                && context.store_queue.abandoned() == 1))
         && context.store.reads == 2
-        && context.store.writes == 1
-        && context.store.flushes == 3
-        && context.store_queue.submitted() == 21
-        && context.store_queue.completed() == 21
         && context.store_queue.refused() == 0
         && context.store_queue.is_empty()
         && context.store.record.node_id != 0
@@ -147,7 +164,8 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
             (
                 context.console_out_msgs == 39
                     && ((context.store.note_at_boot && context.console_out_bytes == 973)
-                        || (!context.store.note_at_boot && context.console_out_bytes == 967)),
+                        || (!context.store.note_at_boot && context.console_out_bytes == 967)
+                        || (context.store.io_failures == 1 && context.console_out_bytes < 967)),
                 10,
             ),
             (
@@ -198,10 +216,14 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
             ),
             (
                 context.store.reads == 2
-                    && context.store.writes == 1
-                    && context.store.flushes == 3
-                    && context.store_queue.submitted() == 21
-                    && context.store.record.note_bytes() == b"hello-zyros",
+                    && ((context.store.io_failures == 0
+                        && context.store.writes == 1
+                        && context.store.flushes == 3
+                        && context.store_queue.submitted() == 21
+                        && context.store.record.note_bytes() == b"hello-zyros")
+                        || (context.store.io_failures == 1
+                            && context.store.writes <= 1
+                            && context.store.flushes == 2)),
                 23,
             ),
             (
@@ -224,13 +246,16 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
                 30,
             ),
             (
-                context.store_queue.completed() == 21
+                context.store_queue.completed() + context.store_queue.abandoned()
+                    == context.store_queue.submitted()
                     && context.store_queue.refused() == 0
                     && context.store_queue.is_empty()
                     && context.store_dev.present()
-                    && context.store.record.note_len == 11
-                    && context.store.record.seq > context.store.record.boot_count
-                    && context.store.record.seq <= 2 * context.store.record.boot_count,
+                    && ((context.store.io_failures == 0
+                        && context.store.record.note_len == 11
+                        && context.store.record.seq > context.store.record.boot_count
+                        && context.store.record.seq <= 2 * context.store.record.boot_count)
+                        || (context.store.io_failures == 1 && context.store.record.note_len == 0)),
                 31,
             ),
             (
@@ -242,7 +267,10 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
                 32,
             ),
             (context.console_out_msgs == 39, 33),
-            (context.store.record.note_len == 11, 36),
+            (
+                context.store.record.note_len == 11 || context.store.io_failures == 1,
+                36,
+            ),
             (
                 context.operator.power() == Some(POWER_SHUTDOWN)
                     && context.kill_pending == 0
@@ -250,8 +278,9 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
                 35,
             ),
             (
-                context.store.record.seq > context.store.record.boot_count
-                    && context.store.record.seq <= 2 * context.store.record.boot_count,
+                (context.store.record.seq > context.store.record.boot_count
+                    && context.store.record.seq <= 2 * context.store.record.boot_count)
+                    || context.store.io_failures == 1,
                 34,
             ),
             (
@@ -263,6 +292,84 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
                     && context.supervisor.rejects() == 2
                     && context.supervisor.all_terminal(),
                 22,
+            ),
+            (
+                context.store.io_failures == 0
+                    || (context.store.writes <= 1
+                        && context.store.flushes == 2
+                        && context.store_queue.abandoned() == 1
+                        && context.store.record.note_len == 0),
+                37,
+            ),
+            (
+                context.console_out_bytes == 967
+                    || context.console_out_bytes == 973
+                    || context.store.io_failures == 1,
+                38,
+            ),
+            (
+                context.supervisor.starts() == 9
+                    && context.supervisor.restarts() == 4
+                    && context.supervisor.failed() == 2
+                    && context.supervisor.stopped() == 3
+                    && context.supervisor.heartbeats() == 1
+                    && context.supervisor.rejects() == 2
+                    && context.supervisor.all_terminal(),
+                39,
+            ),
+            (
+                context.console_line_len == 8 && context.console_polls > 0,
+                40,
+            ),
+            (
+                context.store.reads == 2 && context.store.record.boot_count >= 1,
+                41,
+            ),
+            (context.getpid == 32, 50),
+            (context.init_syscalls == um::PROD_INIT_SYSCALLS_TOTAL, 51),
+            (
+                context.syscalls
+                    == if context.net_dev.present() {
+                        um::PROD_SYSCALLS_TOTAL
+                    } else {
+                        um::PROD_SYSCALLS_TOTAL_ABSENT
+                    },
+                52,
+            ),
+            (context.spawn_ok == 31 && context.reaps == 31, 53),
+            (
+                context.ipc.send_ok() == 93 && context.ipc.recv_ok() == 133,
+                54,
+            ),
+            (context.console_out_msgs == 39, 55),
+            (
+                context.echo_batch.batches() == 17 && context.echo_batch.bytes() == 172,
+                56,
+            ),
+            (context.operator.commands() == 16, 57),
+            (context.elf_loads == 6 && context.elf_rejects == 2, 58),
+            (
+                context.store_dev.present() && context.store.record.node_id != 0,
+                59,
+            ),
+            (
+                context.node_health_queries == 1 && context.net_recv_pid == 0,
+                60,
+            ),
+            (context.ram_frames > 0, 61),
+            (context.kill_pending == 0 && context.opcmd_ptr == 0, 62),
+            (
+                context.store.io_failures == 0
+                    || (context.store.record.seq == context.store.record.boot_count
+                        && (20..=21).contains(&context.store_queue.submitted())
+                        && context.store_queue.completed() == context.store_queue.submitted() - 1),
+                63,
+            ),
+            (context.operator.power() == Some(POWER_SHUTDOWN), 64),
+            (context.supervisor.all_terminal(), 65),
+            (
+                context.store_queue.refused() == 0 && context.store_queue.is_empty(),
+                66,
             ),
         ] {
             if !ok {

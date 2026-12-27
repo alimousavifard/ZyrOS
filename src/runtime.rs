@@ -794,6 +794,8 @@ pub struct RuntimeEvidence {
     pub store_corrupt_slots: u64,
     pub store_dma_frames: u64,
     pub store_requests: u64,
+    /// REC-01: contained storage I/O failures.
+    pub store_io_failures: u64,
     pub node_id_present: u64,
     pub node_health_queries: u64,
     pub net_present: u64,
@@ -889,12 +891,25 @@ impl RuntimeEvidence {
             // nothing (one flush/request pair fewer) and
             // may carry boot_count/seq 0 with no identity.
             && self.store_seq >= self.store_boot_count
-            && ((self.store_boot_count > 0
+            && ((self.store_io_failures == 0
+                && self.store_boot_count > 0
                 && self.store_flushes == self.store_writes + 2
                 && self.store_requests == 19 + self.store_writes * 2)
-                || (self.store_writes == 0
+                || (self.store_io_failures == 0
+                    && self.store_writes == 0
                     && self.store_flushes == 1
-                    && self.store_requests == 17))
+                    && self.store_requests == 17)
+                // REC-01 degraded shape: contained I/O
+                // failures skip flushes/requests they
+                // never completed, bounded by the clean
+                // shape plus one submitted request per
+                // failure; exact clean shapes above stay
+                // mandatory when no failure occurred.
+                || (self.store_io_failures > 0
+                    && self.store_flushes <= self.store_writes + 2
+                    && self.store_requests >= 17
+                    && self.store_requests
+                        <= 21 + self.store_writes * 2 + self.store_io_failures))
             && matches!(expected_buddy_delta(self.workers, self.store_dma_frames, self.net_present, self.net_dma_frames),
                 Some(delta) if delta == self.buddy_delta_frames)
             && (self.node_id_present == 1
@@ -949,7 +964,10 @@ impl RuntimeEvidence {
             && self.ipc_send_epipe == 1
             && self.console_out_msgs == 39
             && ((self.store_note_at_boot == 0 && self.console_out_bytes == 967)
-                || (self.store_note_at_boot == 1 && self.console_out_bytes == 973))
+                || (self.store_note_at_boot == 1 && self.console_out_bytes == 973)
+                // REC-01 degraded demo: note error/empty
+                // replies are shorter than stored/hello.
+                || (self.store_io_failures == 1 && self.console_out_bytes < 967))
             && self.console_line_len == 8
             && self.console_lines == 17
             && self.console_injected_bytes == 153
@@ -972,13 +990,21 @@ impl RuntimeEvidence {
             && self.svc_rejects == 2
             && self.svc_status_queries == 8
             && self.store_boot_count >= 1
-            && self.store_seq > self.store_boot_count
-            && self.store_seq <= 2 * self.store_boot_count
-            && self.store_note_len == 11
+            && ((self.store_io_failures == 0
+                && self.store_seq > self.store_boot_count
+                && self.store_seq <= 2 * self.store_boot_count
+                && self.store_note_len == 11
+                && self.store_writes == 1
+                && self.store_flushes == 3
+                && self.store_requests == 21)
+                // REC-01 degraded demo exact shape.
+                || (self.store_io_failures == 1
+                    && self.store_seq == self.store_boot_count
+                    && self.store_note_len == 0
+                    && self.store_writes <= 1
+                    && self.store_flushes == 2
+                    && (self.store_requests == 20 || self.store_requests == 21)))
             && self.store_reads == 2
-            && self.store_writes == 1
-            && self.store_flushes == 3
-            && self.store_requests == 21
             && self.node_id_present == 1
             && self.node_health_queries == 1
             && self.net_eperm == 2
@@ -1322,6 +1348,7 @@ mod tests {
             store_corrupt_slots: 0,
             store_dma_frames: DMA_FRAMES,
             store_requests: 21,
+            store_io_failures: 0,
             node_id_present: 1,
             node_health_queries: 1,
             net_present: 1,

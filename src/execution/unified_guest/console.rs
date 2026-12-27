@@ -158,7 +158,19 @@ pub(super) fn poll_console_input(context: &mut UnifiedContext) {
                             .kernel_send(CHAN_CONSOLE_IN, &line_bytes[..line_len])
                         {
                             Ok(wake) => wake,
-                            Err(_) => fail("console-line", line_len as u64),
+                            Err(_) => {
+                                // REC-01: first-line IPC
+                                // refused (full/dead inbox):
+                                // drop the one line classed
+                                // instead of halting.
+                                record_contained(
+                                    context,
+                                    "console-line",
+                                    crate::unified::RecoveryAction::RejectRequest,
+                                    line_len as u64,
+                                );
+                                return;
+                            }
                         };
                         record_ipc_send(0, CHAN_CONSOLE_IN, &line_bytes[..line_len], "input");
                         deliver_woken(context, CHAN_CONSOLE_IN, wake);
