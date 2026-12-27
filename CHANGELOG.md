@@ -10,10 +10,14 @@ accepted only after exact-commit CI passes; see
 
 ## [Unreleased]
 
+## [0.3.0] — Stabilization and device model
+
+Release: <https://github.com/alimousavifard/ZyrOS/releases/tag/v0.3.0>
+
 ### Added
 
 - D-01 device model and native inventory
-  (ADR-119, candidate): allocation-free `no_std`
+  (ADR-119, accepted `ee9d121`): allocation-free `no_std`
   `zyros-device-model` crate (Node/Device/Identity/
   Inventory/Health/Capability/Policy/Workload/Task/
   ExecutionResult/AuditEvent, model v0.1); kernel
