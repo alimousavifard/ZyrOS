@@ -578,12 +578,16 @@
         "Single-BSP serialized access only; harvest and delivery never overlap.",
         "A full ring drops classed and counted; the oldest frame is never overwritten."
       ],
-      "notes": "Added in NET-01 (ADR-112) as its own static because the dispatcher context is constructed by value on the boot stack; registered in the same package (GATE-01 lesson).",
+      "notes": "Added in NET-01 (ADR-112) as its own static because the dispatcher context is constructed by value on the boot stack; registered in the same package (GATE-01 lesson). The drivers module is cfg(zyros_unified), so the isolated buddy/irq/pm-clock profiles compile it out, exactly like unified-dispatcher-context.",
       "owner": "drivers::virtio::net",
       "alignment_bytes": 8,
       "occupancy_status": "unknown",
       "occupancy_notes": "Queue depth, held maximum and ring-full drops are reported in [RT-PERF] (net_rx_queued/net_rx_held_max/net_rx_ring_drops).",
-      "excluded_features": []
+      "excluded_features": [
+        "qemu-buddy-page-table-test",
+        "qemu-irq-entry-test",
+        "qemu-pm-clock-test"
+      ]
     }
   ]
 }
