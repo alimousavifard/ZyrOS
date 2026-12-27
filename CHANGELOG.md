@@ -12,6 +12,19 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- FAB-01 authenticated two-node fabric link
+  (ADR-121, implemented locally on `238f04c`;
+  exact-commit CI is the acceptance gate):
+  HMAC-SHA-256-authenticated, nonce-replay-guarded
+  UDP frames in `zyros-device-model::fabric`,
+  fixed inventory-summary exchange, remote
+  `Observe` only through the policy gate, all other
+  remote capabilities denied with provenance.
+  Two-node host proof over real UDP sockets
+  (`tests/fabric_udp.rs`). Authentication only:
+  no encryption, key exchange, discovery, or
+  kernel/netsvc fabric transport yet.
+
 - AGT-01 first real agent (ADR-120, implemented
   locally on `9fcaf51`; exact-commit CI is the
   acceptance gate): operational agent cycle every 128
