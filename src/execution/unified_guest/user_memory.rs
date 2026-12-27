@@ -10,6 +10,18 @@ pub(super) fn copyin128(
     validate_write_range(ptr, len).ok()?;
     copy_in(c, root, ptr, len)
 }
+/// FIX-05 (ADR-113): console writes up to one node line
+/// (256 bytes) copy in whole; the kernel chunks them
+/// into <=128-byte console IPC messages.
+pub(super) fn copyin256(
+    c: &UnifiedContext,
+    root: u64,
+    ptr: u64,
+    len: u64,
+) -> Option<[u8; NODE_LINE_BYTES]> {
+    validate_write_range(ptr, len).ok()?;
+    copy_in(c, root, ptr, len)
+}
 pub(super) fn copyin_frame(
     c: &UnifiedContext,
     root: u64,
@@ -65,6 +77,13 @@ fn copy_in<const N: usize>(
 
 pub(super) fn recv_buffer_valid(c: &UnifiedContext, root: u64, ptr: u64) -> bool {
     let cap = IPC_MSG_BYTES as u64;
+    validate_write_range(ptr, cap).is_ok() && pages_valid(c, root, ptr, cap)
+}
+/// FIX-05 (ADR-113): the node health/status line buffer
+/// is one 256-byte frame, validated over its full span
+/// (it may cross into the next writable user page).
+pub(super) fn node_buffer_valid(c: &UnifiedContext, root: u64, ptr: u64) -> bool {
+    let cap = NODE_LINE_BYTES as u64;
     validate_write_range(ptr, cap).is_ok() && pages_valid(c, root, ptr, cap)
 }
 pub(super) fn frame_buffer_valid(c: &UnifiedContext, root: u64, ptr: u64) -> bool {

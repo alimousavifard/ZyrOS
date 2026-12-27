@@ -113,13 +113,13 @@ def absent_variant(serial):
                             "dev=blk,com1,lapic,net0")
     for old_total, new_total in [
             ("net_blocks=26", "net_blocks=0"),
-            ("resumes=388", "resumes=317"),
+            ("resumes=389", "resumes=318"),
             ("wait_blocks=19", "wait_blocks=20"),
             ("ipc_blocks=94", "ipc_blocks=113"),
-            ("dispatches=666", "dispatches=589"),
-            ("switches=1332", "switches=1178"),
+            ("dispatches=667", "dispatches=590"),
+            ("switches=1334", "switches=1180"),
             ("trans_cc=280", "trans_cc=203"),
-            ("syscalls=559", "syscalls=482")]:
+            ("syscalls=560", "syscalls=483")]:
         assert old_total in serial, old_total
         serial = serial.replace(old_total, new_total)
     lines = []

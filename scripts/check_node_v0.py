@@ -101,8 +101,9 @@ def check_boot(serial, boot_count, generated, first_read):
         (health.start(), "health record"),
         (pos(serial, "[RT-OP-CMD] seq=4 cmd=status", "status cmd"),
          "status"),
-        (pos(serial, "status: faultsvc=failed oksvc=running "
-                     "oncesvc=stopped netsvc=running killsvc=idle",
+        (pos(serial, "status: fault=failed/2/killed "
+                     "ok=running/0/none once=stopped/0/nonzero-exit "
+                     "net=running/0/none kill=idle/0/none",
                      "status reply"),
          "status reply"),
         (pos(serial, "[RT-OP-CMD] seq=5 cmd=spawn", "spawn cmd"),

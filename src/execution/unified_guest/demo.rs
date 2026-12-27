@@ -39,8 +39,8 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
         && context.ipc_recv_einval == 1
         && context.ipc.all_queues_empty()
         && context.console_out_msgs == 39
-        && ((context.store.note_at_boot && context.console_out_bytes == 943)
-            || (!context.store.note_at_boot && context.console_out_bytes == 937))
+        && ((context.store.note_at_boot && context.console_out_bytes == 973)
+            || (!context.store.note_at_boot && context.console_out_bytes == 967))
         && context.console_line_len == 8
         && context.console_lines == 17
         && context.echo_batch.batches() == 17
@@ -146,8 +146,8 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
             (context.ipc.kernel_sends() == 18, 9),
             (
                 context.console_out_msgs == 39
-                    && ((context.store.note_at_boot && context.console_out_bytes == 943)
-                        || (!context.store.note_at_boot && context.console_out_bytes == 937)),
+                    && ((context.store.note_at_boot && context.console_out_bytes == 973)
+                        || (!context.store.note_at_boot && context.console_out_bytes == 967)),
                 10,
             ),
             (

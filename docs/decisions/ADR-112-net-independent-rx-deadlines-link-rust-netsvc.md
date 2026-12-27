@@ -1,7 +1,7 @@
 # ADR-112: Independent RX, overall deadlines, link state, Rust netsvc (NET-01)
 
-Status: NET-01 candidate pending exact-commit CI
-(34 profiles, version stays `0.2.0`). SVC-01 is
+Status: NET-01 accepted: merged to `main` as
+`9d523b3` (34 profiles, version `0.2.0`). SVC-01 is
 accepted: merged to `main` as `b688f8a`. This package
 is based on `b688f8a` and bundles that acceptance
 record (decisions index, STATUS, CHANGELOG, ADR-111

@@ -103,7 +103,7 @@ def plan_boot(suite, count=1, seconds=0.0):
             steps += [
                 Step("help", "commands: help health status"),
                 Step("health", HEALTH_MARKER),
-                Step("status", "status: faultsvc="),
+                Step("status", "status: fault="),
                 Step("spawn", "spawn: exit=42"),
                 Step("write note stb-mixed", "note: stored"),
                 Step("read note", "note: stb-mixed"),
