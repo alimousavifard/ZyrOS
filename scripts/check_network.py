@@ -53,7 +53,7 @@ NET_BASE_PRESENT = re.compile(
     r"rx_queue_size=(\d+) tx_queue_size=(\d+) "
     r"rx_buffers=8 tx_buffers=8 dma_frames=(\d+) "
     r"buddy_free_before=(\d+) buddy_free_after=(\d+) "
-    r"features=mac retained=1")
+    r"features=mac\+status retained=1")
 NET_BASE_ABSENT = re.compile(
     r"\[RT-NET-BASE\] present=0 class=(absent|modern-only) "
     r"detail=(\d+) dma_frames=0 "
@@ -114,7 +114,7 @@ def check_network(serial, buddy_free_before=None):
     geometry derived from the three device queue sizes.
     """
     for prefix in ("[RT-NET-BASE]", "[RT-NET-SELFTEST]",
-                   "[RT-NET-PROBE]"):
+                   "[RT-NET-PROBE]", "[RT-NET-LINK]"):
         require(serial.count(prefix) == 1, f"wrong {prefix} count")
     result = RESULT_NET.search(serial)
     require(result is not None, "missing [RT-RESULT] net fields")
@@ -123,6 +123,14 @@ def check_network(serial, buddy_free_before=None):
     require(eperm == 2 and status == 4 and drops == 0
             and mac_queries == 2,
             "net probe/status/drop/mac counters wrong")
+    # NET-01: exactly one initial link record, state and
+    # source class matching presence, no transitions in
+    # a clean harness boot.
+    link = ("[RT-NET-LINK] state=up source=config-status "
+            "transitions=0 tick=0" if present else
+            "[RT-NET-LINK] state=down source=absent "
+            "transitions=0 tick=0")
+    require(link in serial, "initial link record wrong")
     frames = [(int(pid), direction, int(length))
               for pid, direction, length in NET_FRAME.findall(serial)]
     probe = NET_PROBE.search(serial)
@@ -202,11 +210,11 @@ def check_network(serial, buddy_free_before=None):
                     and (frame[2] == want[2] if want[2] is not None
                          else 42 <= frame[2] <= 64),
                     f"net frame sequence wrong: {frame} != {want}")
-        require(serial.count("ping: replies=4/4 arp=ok drops=0") == 2
+        require(serial.count("ping: replies=4/4 arp=ok drops=0 timeout=0") == 2
                 and serial.count("udp: waiting port=7777 echoes=4") == 2
-                and serial.count("udp: echoes=4/4 drops=4") == 2
+                and serial.count("udp: echoes=4/4 drops=4 timeout=0") == 2
                 and "net: mac=" + HARNESS_MAC
-                + " ip=10.0.2.15 gw=10.0.2.2 present=1" in serial
+                + " ip=10.0.2.15 gw=10.0.2.2 present=1 link=1" in serial
                 and "kill net: status=265 restarted=1" in serial,
                 "present-NIC operator net output wrong")
     elif present == 0:
@@ -229,11 +237,11 @@ def check_network(serial, buddy_free_before=None):
                 "absent-NIC result counters/delta wrong")
         require(frames == [],
                 "absent-NIC boot carries frame records")
-        require(serial.count("ping: replies=0/4 arp=no drops=0") == 2
+        require(serial.count("ping: replies=0/4 arp=no drops=0 timeout=0") == 2
                 and serial.count("udp: waiting port=7777 echoes=4") == 2
-                and serial.count("udp: echoes=0/4 drops=0") == 2
+                and serial.count("udp: echoes=0/4 drops=0 timeout=0") == 2
                 and "net: mac=00:00:00:00:00:00"
-                " ip=10.0.2.15 gw=10.0.2.2 present=0" in serial
+                " ip=10.0.2.15 gw=10.0.2.2 present=0 link=0" in serial
                 and "kill net: status=265 restarted=1" in serial,
                 "absent-NIC operator net output wrong")
     else:

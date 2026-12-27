@@ -228,7 +228,7 @@ start_udp_peer() {
       && "${QEMU_TEST_NO_NIC:-0}" != "1" ]]; then
     python3 scripts/udp_echo_peer.py \
       --serial-log "$serial_log" --port "$UDP_PORT" \
-      --sessions 2 --timeout "$TIMEOUT_SECONDS" \
+      --sessions 2 --burst --timeout "$TIMEOUT_SECONDS" \
       >"$peer_log" 2>&1 &
     UDP_PEER_PID=$!
     echo "[QEMU] NW-04 UDP peer pid=$UDP_PEER_PID port=$UDP_PORT log=$peer_log"
@@ -1729,7 +1729,7 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
   fi
   # NV-03..NV-07/AD-07: IPC + console + ELF + supervision +
   # operator command + storage counts.
-  for RT_COUNT in '[RT-INIT-WRITE] 19' '[RT-IPC-SEND] 133' '[RT-IPC-RECV] 133' '[RT-CONSOLE-OUT] 39' '[RT-CONSOLE-LINE] 17' '[RT-SPAWN] 31' '[RT-REAP] 31' '[RT-ELF-LOAD] 4' '[RT-ELF-REJECT] 2' '[RT-SVC-START] 9' '[RT-SVC-EXIT] 9' '[RT-SVC-HEARTBEAT] 1' '[RT-SVC-FAILED] 2' '[RT-SVC-REJECT] 2' '[RT-SVC-STATUS] 8' '[RT-OP-CMD] 16' '[RT-POWER-STOP] 6' '[RT-STORE-READ] 2' '[RT-KILL] 4' '[RT-SVC-CONTROL] 2' '[RT-SVC-STOP-TIMEOUT] 1'; do
+  for RT_COUNT in '[RT-INIT-WRITE] 19' '[RT-IPC-SEND] 133' '[RT-IPC-RECV] 133' '[RT-CONSOLE-OUT] 39' '[RT-CONSOLE-LINE] 17' '[RT-SPAWN] 31' '[RT-REAP] 31' '[RT-ELF-LOAD] 6' '[RT-ELF-REJECT] 2' '[RT-SVC-START] 9' '[RT-SVC-EXIT] 9' '[RT-SVC-HEARTBEAT] 1' '[RT-SVC-FAILED] 2' '[RT-SVC-REJECT] 2' '[RT-SVC-STATUS] 8' '[RT-OP-CMD] 16' '[RT-POWER-STOP] 6' '[RT-STORE-READ] 2' '[RT-KILL] 4' '[RT-SVC-CONTROL] 2' '[RT-SVC-STOP-TIMEOUT] 1'; do
     RT_RECORD="${RT_COUNT% *}"
     RT_EXPECTED="${RT_COUNT##* }"
     if [[ "$(grep -Fc "$RT_RECORD" "$SERIAL_LOG" 2>/dev/null || true)" -ne "$RT_EXPECTED" ]]; then

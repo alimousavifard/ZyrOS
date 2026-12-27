@@ -1058,6 +1058,32 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             }
             resume(context, id, slot, frame);
         }
+        SYS_NET_INFO if context.production => {
+            // NET-01 (ABI v0.12): link state, tick clock
+            // and classed backpressure counters for the
+            // GRANT_NET holder (init may also call it).
+            // The tick selector is how netsvc bounds an
+            // operator command overall; absent NIC
+            // reports link=0/zero counters, never an
+            // error, and the tick always answers.
+            let grants = context.spawn.grants_of(pid);
+            if pid != 1 && grants & GRANT_NET == 0 {
+                frame.rax = (-EPERM) as u64;
+            } else {
+                frame.rax = match frame.rdi {
+                    NET_INFO_LINK => u64::from(context.net_dev.link.up()),
+                    NET_INFO_TICK => exceptions::userpreempt::tick_cell(),
+                    NET_INFO_RX_QUEUED => net_rx_queued_len(&context.net_dev) as u64,
+                    NET_INFO_RX_RING_DROPS => context.net_dev.rx_ring_drops(),
+                    NET_INFO_TX_FULL_DROPS => {
+                        context.net_dev.tx_full_drops + context.net_dev.tx_link_drops
+                    }
+                    NET_INFO_LINK_TRANSITIONS => context.net_dev.link.transitions(),
+                    _ => (-EINVAL) as u64,
+                };
+            }
+            resume(context, id, slot, frame);
+        }
         _ => {
             context.enosys += 1;
             frame.rax = (-ENOSYS) as u64;

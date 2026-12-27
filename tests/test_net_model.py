@@ -264,8 +264,8 @@ class NetModelTests(unittest.TestCase):
 
     def test_class_names_present_in_rust(self):
         names = re.findall(r'=> "([a-z0-9-]+)",', SOURCE)
-        self.assertEqual(len(names), 23)
-        self.assertEqual(len(set(names)), 23)
+        self.assertEqual(len(names), 26)
+        self.assertEqual(len(set(names)), 26)
         for name in (
                 "truncated", "oversize", "ethertype", "bad-source",
                 "not-for-us", "arp-fields", "arp-opcode", "arp-conflict",
@@ -273,7 +273,8 @@ class NetModelTests(unittest.TestCase):
                 "ipv4-checksum", "ipv4-length", "ipv4-ttl", "ipv4-protocol",
                 "icmp-type", "icmp-code", "icmp-checksum",
                 "icmp-id-seq-mismatch", "udp-length", "udp-checksum",
-                "udp-port"):
+                "udp-port", "absent", "config-status",
+                "assumed-up"):
             self.assertIn(name, names)
 
     def test_arp_request_and_gratuitous_accepted(self):

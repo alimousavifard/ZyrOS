@@ -113,8 +113,9 @@ pub fn send(channel: u64, bytes: &[u8]) -> Result<usize, Error> {
 }
 
 /// Receive one IPC message on `channel` into `buffer`
-/// (at most IPC_MSG_BYTES); blocks until a message
-/// arrives. Returns the message length.
+/// (cap must equal IPC_MSG_BYTES exactly); blocks
+/// until a message arrives. Returns the message
+/// length.
 pub fn recv(channel: u64, buffer: &mut [u8]) -> Result<usize, Error> {
     // SAFETY: ptr/len describe the caller's own buffer.
     let raw = unsafe {
@@ -126,6 +127,54 @@ pub fn recv(channel: u64, buffer: &mut [u8]) -> Result<usize, Error> {
         )
     };
     Error::decode(raw).map(|value| value as usize)
+}
+
+/// NET-01 (ADR-112) frame-pipe wrappers for the
+/// GRANT_NET holder. Each is exactly one gate, like
+/// every wrapper above; the writable-leaf rule for
+/// copy-in applies to `net_send`'s slice.
+
+/// Send one raw Ethernet frame (14..=1514 bytes).
+/// `-EAGAIN` is the bounded TX queue refusing (every
+/// buffer device-owned, or link down): counted
+/// classed in the kernel, retry is the caller's.
+pub fn net_send(frame: &[u8]) -> Result<usize, Error> {
+    // SAFETY: ptr/len describe the caller's own slice.
+    let raw = unsafe { raw_syscall(SYS_NET_SEND, frame.as_ptr() as u64, frame.len() as u64, 0) };
+    Error::decode(raw).map(|value| value as usize)
+}
+
+/// Block for one inbound frame into `buffer` (cap
+/// must be the 1514-byte maximum frame), at most
+/// `deadline_ticks` ticks (0 = 64 default, 1..=512
+/// explicit, above is `-EINVAL`). `-EAGAIN` is the
+/// per-wait deadline expiring with no frame.
+pub fn net_recv(buffer: &mut [u8], deadline_ticks: u64) -> Result<usize, Error> {
+    // SAFETY: ptr/len describe the caller's own buffer.
+    let raw = unsafe {
+        raw_syscall(
+            SYS_NET_RECV,
+            buffer.as_mut_ptr() as u64,
+            buffer.len() as u64,
+            deadline_ticks,
+        )
+    };
+    Error::decode(raw).map(|value| value as usize)
+}
+
+/// This node's MAC packed little-endian, or
+/// `-ENOENT` when no NIC is present.
+pub fn net_mac() -> Result<u64, Error> {
+    // SAFETY: no arguments, no pointers.
+    Error::decode(unsafe { raw_syscall(SYS_NET_MAC, 0, 0, 0) })
+}
+
+/// One NET-01 `net_info` selector value (link state,
+/// tick clock, backpressure counters). Unknown
+/// selector is `-EINVAL`; no grant is `-EPERM`.
+pub fn net_info(selector: u64) -> Result<u64, Error> {
+    // SAFETY: plain integer argument.
+    Error::decode(unsafe { raw_syscall(SYS_NET_INFO, selector, 0, 0) })
 }
 
 /// Entry ABI v1 check every program performs first:

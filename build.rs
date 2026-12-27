@@ -41,6 +41,11 @@ fn build_userspace() {
         "userspace/oksvc/build.rs",
         "userspace/oksvc/linker.ld",
         "userspace/oksvc/src/main.rs",
+        "userspace/netsvc/Cargo.toml",
+        "userspace/netsvc/build.rs",
+        "userspace/netsvc/linker.ld",
+        "userspace/netsvc/src/main.rs",
+        "crates/zyros-abi/src/sdk.rs",
         "crates/zyros-abi/src/lib.rs",
         "crates/zyros-abi/src/numbers.rs",
     ] {
@@ -85,6 +90,12 @@ fn build_userspace() {
     let oksvc = target_dir.join("x86_64-unknown-none/release/zyros-oksvc");
     assert!(oksvc.is_file(), "oksvc ELF missing: {}", oksvc.display());
     println!("cargo:rustc-env=ZYROS_OKSVC_ELF={}", oksvc.display());
+    // NET-01 (ADR-112): netsvc migrated from the
+    // hand-laid blob to Rust userspace, embedded as
+    // image 10 with the same supervisor entry/grants.
+    let netsvc = target_dir.join("x86_64-unknown-none/release/zyros-netsvc");
+    assert!(netsvc.is_file(), "netsvc ELF missing: {}", netsvc.display());
+    println!("cargo:rustc-env=ZYROS_NETSVC_ELF={}", netsvc.display());
 }
 
 fn main() {

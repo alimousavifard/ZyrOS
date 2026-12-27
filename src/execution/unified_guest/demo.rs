@@ -39,8 +39,8 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
         && context.ipc_recv_einval == 1
         && context.ipc.all_queues_empty()
         && context.console_out_msgs == 39
-        && ((context.store.note_at_boot && context.console_out_bytes == 896)
-            || (!context.store.note_at_boot && context.console_out_bytes == 890))
+        && ((context.store.note_at_boot && context.console_out_bytes == 943)
+            || (!context.store.note_at_boot && context.console_out_bytes == 937))
         && context.console_line_len == 8
         && context.console_lines == 17
         && context.echo_batch.batches() == 17
@@ -56,7 +56,7 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
         && context.kill_eperm == 1
         && context.kill_pending == 0
         && context.opcmd_ptr == 0
-        && context.elf_loads == 4
+        && context.elf_loads == 6
         && context.elf_rejects == 2
         && context.supervisor.starts() == 9
         && context.supervisor.restarts() == 4
@@ -146,8 +146,8 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
             (context.ipc.kernel_sends() == 18, 9),
             (
                 context.console_out_msgs == 39
-                    && ((context.store.note_at_boot && context.console_out_bytes == 896)
-                        || (!context.store.note_at_boot && context.console_out_bytes == 890)),
+                    && ((context.store.note_at_boot && context.console_out_bytes == 943)
+                        || (!context.store.note_at_boot && context.console_out_bytes == 937)),
                 10,
             ),
             (
@@ -158,7 +158,7 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
                 context.operator.commands() == 16 && context.operator.kills() == 4,
                 12,
             ),
-            (context.elf_loads == 4 && context.elf_rejects == 2, 13),
+            (context.elf_loads == 6 && context.elf_rejects == 2, 13),
             (context.supervisor.status_queries() == 8, 14),
             (context.spawn_enoent == 1 && context.spawn_eagain == 2, 15),
             (context.wait_echild == 1 && context.enosys == 1, 16),
@@ -240,6 +240,19 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
                     && context.store.record.node_id != 0
                     && context.store.record.boot_count >= 1,
                 32,
+            ),
+            (context.console_out_msgs == 39, 33),
+            (context.store.record.note_len == 11, 36),
+            (
+                context.operator.power() == Some(POWER_SHUTDOWN)
+                    && context.kill_pending == 0
+                    && context.opcmd_ptr == 0,
+                35,
+            ),
+            (
+                context.store.record.seq > context.store.record.boot_count
+                    && context.store.record.seq <= 2 * context.store.record.boot_count,
+                34,
             ),
             (
                 context.supervisor.starts() == 9

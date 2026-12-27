@@ -120,8 +120,8 @@ def main():
                 or output.count(b"source=serial ") != 20 + HELP_BURST + 1
                 or output.count(health_marker) < 2
                 or output.count(b"commands: help health status") != HELP_BURST
-                or b"net: mac=00:00:00:00:00:00 ip=10.0.2.15 gw=10.0.2.2 present=0" not in output
-                or b"ping: replies=0/4 arp=no drops=0" not in output
+                or b"net: mac=00:00:00:00:00:00 ip=10.0.2.15 gw=10.0.2.2 present=0 link=0" not in output
+                or b"ping: replies=0/4 arp=no drops=0 timeout=0" not in output
                 or b"[RT-NET-FRAME]" in output
                 or b"[RT-SVC-START] svc=1 " in output
                 or b"[RT-SVC-START] svc=3 " in output

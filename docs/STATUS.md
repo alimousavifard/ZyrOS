@@ -1,4 +1,43 @@
-## SVC-01 — complete service lifecycle (candidate)
+## NET-01 — independent RX, deadlines, link state, Rust netsvc (candidate)
+
+SVC-01 accepted: merged to `main` as `b688f8a`,
+version `0.2.0`.
+
+[ADR-112](decisions/ADR-112-net-independent-rx-deadlines-link-rust-netsvc.md)
+documents NET-01. The dispatcher harvests inbound
+frames into a bounded 16-frame kernel RX ring on
+every pass, waiter or not, reposting DMA buffers in
+the same drain; ring-full, TX-full and TX-link drops
+are classed and counted in six appended `[RT-PERF]`
+fields. Operator `ping`/`udp` carry overall
+512/1024-tick deadlines (per-wait caps unchanged,
+junk never resets the total) with an ETIMEDOUT-class
+`timeout=N` reply field; `net status` gains
+`link=N`. Link state is tracked via negotiated
+`VIRTIO_NET_F_STATUS` config status (assumed-up /
+absent classes otherwise), transitions recorded once
+in `[RT-NET-LINK]`, down->up re-notifies RX, and
+netsvc restart re-establishes with gratuitous ARP.
+netsvc is migrated to Rust on the SDK (image 10,
+wire behavior preserved, blob deleted, 13 frames,
+quota 16); ABI v0.12 appends `SYS_NET_INFO` (20),
+`ETIMEDOUT` (110) and SDK net wrappers. Demo deltas
+are derived in ADR-112 (records 578/532, elf_loads
+6, present resumes 527 / syscalls 559, absent
+unchanged; frame totals tx=21 rx=27 drops=0). Init
+blob 4,072 B demo (24 B spare) / 2,846 B production.
+Context 9,928 -> 9,920 B; the RX ring is its own
+24,304 B registered workspace. Local evidence:
+no-NIC demo clean, serial production clean, burst
+12-datagram guest proof both before and after the
+`udp` command, QMP link down/up reconnect; the
+present-NIC demo still reaches the local tick cap
+and local slirp loses UDP echo replies, so
+exact-commit CI (34 profiles, burst peer) is the
+acceptance gate. No `ci.yml` change; version stays
+`0.2.0`.
+
+## SVC-01 — complete service lifecycle (accepted)
 
 RES-01 accepted: merged to `main` as `36098f6`,
 version `0.2.0`.

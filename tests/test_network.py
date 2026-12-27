@@ -35,6 +35,12 @@ def absent_variant(serial):
         "arp_reply=0 drops=0",
         serial)
     serial = serial.replace(
+        "[RT-NET-LINK] state=up source=config-status "
+        "transitions=0 tick=0",
+        "[RT-NET-LINK] state=down source=absent "
+        "transitions=0 tick=0")
+    serial = serial.replace("net_link_up=1", "net_link_up=0")
+    serial = serial.replace(
         "status_word=0x0200000000000001 version=2 tx=1 rx=1",
         "status_word=0x0200000000000000 version=2 tx=0 rx=0")
     # PERF-05 absent class: no first-rx milestone, no
@@ -78,16 +84,16 @@ def absent_variant(serial):
         if not line.startswith("[RT-NET-FRAME]"))
     payload_pairs = [
         (b"net: mac=52:54:00:12:34:56 ip=10.0.2.15 "
-         b"gw=10.0.2.2 present=1\n",
+         b"gw=10.0.2.2 present=1 link=1\n",
          b"net: mac=00:00:00:00:00:00 ip=10.0.2.15 "
-         b"gw=10.0.2.2 present=0\n"),
-        (b"ping: replies=4/4 arp=ok drops=0\n",
-         b"ping: replies=0/4 arp=no drops=0\n"),
-        (b"udp: echoes=4/4 drops=4\n",
-         b"udp: echoes=0/4 drops=0\n"),
+         b"gw=10.0.2.2 present=0 link=0\n"),
+        (b"ping: replies=4/4 arp=ok drops=0 timeout=0\n",
+         b"ping: replies=0/4 arp=no drops=0 timeout=0\n"),
+        (b"udp: echoes=4/4 drops=4 timeout=0\n",
+         b"udp: echoes=0/4 drops=0 timeout=0\n"),
         (msg(0xD0, 28, bytes([1])), msg(0xD0, 28, bytes([0]))),
         (msg(0xD0, 32, bytes([1])), msg(0xD0, 32, bytes([0]))),
-        (bytes([0xE1, 1]) + bytes([0x52, 0x54, 0, 0x12, 0x34, 0x56]),
+        (bytes([0xE1, 3]) + bytes([0x52, 0x54, 0, 0x12, 0x34, 0x56]),
          bytes([0xE1, 0]) + bytes(6)),
         (msg(0xE2, 4, bytes([1, 0])), msg(0xE2, 0, bytes([0, 0]))),
         (msg(0xE3, 4, bytes([1, 4])), msg(0xE3, 0, bytes([0, 0]))),
@@ -107,13 +113,13 @@ def absent_variant(serial):
                             "dev=blk,com1,lapic,net0")
     for old_total, new_total in [
             ("net_blocks=26", "net_blocks=0"),
-            ("resumes=357", "resumes=317"),
+            ("resumes=388", "resumes=317"),
             ("wait_blocks=19", "wait_blocks=20"),
             ("ipc_blocks=94", "ipc_blocks=113"),
-            ("dispatches=635", "dispatches=589"),
-            ("switches=1270", "switches=1178"),
-            ("trans_cc=249", "trans_cc=203"),
-            ("syscalls=528", "syscalls=482")]:
+            ("dispatches=666", "dispatches=589"),
+            ("switches=1332", "switches=1178"),
+            ("trans_cc=280", "trans_cc=203"),
+            ("syscalls=559", "syscalls=482")]:
         assert old_total in serial, old_total
         serial = serial.replace(old_total, new_total)
     lines = []

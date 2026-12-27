@@ -12,8 +12,23 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- NET-01 independent RX, overall deadlines, link
+  state and Rust netsvc (ADR-112, candidate):
+  dispatcher-harvested bounded 16-frame kernel RX
+  ring with classed ring-full/TX-full/TX-link
+  backpressure counters in `[RT-PERF]`; overall
+  512/1024-tick ping/udp deadlines with
+  ETIMEDOUT-class `timeout=N` replies and `link=N`
+  in `net status`; virtio `F_STATUS` link tracking
+  with `[RT-NET-LINK]` transitions and reconnect
+  re-notify; netsvc migrated from assembly blob to
+  Rust on the SDK (wire behavior preserved); ABI
+  v0.12 appends `SYS_NET_INFO`, `ETIMEDOUT` and SDK
+  net wrappers; UDP peer burst mode in the demo
+  harness.
+
 - SVC-01 complete service lifecycle (ADR-111,
-  candidate): oksvc becomes the production heartbeat
+  accepted `b688f8a`): oksvc becomes the production heartbeat
   service (1024-tick period, 4096-tick stall window,
   kernel-consumed heartbeats, on-failure restarts);
   per-service 64-tick graceful-stop deadline with

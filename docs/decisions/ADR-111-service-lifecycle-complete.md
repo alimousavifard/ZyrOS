@@ -1,9 +1,9 @@
 # ADR-111: Complete service lifecycle (SVC-01)
 
-Status: SVC-01 candidate pending exact-commit CI
-(34 profiles, version stays `0.2.0`). RES-01 is
+Status: SVC-01 accepted: merged to `main` as
+`b688f8a` (34 profiles, version `0.2.0`). RES-01 is
 accepted: merged to `main` as `36098f6`. This package
-is based on `36098f6` and bundles that acceptance
+was based on `36098f6` and bundled that acceptance
 record (decisions index, STATUS, CHANGELOG, ADR-110
 status line).
 

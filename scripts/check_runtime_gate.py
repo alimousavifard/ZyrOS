@@ -49,7 +49,7 @@ MIN_PREEMPTIONS = 4
 YIELDS_TOTAL = 33
 SLEEPS_TOTAL = 14
 SLEEP_REQUESTED_TOTAL = 192
-RESUMES_PLUS_WAIT_BLOCKS = 496
+RESUMES_PLUS_WAIT_BLOCKS = 527
 RESUMES_PLUS_WAIT_BLOCKS_ABSENT = 450
 CHILDREN = 31
 EXITS_TOTAL = 36
@@ -78,15 +78,15 @@ STATUS_MSG = b"status: faultsvc=failed oksvc=running oncesvc=stopped netsvc=runn
 SPAWN_MSG = b"spawn: exit=42\n"
 KILL_MSG = b"kill: status=265 restarted=1\n"
 KILL_NET_MSG = b"kill net: status=265 restarted=1\n"
-PING_OK_MSG = b"ping: replies=4/4 arp=ok drops=0\n"
-PING_ABSENT_MSG = b"ping: replies=0/4 arp=no drops=0\n"
+PING_OK_MSG = b"ping: replies=4/4 arp=ok drops=0 timeout=0\n"
+PING_ABSENT_MSG = b"ping: replies=0/4 arp=no drops=0 timeout=0\n"
 UDP_READY_MSG = b"udp: waiting port=7777 echoes=4\n"
-UDP_OK_MSG = b"udp: echoes=4/4 drops=4\n"
-UDP_ABSENT_MSG = b"udp: echoes=0/4 drops=0\n"
+UDP_OK_MSG = b"udp: echoes=4/4 drops=4 timeout=0\n"
+UDP_ABSENT_MSG = b"udp: echoes=0/4 drops=0 timeout=0\n"
 NET_STATUS_PRESENT_MSG = (b"net: mac=52:54:00:12:34:56 "
-                          b"ip=10.0.2.15 gw=10.0.2.2 present=1\n")
+                          b"ip=10.0.2.15 gw=10.0.2.2 present=1 link=1\n")
 NET_STATUS_ABSENT_MSG = (b"net: mac=00:00:00:00:00:00 "
-                         b"ip=10.0.2.15 gw=10.0.2.2 present=0\n")
+                         b"ip=10.0.2.15 gw=10.0.2.2 present=0 link=0\n")
 HARNESS_MAC_BYTES = bytes([0x52, 0x54, 0x00, 0x12, 0x34, 0x56])
 NOTE_EMPTY_MSG = b"note: empty\n"
 NOTE_STORED_MSG = b"note: stored\n"
@@ -177,8 +177,9 @@ def expected_ipc(note_at_boot, health_msg, net_present):
     # NW-03/NW-04 net status + ping/udp replies,
     # restart ack, ping/udp again.
     mac = HARNESS_MAC_BYTES if net_present else bytes(6)
+    # NET-01: status byte is present | link<<1.
     sends[1].append((NET_PID, "send",
-                     bytes([0xE1, net_present]) + mac))
+                     bytes([0xE1, net_present * 3]) + mac))
     replies = 4 if net_present else 0
     udp_drops = 4 if net_present else 0
     sends[1].append((NET_PID, "send",
@@ -460,7 +461,7 @@ def check_runtime(serial):
     require(serial.count("[RT-SPAWN]") == CHILDREN, "wrong spawn count")
     require(serial.count("[RT-REAP]") == CHILDREN, "wrong reap count")
     require(serial.count("[RT-CHILD-EXIT]") == 23, "wrong child exit count")
-    require(serial.count("[RT-ELF-LOAD]") == 4, "wrong elf load count")
+    require(serial.count("[RT-ELF-LOAD]") == 6, "wrong elf load count")
     require(serial.count("[RT-ELF-REJECT]") == 2, "wrong elf reject count")
     require(serial.count("[RT-CHILD-KILL]") == 4, "wrong child kill count")
     require(serial.count("[RT-SVC-START]") == 9, "wrong svc start count")
@@ -477,7 +478,7 @@ def check_runtime(serial):
             "wrong svc control count")
     require(serial.count("[RT-SVC-STOP-TIMEOUT]") == 1,
             "wrong svc stop-timeout count")
-    require(serial.count("[RT-") in (529, 575),
+    require(serial.count("[RT-") in (532, 578),
             "unexpected extra [RT- records")
 
     base = BASE.search(serial)
@@ -680,7 +681,7 @@ def check_runtime(serial):
                 else RESUMES_PLUS_WAIT_BLOCKS_ABSENT)
             and v["net_blocks"] == (26 if v["net_present"] else 0)
             and serial.count("[RT-")
-            == (575 if v["net_present"] else 529)
+            == (578 if v["net_present"] else 532)
             and v["first_runs"] == EXITS_TOTAL
             and ENTITIES <= v["queue_max_len"] <= 12,
             "exit/resume/first-run/queue totals wrong")
@@ -746,7 +747,7 @@ def check_runtime(serial):
             + v["init_yields"] + v["init_sleeps"] + 159 + 1
             and int(init_exit.group(1)) == v["init_dispatches"]
             and int(init_exit.group(2))
-            == (528 if v["net_present"] else 482)
+            == (559 if v["net_present"] else 482)
             and int(init_exit.group(3)) == v["init_yields"],
             "init dispatch identity or exit record mismatch")
     require(v["init_syscalls"] == 167 and v["init_yields"] == 1
@@ -812,8 +813,13 @@ def check_runtime(serial):
         reap = reap_by_pid[pid]
         require(int(spawn.group(3)) == int(reap.group(3)),
                 "reap slot differs from spawn slot")
+        # NET-01: Rust netsvc (pids 28/32) claims 13
+        # frames (4 tables + 4 stack + 1 data + 4 ELF
+        # segment pages), oksvc 11, hello 16, blobs 10.
         expected_frames = (HELLO_FRAMES if pid == HELLO_PID
-                           else 11 if pid == 26 else 10)
+                           else 11 if pid == 26
+                           else 13 if pid in (NET_PID, NET2_PID)
+                           else 10)
         require(int(spawn.group(5)) == expected_frames
                 and int(reap.group(4)) == expected_frames
                 and int(spawn.group(6)) - int(spawn.group(7))
@@ -875,7 +881,7 @@ def check_runtime(serial):
             "console out sequence wrong")
     require(v["console_out_msgs"] == 39
             and v["console_out_bytes"] == sum(len(p) for p in exp_out)
-            and v["console_out_bytes"] == (896 if note_at_boot else 890)
+            and v["console_out_bytes"] == (943 if note_at_boot else 937)
             and v["console_line_len"] == 8
             and v["console_lines"] == 17
             and v["console_injected_bytes"] == 153
@@ -941,7 +947,7 @@ def check_runtime(serial):
             in serial, "elf reject record wrong")
     require("[RT-ELF-REJECT] image=12 class=quota errno=12 frames=0"
             in serial, "elf quota reject record wrong")
-    require(v["elf_loads"] == 4 and v["elf_rejects"] == 2,
+    require(v["elf_loads"] == 6 and v["elf_rejects"] == 2,
             "elf totals wrong")
     # PERF-10/SVC-01: oksvc is a Rust ELF (image 8),
     # loaded once (production heartbeat service, stopped
@@ -952,6 +958,16 @@ def check_runtime(serial):
         r"entry=0x0000000000410000 segments=2 filesz=\d+ "
         r"memsz=\d+ checksum=0x[0-9a-f]{16} pages=2 frames=11",
         serial)) == 1, "oksvc elf load records wrong")
+    # NET-01: netsvc is a Rust ELF (image 10), loaded
+    # twice (start + restart); compiler-built, so only
+    # segment count, pages and frame claim are pinned.
+    for net_pid in (NET_PID, NET2_PID):
+        require(len(re.findall(
+            rf"\[RT-ELF-LOAD\] pid={net_pid} image=10 "
+            r"entry=0x[0-9a-f]{16} segments=3 filesz=\d+ "
+            r"memsz=\d+ checksum=0x[0-9a-f]{16} pages=4 "
+            r"frames=13", serial)) == 1,
+            "netsvc elf load records wrong")
     require(int(spawn_by_pid[ELF_PID].group(6)) == baseline_free - 10
             and int(reap_by_pid[ELF_PID].group(6))
             == baseline_free - 10,
@@ -1263,7 +1279,10 @@ PERF = re.compile(
     r"quota_cpu_throttle_idles=(\d+) quota_ipc_rejects=(\d+) "
     r"quota_storage_rejects=(\d+) quota_net_tx_rejects=(\d+) "
     r"quota_net_rx_drops=(\d+) quota_child_rejects=(\d+) "
-    r"quota_log_drops=(\d+)")
+    r"quota_log_drops=(\d+) net_rx_ring_drops=(\d+) "
+    r"net_rx_queued=(\d+) net_tx_full_drops=(\d+) "
+    r"net_tx_link_drops=(\d+) net_link_up=(\d+) "
+    r"net_link_transitions=(\d+)")
 
 PHASE = re.compile(
     r"\[RT-PHASE\] mode=(\w+) console_tick=(\d+) "
@@ -1384,7 +1403,10 @@ def check_perf(serial, mode, fields):
         quota_cpu_throttled_skips, quota_cpu_throttle_idles, \
         quota_ipc_rejects, quota_storage_rejects, \
         quota_net_tx_rejects, quota_net_rx_drops, \
-        quota_child_rejects, quota_log_drops = \
+        quota_child_rejects, quota_log_drops, \
+        net_rx_ring_drops, net_rx_queued, \
+        net_tx_full_drops, net_tx_link_drops, \
+        net_link_up, net_link_transitions = \
         (int(x) for x in match.groups()[1:])
     require(perf_mode == mode, f"[RT-PERF] mode {perf_mode} != {mode}")
     require(0 < console_dispatches <= dispatches
@@ -1458,7 +1480,7 @@ def check_perf(serial, mode, fields):
     if fields.get("net_present", 1):
         require(net_rx_batches <= net_rx_polls
                 and net_rx_isr_reads <= net_rx_polls
-                and net_rx_held_max <= 8
+                and net_rx_held_max <= 16
                 and net_rx_harvested >= fields["net_rx"],
             f"{mode} [RT-PERF] batch RX accounting broken")
     else:
@@ -1467,6 +1489,19 @@ def check_perf(serial, mode, fields):
                 and net_rx_isr_reads == 0
                 and net_rx_notifies == 0,
             f"{mode} [RT-PERF] RX counters without a NIC")
+    # NET-01 (ADR-112): backpressure/link telemetry. A
+    # clean boot drops nothing classed, the link never
+    # transitions, link_up matches presence (validation
+    # and harness boots keep the link up), and the RX
+    # ring queue depth is bounded by its 16 frames
+    # (unsolicited frames may legitimately remain).
+    require(net_rx_ring_drops == 0
+            and net_tx_full_drops == 0
+            and net_tx_link_drops == 0
+            and net_link_transitions == 0
+            and net_link_up == (1 if fields.get("net_present", 1) else 0)
+            and net_rx_queued <= 16,
+            f"{mode} [RT-PERF] NET-01 telemetry broken")
     # RES-01 (ADR-110): quota accounting. Charged CPU
     # ticks are positive and cannot exceed total ticks
     # (one charge per tick at most); reject/drop counters
@@ -1521,6 +1556,12 @@ def check_perf(serial, mode, fields):
             "quota_net_rx_drops": quota_net_rx_drops,
             "quota_child_rejects": quota_child_rejects,
             "quota_log_drops": quota_log_drops,
+            "net_rx_ring_drops": net_rx_ring_drops,
+            "net_rx_queued": net_rx_queued,
+            "net_tx_full_drops": net_tx_full_drops,
+            "net_tx_link_drops": net_tx_link_drops,
+            "net_link_up": net_link_up,
+            "net_link_transitions": net_link_transitions,
             "phase": check_phase(serial, mode, fields, console_tick)}
 
 

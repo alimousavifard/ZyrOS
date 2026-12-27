@@ -625,7 +625,7 @@ pub const SLEEP_REQUESTED_TOTAL: u64 = 192;
 /// blocks across init and children through AD-07 with a
 /// NIC; each blocking wait/recv/opcmd/net_recv replaces
 /// its immediate resume.
-pub const RESUMES_PLUS_WAIT_BLOCKS: u64 = 496;
+pub const RESUMES_PLUS_WAIT_BLOCKS: u64 = 527;
 /// Same total with the NIC absent.
 pub const RESUMES_PLUS_WAIT_BLOCKS_ABSENT: u64 = 450;
 /// Entity exits: workers + init + 31 children (SVC-01:
@@ -948,8 +948,8 @@ impl RuntimeEvidence {
             && self.ipc_send_eagain == 1
             && self.ipc_send_epipe == 1
             && self.console_out_msgs == 39
-            && ((self.store_note_at_boot == 0 && self.console_out_bytes == 890)
-                || (self.store_note_at_boot == 1 && self.console_out_bytes == 896))
+            && ((self.store_note_at_boot == 0 && self.console_out_bytes == 937)
+                || (self.store_note_at_boot == 1 && self.console_out_bytes == 943))
             && self.console_line_len == 8
             && self.console_lines == 17
             && self.console_injected_bytes == 153
@@ -962,7 +962,7 @@ impl RuntimeEvidence {
             && self.power_shutdown == 1
             && self.power_reboot == 0
             && self.init_write_epipe == 1
-            && self.elf_loads == 4
+            && self.elf_loads == 6
             && self.elf_rejects == 2
             && self.svc_starts == 9
             && self.svc_restarts == 4
@@ -1290,7 +1290,7 @@ mod tests {
             ipc_send_eagain: 1,
             ipc_send_epipe: 1,
             console_out_msgs: 39,
-            console_out_bytes: 896,
+            console_out_bytes: 943,
             console_line_len: 8,
             console_lines: 17,
             console_injected_bytes: 153,
@@ -1303,7 +1303,7 @@ mod tests {
             power_shutdown: 1,
             power_reboot: 0,
             init_write_epipe: 1,
-            elf_loads: 4,
+            elf_loads: 6,
             elf_rejects: 2,
             svc_starts: 9,
             svc_restarts: 4,
