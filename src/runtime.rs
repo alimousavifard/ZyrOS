@@ -871,13 +871,23 @@ impl RuntimeEvidence {
             && self.init_wakes == self.init_sleeps
             && (self.console_serial_bytes == 0 || self.console_injected_bytes == 0)
             && self.power_action().is_some()
-            && self.store_boot_count > 0
+            // FIX-02: a writable mount appends the boot
+            // record (flushes = writes + boot + power,
+            // requests = 16 reads + 2*boot + 2*writes +
+            // power); a recovery/read-only mount appends
+            // nothing (one flush/request pair fewer) and
+            // may carry boot_count/seq 0 with no identity.
             && self.store_seq >= self.store_boot_count
-            && self.store_flushes == self.store_writes + 2
-            && self.store_requests == 19 + self.store_writes * 2
+            && ((self.store_boot_count > 0
+                && self.store_flushes == self.store_writes + 2
+                && self.store_requests == 19 + self.store_writes * 2)
+                || (self.store_writes == 0
+                    && self.store_flushes == 1
+                    && self.store_requests == 17))
             && matches!(expected_buddy_delta(self.workers, self.store_dma_frames, self.net_present, self.net_dma_frames),
                 Some(delta) if delta == self.buddy_delta_frames)
-            && self.node_id_present == 1
+            && (self.node_id_present == 1
+                || (self.store_boot_count == 0 && self.store_seq == 0))
             && (self.net_present == 1
                 || (self.net_present == 0
                     && self.net_dma_frames == 0

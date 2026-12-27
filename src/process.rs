@@ -1384,6 +1384,63 @@ pub enum SpawnError {
     ReceiverBusy,
 }
 
+/// FIX-03 (ADR-108) transactional spawn claim accounting.
+/// The guest claims a child's frames one by one; genuine
+/// memory exhaustion at any stage must roll every claimed
+/// frame back and refuse the spawn `-ENOMEM`, never halt
+/// the node. This model pins that accounting for every
+/// failure stage; the guest loop mirrors it exactly
+/// (pre-check free frames, claim, roll back on failure,
+/// commit the pid only after the claim completes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpawnClaim {
+    pub needed: u64,
+    pub claimed: u64,
+    pub rolled_back: u64,
+}
+
+impl SpawnClaim {
+    /// Net frames retained after the transaction.
+    pub const fn retained(self) -> u64 {
+        self.claimed - self.rolled_back
+    }
+}
+
+/// Simulate one spawn claim: `free_frames` available,
+/// `needed` frames, allocation failing at stage
+/// `fail_at` (0-based claim index) when given. `Ok` is a
+/// completed claim; `Err` is a fully rolled-back refusal.
+pub fn simulate_spawn_claim(
+    free_frames: u64,
+    needed: u64,
+    fail_at: Option<u64>,
+) -> Result<SpawnClaim, SpawnClaim> {
+    if free_frames < needed {
+        // Pre-check refusal: nothing claimed.
+        return Err(SpawnClaim {
+            needed,
+            claimed: 0,
+            rolled_back: 0,
+        });
+    }
+    let mut claimed = 0u64;
+    while claimed < needed {
+        if fail_at == Some(claimed) {
+            return Err(SpawnClaim {
+                needed,
+                claimed,
+                rolled_back: claimed,
+            });
+        }
+        claimed += 1;
+    }
+    Ok(SpawnClaim {
+        needed,
+        claimed,
+        rolled_back: 0,
+    })
+}
+
 pub struct SpawnTable {
     entries: [Option<SpawnEntry>; MAX_PROCESSES],
     next_pid: u64,
@@ -3852,16 +3909,30 @@ pub fn format_health_line(
             );
         }
     }
+    // FIX-04 (ADR-108): `width` is a minimum, never a
+    // modulus. The full 64-bit decimal value is always
+    // emitted (uptime past 999999 ticks, boot_count past
+    // 9999, ram past 999999 frames no longer wrap). The
+    // line lives in one 128-byte IPC message; the uptime
+    // field sits early, so even an extreme value is
+    // complete and only trailing fields could truncate.
     fn push_padded(out: &mut [u8; IPC_MSG_BYTES], len: &mut usize, value: u64, width: usize) {
-        let mut divisor = 1u64;
-        for _ in 1..width {
-            divisor *= 10;
+        let mut digits = [0u8; 20];
+        let mut count = 0usize;
+        let mut rest = value;
+        loop {
+            digits[count] = b'0' + (rest % 10) as u8;
+            count += 1;
+            rest /= 10;
+            if rest == 0 {
+                break;
+            }
         }
-        let mut rest = value % (divisor * 10);
-        while divisor > 0 {
-            push(out, len, &[b'0' + (rest / divisor) as u8]);
-            rest %= divisor;
-            divisor /= 10;
+        for _ in count..width {
+            push(out, len, b"0");
+        }
+        for index in (0..count).rev() {
+            push(out, len, &[digits[index]]);
         }
     }
     let mut out = [0u8; IPC_MSG_BYTES];
@@ -5403,6 +5474,37 @@ dev=blk,com1,lapic,net1\n"
                 .as_slice()
         );
         assert_eq!(len, 127);
+        // FIX-04: no modulo wrap past the field widths:
+        // 30 minutes of 1 ms ticks, boot 10000, ram past
+        // six digits all print in full.
+        let (line, len) = format_health_line(
+            0x0123_4567_89ab_cdef,
+            10_000,
+            1_800_000,
+            [
+                (ServiceState::Failed, 2),
+                (ServiceState::Stopped, 1),
+                (ServiceState::Stopped, 0),
+                (ServiceState::Running, 0),
+                (ServiceState::Idle, 0),
+            ],
+            1_048_576,
+            true,
+        );
+        let text = core::str::from_utf8(&line[..len]).expect("health utf8");
+        assert!(text.contains("boot=10000 up=1800000 "), "{text}");
+        assert!(text.contains("ram=1048576 "), "{text}");
+        // Extreme uptime: full 64-bit digits present.
+        let (line, len) = format_health_line(
+            1,
+            1,
+            u64::MAX,
+            [(ServiceState::Idle, 0); SERVICE_TABLE.len()],
+            1,
+            false,
+        );
+        let text = core::str::from_utf8(&line[..len]).expect("health utf8");
+        assert!(text.contains("up=18446744073709551615 "), "{text}");
         // ABI v0.5 numbers append, never renumber.
         assert_eq!((SYS_OPCMD, SYS_KILL, SYS_POWER), (10, 11, 12));
         assert_eq!((IMAGE_WAITER, ESRCH, KILL_SIGNAL), (9, 3, 9));
@@ -5487,6 +5589,31 @@ dev=blk,com1,lapic,net1\n"
             ipc.send_with_quota(7, grants, CHAN_CONSOLE_IN, &[0xb0, 7], oksvc.ipc_quota),
             Ok(0)
         );
+    }
+
+    #[test]
+    fn fix03_spawn_claim_rollback_at_every_stage() {
+        // Memory pressure: fewer free frames than needed
+        // refuses before claiming anything.
+        let refused = simulate_spawn_claim(9, 10, None).unwrap_err();
+        assert_eq!(
+            (refused.claimed, refused.rolled_back, refused.retained()),
+            (0, 0, 0)
+        );
+        // Failure at each claim stage rolls back exactly
+        // the frames claimed so far; nothing is retained
+        // and no pid would be committed.
+        for fail_at in 0..24u64 {
+            let refused = simulate_spawn_claim(1024, 24, Some(fail_at)).unwrap_err();
+            assert_eq!(refused.claimed, fail_at);
+            assert_eq!(refused.rolled_back, fail_at);
+            assert_eq!(refused.retained(), 0);
+        }
+        // Exact-fit and plentiful memory complete.
+        assert_eq!(simulate_spawn_claim(10, 10, None).unwrap().retained(), 10);
+        assert_eq!(simulate_spawn_claim(1024, 24, None).unwrap().retained(), 24);
+        // A failure stage past the claim never triggers.
+        assert!(simulate_spawn_claim(1024, 10, Some(10)).is_ok());
     }
 
     #[test]

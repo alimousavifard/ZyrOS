@@ -915,10 +915,19 @@ zyros_init_blob_note_store:
         lea rsi, [r12 + 523]
         mov rdx, rcx
         int 0x80
+        cmp rax, -1
+        je zyros_init_blob_note_refused
         cmp rax, qword ptr [r12 + 168]
         jne zyros_init_blob_bad
         lea rdi, [r12 + 1664]
         mov esi, 13
+        call zyros_init_blob_write_exact
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_note_refused:
+        // FIX-02: read-only/recovery mount refused the
+        // append (-EPERM); report and keep serving.
+        lea rdi, [r12 + 3200]
+        mov esi, 14
         call zyros_init_blob_write_exact
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_read_note:

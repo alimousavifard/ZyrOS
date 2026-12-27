@@ -12,7 +12,18 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
-- AD-09 ABI freeze and SDK (ADR-107, candidate):
+- FIX-01..04 stability/storage/spawn/health
+  (ADR-108, candidate): strict stability-boot
+  verdict with negative test; storage mount states
+  (fresh/healthy/degraded/corrupt/
+  unsupported-version/read-only) with recovery
+  mounts never minting identity or overwriting the
+  disk; transactional spawn frame claim with
+  `-ENOMEM` rollback at every stage; health line
+  full 64-bit decimal fields, no modulo wrap.
+
+- AD-09 ABI freeze and SDK (ADR-107, accepted
+  `803516b`):
   ABI v0.11 frozen append-only with version/entry
   constants in `zyros-abi` (crate `0.11.0`); typed
   `sdk` feature wrappers, each exactly one gate;

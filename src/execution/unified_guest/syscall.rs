@@ -676,8 +676,18 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 match copyin128(context, root, frame.rsi, len) {
                     Some(buffer) if crate::storage::note_is_valid(&buffer[..len as usize]) => {
                         let note = &buffer[..len as usize];
+                        // FIX-02: a read-only/recovery mount
+                        // refuses the append classed; the
+                        // node keeps running.
                         let Some(record) = context.store.note_record(note) else {
-                            fail("store-note", len);
+                            serial::write_str("[RT-STORE-WRITE] result=refused mount=");
+                            serial::write_str(context.store.mount_state.as_str());
+                            serial::write_str(" errno=");
+                            serial::write_dec_u64(EPERM as u64);
+                            serial::write_str("\r\n");
+                            frame.rax = (-EPERM) as u64;
+                            resume(context, id, slot, frame);
+                            return;
                         };
                         io::start(context, id, frame, Some(record));
                         return;
