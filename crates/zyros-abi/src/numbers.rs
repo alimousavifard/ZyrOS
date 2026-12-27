@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.17. D-01 appends
+//! Append-only user/kernel ABI v0.18. AGT-01 appends
+//! the `NODE_OP_AGENT` node-line selector (below);
+//! D-01 appends
 //! the `NODE_OP_DEVICE` node-line selector (below);
 //! FS-01 appends
 //! the named-object `store` ops and `ENOSPC` (below);
@@ -25,7 +27,7 @@
 #[allow(dead_code)]
 pub const ABI_VERSION_MAJOR: u64 = 0;
 #[allow(dead_code)]
-pub const ABI_VERSION_MINOR: u64 = 17;
+pub const ABI_VERSION_MINOR: u64 = 18;
 /// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
 /// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
 /// publishes magic at `DATA_VA` and pid at
@@ -117,6 +119,11 @@ pub const NODE_OP_STATUS: u64 = 1;
 /// workloads with state/generation) from live kernel
 /// state, in the same 256-byte frame.
 pub const NODE_OP_DEVICE: u64 = 2;
+/// AGT-01 (ADR-120): selector 3 formats the agent line
+/// (cycles, last diagnosis/action, audit count/latest,
+/// tracked service pids for init resync after an
+/// agent restart) in the same 256-byte frame.
+pub const NODE_OP_AGENT: u64 = 3;
 pub const SYS_NET_SEND: u64 = 15;
 pub const SYS_NET_RECV: u64 = 16;
 pub const SYS_NET_STATUS: u64 = 17;

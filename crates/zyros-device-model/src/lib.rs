@@ -16,10 +16,12 @@
 //! a recovery mount is degraded health, and a zero node
 //! identity stays zero (FIX-02 identity protection).
 //!
-//! Policy, task execution and audit are model-and-design
-//! only in D-01: the types and the pure decision function
-//! exist and are host-tested, but no kernel gate enforces
-//! them yet and no task runs through them. The policy
+//! AGT-01 (ADR-120) makes policy, task execution and
+//! audit live for one bounded job: the native agent
+//! observes the inventory, diagnoses a stopped or
+//! degraded service, and may restart it only through
+//! the policy gate below, with every decision audited.
+//! The policy
 //! staleness guard (monotonic epoch plus nonce), denial
 //! provenance (the exact policy epoch/hash that denied)
 //! and the per-run evidence manifest are recorded design
@@ -760,6 +762,18 @@ pub enum DenialReason {
     RuleDeny,
     /// No rule grants the capability (fail closed).
     NoRule,
+    /// AGT-01: the operator's desired state is stopped;
+    /// the agent never overrides operator intent.
+    OperatorIntent,
+    /// AGT-01: the per-service agent restart budget for
+    /// this boot is exhausted.
+    AgentBudget,
+    /// AGT-01: the per-service agent restart cooldown
+    /// has not elapsed yet.
+    Cooldown,
+    /// AGT-01: a dependency of the service is not
+    /// running, so a restart would be refused.
+    DependencyDown,
 }
 
 impl DenialReason {
@@ -769,6 +783,10 @@ impl DenialReason {
             Self::NonceMismatch => "nonce-mismatch",
             Self::RuleDeny => "rule-deny",
             Self::NoRule => "no-rule",
+            Self::OperatorIntent => "operator-intent",
+            Self::AgentBudget => "agent-budget",
+            Self::Cooldown => "cooldown",
+            Self::DependencyDown => "dependency-down",
         }
     }
 }
@@ -970,6 +988,262 @@ impl AuditLog {
     }
 }
 
+/// AGT-01 (ADR-120): the first real agent. One bounded
+/// job on the native node: observe health/device/status,
+/// diagnose a stopped or degraded service, and restart
+/// it only inside policy. The decision logic here is
+/// pure and host-tested; the kernel agent cycle supplies
+/// live observations, executes an allowed restart
+/// through the supervisor spawn machinery, and records
+/// every diagnosis/decision/action in the audit log.
+/// Bounds are part of policy, not tuning: at most
+/// `AGENT_MAX_RESTARTS_PER_SERVICE` agent restarts per
+/// service per boot, at least
+/// `AGENT_RESTART_COOLDOWN_TICKS` apart, never against
+/// operator desired state, never for validation-only
+/// services, never while a dependency is down.
+pub const AGENT_CYCLE_TICKS: u64 = 128;
+pub const AGENT_MAX_RESTARTS_PER_SERVICE: u64 = 2;
+pub const AGENT_RESTART_COOLDOWN_TICKS: u64 = 512;
+/// The agent policy epoch/nonce presented by the kernel
+/// agent cycle. A future policy update increments the
+/// epoch; a stale presenter is denied by
+/// `evaluate_policy` before any rule is consulted.
+pub const AGENT_POLICY_EPOCH: u64 = 1;
+pub const AGENT_POLICY_NONCE: u64 = 0xa67_0001;
+
+/// FNV-1a content hash for policy/evidence identity.
+/// This names the exact policy that decided; it is not
+/// a cryptographic signature and claims nothing more.
+pub const fn content_hash(bytes: &[u8]) -> [u8; 32] {
+    let mut hash = [0u8; 32];
+    let mut lane = 0usize;
+    while lane < 4 {
+        let mut value: u64 = 0xcbf2_9ce4_8422_2325 ^ (lane as u64).wrapping_mul(0x9e37_79b9);
+        let mut index = 0usize;
+        while index < bytes.len() {
+            value ^= bytes[index] as u64;
+            value = value.wrapping_mul(0x0000_0100_0000_01b3);
+            index += 1;
+        }
+        let mut byte = 0usize;
+        while byte < 8 {
+            hash[lane * 8 + byte] = (value >> (byte * 8)) as u8;
+            byte += 1;
+        }
+        lane += 1;
+    }
+    hash
+}
+
+/// The AGT-01 agent policy: observe and service-control
+/// are allowed inside the bounds above; spawn, storage
+/// write, network and power are denied (no rule, fail
+/// closed). The agent has no ambient authority beyond
+/// restarting a supervised service it diagnosed.
+pub fn agent_policy() -> Policy {
+    let mut policy = Policy::empty(
+        AGENT_POLICY_EPOCH,
+        AGENT_POLICY_NONCE,
+        content_hash(b"zyros-agent-policy-v1 observe+service-control"),
+    );
+    let _ = policy.add_rule(PolicyRule {
+        capability: Capability::Observe,
+        allow: true,
+    });
+    let _ = policy.add_rule(PolicyRule {
+        capability: Capability::ServiceControl,
+        allow: true,
+    });
+    let _ = policy.add_rule(PolicyRule {
+        capability: Capability::Power,
+        allow: false,
+    });
+    policy
+}
+
+/// One live service observation for the agent cycle:
+/// supervisor state plus the intent/failure facts the
+/// device inventory alone does not carry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServiceObservation {
+    pub id: u64,
+    pub name: &'static str,
+    pub state: WorkloadState,
+    pub desired_running: bool,
+    pub validation_only: bool,
+    pub generation: u64,
+    pub restarts: u64,
+    /// Last termination class name (`none` before any).
+    pub last_failure: &'static str,
+    /// Whether that class was a failure.
+    pub failure: bool,
+    /// Dependency mask over service ids.
+    pub depends_on: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentAction {
+    /// Nothing to do: healthy, already recovering
+    /// (backoff), or a transient state.
+    None,
+    /// Policy allows restarting this service now.
+    Restart,
+    /// A restart was considered and refused, with
+    /// provenance naming the deciding policy.
+    Denied(DenialProvenance),
+}
+
+impl AgentAction {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Restart => "restart",
+            Self::Denied(_) => "denied",
+        }
+    }
+}
+
+/// The agent's diagnosis for one cycle: the most
+/// important unhealthy service (table order within a
+/// priority class), or `service_id == 0` when every
+/// operational service is healthy/recovering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Diagnosis {
+    pub service_id: u64,
+    pub name: &'static str,
+    pub state: WorkloadState,
+    pub cause: &'static str,
+    pub health: HealthState,
+    pub action: AgentAction,
+}
+
+impl Diagnosis {
+    pub const fn healthy() -> Self {
+        Self {
+            service_id: 0,
+            name: "none",
+            state: WorkloadState::Running,
+            cause: "none",
+            health: HealthState::Healthy,
+            action: AgentAction::None,
+        }
+    }
+    /// Dedup key: the kernel records/audits a diagnosis
+    /// only when this changes, so a steady state never
+    /// spams the log or the audit ring.
+    pub const fn key(self, generation: u64) -> u64 {
+        let action = match self.action {
+            AgentAction::None => 0u64,
+            AgentAction::Restart => 1,
+            AgentAction::Denied(denial) => 2 + denial.reason as u64,
+        };
+        (self.service_id << 48)
+            | ((self.state as u64) << 40)
+            | (action << 32)
+            | (generation & 0xffff_ffff)
+    }
+}
+
+fn denial(policy: &Policy, reason: DenialReason) -> AgentAction {
+    AgentAction::Denied(DenialProvenance {
+        reason,
+        capability: Capability::ServiceControl,
+        policy_epoch: policy.epoch,
+        policy_hash: policy.hash,
+        presented_epoch: AGENT_POLICY_EPOCH,
+    })
+}
+
+/// Diagnose one agent cycle. Priority: (1) a desired-
+/// running service that is Failed, or Stopped after a
+/// failure -- restart candidate, policy-gated by
+/// budget/cooldown/dependency and `evaluate_policy`;
+/// (2) a started service the operator stopped --
+/// diagnosed, restart denied by operator intent;
+/// (3) a degraded service (backoff/stopping) -- the
+/// supervisor already owns recovery, agent waits;
+/// (4) healthy. Validation-only and never-started
+/// services are never diagnosed operationally.
+pub fn diagnose(
+    observations: &[ServiceObservation],
+    policy: &Policy,
+    agent_restarts: &[u64],
+    last_agent_restart_tick: &[u64],
+    now: u64,
+) -> Diagnosis {
+    let operational = |obs: &ServiceObservation| !obs.validation_only && obs.generation > 0;
+    // (1) Restart candidates.
+    for obs in observations.iter().filter(|obs| operational(obs)) {
+        let candidate = obs.desired_running
+            && (obs.state == WorkloadState::Failed
+                || (obs.state == WorkloadState::Stopped && obs.failure));
+        if !candidate {
+            continue;
+        }
+        let restarts = agent_restarts.get(obs.id as usize).copied().unwrap_or(0);
+        let last = last_agent_restart_tick
+            .get(obs.id as usize)
+            .copied()
+            .unwrap_or(0);
+        let dependency_down = observations.iter().any(|dep| {
+            obs.depends_on & (1u64 << dep.id) != 0 && dep.state != WorkloadState::Running
+        });
+        let action = if restarts >= AGENT_MAX_RESTARTS_PER_SERVICE {
+            denial(policy, DenialReason::AgentBudget)
+        } else if last != 0 && now.saturating_sub(last) < AGENT_RESTART_COOLDOWN_TICKS {
+            denial(policy, DenialReason::Cooldown)
+        } else if dependency_down {
+            denial(policy, DenialReason::DependencyDown)
+        } else {
+            match evaluate_policy(
+                policy,
+                AGENT_POLICY_EPOCH,
+                AGENT_POLICY_NONCE,
+                Capability::ServiceControl,
+            ) {
+                PolicyDecision::Allow => AgentAction::Restart,
+                PolicyDecision::Deny(provenance) => AgentAction::Denied(provenance),
+            }
+        };
+        return Diagnosis {
+            service_id: obs.id,
+            name: obs.name,
+            state: obs.state,
+            cause: obs.last_failure,
+            health: obs.state.health(),
+            action,
+        };
+    }
+    // (2) Operator-stopped: diagnose, never override.
+    for obs in observations.iter().filter(|obs| operational(obs)) {
+        if !obs.desired_running && obs.state == WorkloadState::Stopped {
+            return Diagnosis {
+                service_id: obs.id,
+                name: obs.name,
+                state: obs.state,
+                cause: obs.last_failure,
+                health: HealthState::Stopped,
+                action: denial(policy, DenialReason::OperatorIntent),
+            };
+        }
+    }
+    // (3) Degraded but supervisor-owned recovery.
+    for obs in observations.iter().filter(|obs| operational(obs)) {
+        if matches!(obs.state, WorkloadState::Backoff | WorkloadState::Stopping) {
+            return Diagnosis {
+                service_id: obs.id,
+                name: obs.name,
+                state: obs.state,
+                cause: obs.last_failure,
+                health: HealthState::Degraded,
+                action: AgentAction::None,
+            };
+        }
+    }
+    Diagnosis::healthy()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1160,5 +1434,122 @@ mod tests {
         };
         assert_eq!(result.state.as_str(), "denied");
         assert_eq!(result.evidence.rejected, 1);
+    }
+    fn obs(
+        id: u64,
+        name: &'static str,
+        state: WorkloadState,
+        desired: bool,
+        failure: bool,
+    ) -> ServiceObservation {
+        ServiceObservation {
+            id,
+            name,
+            state,
+            desired_running: desired,
+            validation_only: false,
+            generation: 1,
+            restarts: 0,
+            last_failure: if failure { "killed" } else { "operator-stop" },
+            failure,
+            depends_on: 0,
+        }
+    }
+
+    #[test]
+    fn agent_restarts_failed_desired_service_within_policy() {
+        let policy = agent_policy();
+        let services = [
+            obs(2, "ok", WorkloadState::Running, true, false),
+            obs(4, "net", WorkloadState::Failed, true, true),
+        ];
+        let diagnosis = diagnose(&services, &policy, &[0; 8], &[0; 8], 10_000);
+        assert_eq!(diagnosis.service_id, 4);
+        assert_eq!(diagnosis.action, AgentAction::Restart);
+        assert_eq!(diagnosis.health, HealthState::Failed);
+        // Power stays denied even though restart is allowed.
+        match evaluate_policy(
+            &policy,
+            AGENT_POLICY_EPOCH,
+            AGENT_POLICY_NONCE,
+            Capability::Power,
+        ) {
+            PolicyDecision::Deny(denial) => {
+                assert_eq!(denial.reason, DenialReason::RuleDeny)
+            }
+            other => panic!("expected power denial, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn agent_never_overrides_operator_stop() {
+        let policy = agent_policy();
+        let services = [obs(4, "net", WorkloadState::Stopped, false, false)];
+        let diagnosis = diagnose(&services, &policy, &[0; 8], &[0; 8], 10_000);
+        assert_eq!(diagnosis.service_id, 4);
+        match diagnosis.action {
+            AgentAction::Denied(denial) => {
+                assert_eq!(denial.reason, DenialReason::OperatorIntent);
+                assert_eq!(denial.policy_epoch, AGENT_POLICY_EPOCH);
+                assert_eq!(denial.policy_hash, policy.hash);
+            }
+            other => panic!("expected operator-intent denial, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn agent_budget_cooldown_and_dependency_bound_restarts() {
+        let policy = agent_policy();
+        let services = [obs(4, "net", WorkloadState::Failed, true, true)];
+        let mut restarts = [0u64; 8];
+        restarts[4] = AGENT_MAX_RESTARTS_PER_SERVICE;
+        match diagnose(&services, &policy, &restarts, &[0; 8], 10_000).action {
+            AgentAction::Denied(denial) => {
+                assert_eq!(denial.reason, DenialReason::AgentBudget)
+            }
+            other => panic!("expected budget denial, got {other:?}"),
+        }
+        let mut last = [0u64; 8];
+        last[4] = 9_900;
+        match diagnose(&services, &policy, &[0; 8], &last, 10_000).action {
+            AgentAction::Denied(denial) => {
+                assert_eq!(denial.reason, DenialReason::Cooldown)
+            }
+            other => panic!("expected cooldown denial, got {other:?}"),
+        }
+        let mut dependent = obs(5, "kill", WorkloadState::Failed, true, true);
+        dependent.depends_on = 1 << 4;
+        let services = [
+            obs(4, "net", WorkloadState::Stopped, false, false),
+            dependent,
+        ];
+        let diagnosis = diagnose(&services, &policy, &[0; 8], &[0; 8], 10_000);
+        assert_eq!(diagnosis.service_id, 5);
+        match diagnosis.action {
+            AgentAction::Denied(denial) => {
+                assert_eq!(denial.reason, DenialReason::DependencyDown)
+            }
+            other => panic!("expected dependency denial, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn agent_healthy_and_degraded_and_validation_only() {
+        let policy = agent_policy();
+        let healthy = [obs(2, "ok", WorkloadState::Running, true, false)];
+        assert_eq!(
+            diagnose(&healthy, &policy, &[0; 8], &[0; 8], 10_000),
+            Diagnosis::healthy()
+        );
+        let degraded = [obs(4, "net", WorkloadState::Backoff, true, true)];
+        let diagnosis = diagnose(&degraded, &policy, &[0; 8], &[0; 8], 10_000);
+        assert_eq!(diagnosis.health, HealthState::Degraded);
+        assert_eq!(diagnosis.action, AgentAction::None);
+        let mut validation = obs(1, "fault", WorkloadState::Failed, true, true);
+        validation.validation_only = true;
+        assert_eq!(
+            diagnose(&[validation], &policy, &[0; 8], &[0; 8], 10_000),
+            Diagnosis::healthy()
+        );
     }
 }

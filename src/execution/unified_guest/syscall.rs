@@ -414,6 +414,14 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     .send(pid, quota_key(context, pid, slot), grants, channel, b"");
                 frame.rax = (-EINVAL) as u64;
             } else if let Some(buffer) = copyin128(context, root, frame.rsi, len) {
+                if channel == CHAN_CONSOLE_IN && agent_ack_consume(pid, buffer[0]) {
+                    // AGT-01: start ack of an agent-restarted
+                    // service; kernel-consumed like a
+                    // heartbeat, never queued to init.
+                    frame.rax = len;
+                    resume(context, id, slot, frame);
+                    return;
+                }
                 if channel == CHAN_CONSOLE_IN
                     && buffer[0] == 0xb0
                     && is_heartbeat_service(context, pid)
@@ -1176,67 +1184,31 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             } else if frame.rsi != NODE_LINE_BYTES as u64
                 || (frame.rdx != NODE_OP_HEALTH
                     && frame.rdx != NODE_OP_STATUS
-                    && frame.rdx != NODE_OP_DEVICE)
+                    && frame.rdx != NODE_OP_DEVICE
+                    && frame.rdx != NODE_OP_AGENT)
             {
                 frame.rax = (-EINVAL) as u64;
             } else if !node_buffer_valid(context, root, frame.rdi) {
                 frame.rax = (-EFAULT) as u64;
+            } else if frame.rdx == NODE_OP_AGENT {
+                // AGT-01 (ADR-120): agent cycle/diagnosis/
+                // action/audit line plus tracked service
+                // pids for init resync. No record: the
+                // console line is the operator evidence,
+                // like status/device; [RT-AGENT] records
+                // carry the cycle decisions themselves.
+                let mut line = [0u8; NODE_LINE_BYTES];
+                let len = format_agent_line(context, &mut line);
+                copyout(context, root, frame.rdi, &line[..len]);
+                frame.rax = len as u64;
             } else if frame.rdx == NODE_OP_DEVICE {
                 // D-01 (ADR-119): native device-model
-                // inventory from actual devices/services:
-                // identity/boot from the store record, RAM
-                // frames, blk presence + FIX-02 mount
-                // health, net presence/link, and live
-                // supervisor states/generations. No record:
-                // the console line is the operator
-                // evidence, like status.
-                use zyros_device_model::{
-                    format_device_line, native_inventory, HealthState, NativeFacts, WorkloadState,
-                };
-                const NAMES: [&str; 5] = ["fault", "ok", "once", "net", "kill"];
-                let mut services = [(0u64, "", WorkloadState::Idle, 0u64, 0u64); 5];
-                for (index, svc) in services.iter_mut().enumerate() {
-                    let (state, starts, restarts) = context
-                        .supervisor
-                        .service_health(index as u64 + 1)
-                        .unwrap_or_else(|| fail("node-device", index as u64));
-                    *svc = (
-                        index as u64 + 1,
-                        NAMES[index],
-                        match state {
-                            crate::process::ServiceState::Idle => WorkloadState::Idle,
-                            crate::process::ServiceState::Running => WorkloadState::Running,
-                            crate::process::ServiceState::Backoff => WorkloadState::Backoff,
-                            crate::process::ServiceState::Stopped => WorkloadState::Stopped,
-                            crate::process::ServiceState::Failed => WorkloadState::Failed,
-                            crate::process::ServiceState::Stopping => WorkloadState::Stopping,
-                        },
-                        starts,
-                        restarts,
-                    );
-                }
-                let inventory = native_inventory(&NativeFacts {
-                    node_id: context.store.record.node_id,
-                    boot_count: context.store.record.boot_count,
-                    uptime_ticks: exceptions::userpreempt::tick_cell(),
-                    ram_frames: context.ram_frames,
-                    storage_present: context.store_dev.present(),
-                    storage_health: match context.store.mount_state {
-                        crate::storage::MountState::Fresh | crate::storage::MountState::Healthy => {
-                            HealthState::Healthy
-                        }
-                        crate::storage::MountState::Degraded
-                        | crate::storage::MountState::ReadOnly => HealthState::Degraded,
-                        crate::storage::MountState::Corrupt
-                        | crate::storage::MountState::UnsupportedVersion => HealthState::Failed,
-                    },
-                    storage_writable: context.store.mount_state.writable(),
-                    net_present: context.net_dev.present(),
-                    net_link_up: context.net_dev.link.up(),
-                    services,
-                });
+                // inventory from actual devices/services.
+                // No record: the console line is the
+                // operator evidence, like status.
+                let inventory = native_inventory_of(context);
                 let mut line = [0u8; NODE_LINE_BYTES];
-                let len = format_device_line(&inventory, &mut line);
+                let len = zyros_device_model::format_device_line(&inventory, &mut line);
                 copyout(context, root, frame.rdi, &line[..len]);
                 frame.rax = len as u64;
             } else if frame.rdx == NODE_OP_STATUS {

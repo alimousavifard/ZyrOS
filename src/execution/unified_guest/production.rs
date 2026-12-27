@@ -867,6 +867,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                                     service,
                                     exceptions::userpreempt::tick_cell(),
                                 );
+                                agent_note_spawn_refused(service);
                                 record_contained(
                                     context,
                                     "svc-auto-restart",
@@ -1335,6 +1336,9 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                             Ok(restarts) => restarts,
                             Err(_) => return false,
                         };
+                        if auto {
+                            agent_note_spawn_committed(service, pid);
+                        }
                         let def = match Supervisor::def(service) {
                             Some(def) => def,
                             None => return false,

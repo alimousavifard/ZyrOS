@@ -1,6 +1,6 @@
 # ZyrOS Device and Node Model
 
-- **Status:** Proposed architecture contract; no production Device Model or Registry implementation is claimed.
+- **Status:** Architecture contract; the model crate and native inventory are implemented (D-01, ADR-119, released 0.3.0) and the first bounded agent uses them (AGT-01, ADR-120, local). No production Device Registry, enrollment, or Managed Agent is claimed.
 - **Related:** [ARCHITECTURE.md](ARCHITECTURE.md), [PRODUCT_VISION.md](PRODUCT_VISION.md), [SECURITY_MODEL.md](SECURITY_MODEL.md), ADR-014 and proposed ADR-036.
 
 ## 1. Purpose
@@ -152,7 +152,7 @@ A signed message proves possession of a trusted key; it does not override local 
 | `zyros-intelligence-profile` | Per-Node intelligence profiles and tool-capability configuration | Intelligence configuration; not Node enrollment or hardware identity authority |
 | `zyros-model-router` | Policy-aware model/provider candidate selection | Model placement; not general device/workload scheduling |
 
-The hosted platform currently has no canonical `zyros-device-model` crate, production Device Registry or production Managed Agent. A future `zyros-device-model` crate is the preferred home for shared Node/Device identifiers, descriptors, capability descriptors and state vocabulary, subject to an accepted ADR and compatibility tests.
+The canonical `zyros-device-model` crate now exists (`crates/zyros-device-model`, D-01/ADR-119): shared Node/Device identifiers, descriptors, capability descriptors and state vocabulary, native inventory from live state, and the AGT-01 agent decision logic (ADR-120). There is still no production Device Registry or production Managed Agent.
 
 No crate under `platform/` may become a dependency of the freestanding Kernel. Kernel-to-platform integration must use a versioned local System API after that API exists.
 

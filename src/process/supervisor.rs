@@ -881,6 +881,14 @@ impl Supervisor {
         }
     }
 
+    /// AGT-01 (ADR-120): pid of the current incarnation
+    /// (0 when not running/stopping), so init can resync
+    /// its tracked pids after an agent restart.
+    #[allow(dead_code)]
+    pub fn pid(&self, id: u64) -> u64 {
+        Self::slot(id).map_or(0, |slot| self.services[slot].pid)
+    }
+
     /// AD-08: operator desired state of one service.
     pub fn desired_running(&self, id: u64) -> Option<bool> {
         Self::slot(id).map(|slot| self.services[slot].desired_running)

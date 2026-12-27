@@ -1,3 +1,56 @@
+## AGT-01 — first real agent (implemented locally on `9fcaf51`)
+
+[ADR-120](decisions/ADR-120-first-agent.md)
+documents AGT-01. The operational agent cycle (every
+128 ticks, never in validation) observes the D-01
+native inventory plus supervisor health/status,
+diagnoses the most important stopped/degraded
+service with pure device-model logic (`diagnose` /
+`agent_policy`, host-tested), and restarts it only
+inside policy: operator intent is never overridden
+(`operator-intent` denial), at most 2 agent restarts
+per service per boot, 512-tick cooldown, dependency
+gate, and the epoch/nonce `evaluate_policy` gate
+(power rule-denied; spawn/storage/network fail
+closed). Execution is supervisor `control(Start)`
+plus the pending-spawn machinery; the restarted
+service's ack is kernel-consumed and init resyncs
+tracked pids from the agent line before lifecycle/
+power commands. Every diagnosis change, denial,
+allowed restart and completion emits `[RT-AGENT]`
+and appends to the bounded 16-event audit log with
+denial provenance and an evidence manifest.
+Operator `agent` (code 35) via ABI v0.18
+`NODE_OP_AGENT` (3); help gains `agent` (+6 bytes),
+console pins 977 -> 983, 983 -> 989. Agent state is
+its own registered static workspace (`agent-state`,
+1920 bytes, 27 registered objects, 99.66% BSS).
+Attribution for the staleness/provenance/manifest
+design inputs is in ADR-119/ADR-120; no specific
+external mechanism is used. Limits: one native QEMU
+node, no planner/model/memory/Fabric/managed agent;
+the only action is a supervised restart; audit is
+in-memory only.
+Local evidence: format all 3 workspaces; Python 851
+(incl. agent cross-layer contract; error audit 730
+sites / 143 classes); device-model cargo test 11 +
+freestanding check; ABI cargo test 1+3; 14 unique
+MODEL steps standalone (process 64, timer_lifecycle
+205, unified 29, runtime 20) + layout 2; metadata
+pass; ELF segment audit pass; footprint+inventory
+(27 objects, 99.66% BSS); serial production clean
+(ticks=3616, dispatches=751, buddy_delta=88);
+agent guest proof (`scripts/test_agent_guest.py`)
+clean: operator-stop denial audited, netsvc Failed
+after budget exhaustion, autonomous policy-gated
+restart (`restart-queued` -> `restarted svc=4`),
+`agent`/`status` show net running with restarts=1,
+clean shutdown. Not run locally: present-NIC demo
+(local watchdog/slirp limit, as before; agent
+correctly absent in validation); device-model host
+tests are not in CI until Mimo's manual `ci.yml`
+package. Exact-commit CI (34 profiles) is the gate.
+
 ## Release 0.3.0 — stabilization and device model
 
 D-01 accepted: merged to `main` as `ee9d121` with

@@ -12,7 +12,9 @@ adds io-wake/io-block invariant sites; USR-01/ADR-116
 adds the init-elf boot-load invariant sites and
 removes the init-blob ones, +4 sites, same class
 count; D-01/ADR-119 adds one node-device invariant
-site, +1 site/class), so adding a
+site, +1 site/class; AGT-01/ADR-120 adds agent-def
+(x2) and agent-status invariant sites, +3 sites,
++2 classes), so adding a
 failure site
 forces a deliberate classification review instead of
 silently growing an unclassified halt. The Rust host
@@ -66,12 +68,12 @@ def literal_fail_sites():
 class AuditTests(unittest.TestCase):
     def test_audit_table_counts(self):
         sites = literal_fail_sites()
-        self.assertEqual(len(sites), 727)
-        self.assertEqual(len({cls for _, cls in sites}), 141)
+        self.assertEqual(len(sites), 730)
+        self.assertEqual(len({cls for _, cls in sites}), 143)
         self.assertEqual(
             Counter(domain_of(cls) for _, cls in sites),
             Counter({
-                "kernel-invariant": 541,
+                "kernel-invariant": 544,
                 "resource": 104,
                 "device": 55,
                 "storage": 11,
@@ -81,7 +83,7 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(
             Counter(domain_of(cls) for cls in {c for _, c in sites}),
             Counter({
-                "kernel-invariant": 103,
+                "kernel-invariant": 105,
                 "resource": 11,
                 "device": 10,
                 "storage": 7,
