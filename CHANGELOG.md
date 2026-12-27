@@ -12,6 +12,15 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- PERF-10+11 runtime split, service migration, quotas
+  and stability (ADR-105, candidate): I/O/phase
+  trackers move to `src/trackers.rs`; oksvc migrates
+  to the Rust `userspace/oksvc` program (image 8
+  unchanged); per-service frame and IPC quotas are
+  enforced at spawn and send; 1000 spawn/reap cycles
+  are proven in a host test with a 1-hour long-run
+  harness script.
+
 - PERF-08+09 memory/ELF efficiency and batch network RX
   (ADR-104, candidate): spawn pre-zeroing covers only
   frames not overwritten in full (root clone, stack fill

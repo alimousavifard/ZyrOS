@@ -3329,6 +3329,30 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                     if frames_needed > PROCESS_FRAME_QUOTA {
                         return false;
                     }
+                    // PERF-11 (ADR-105): per-service frame
+                    // quota, checked on the exact claim
+                    // before any frame is claimed. Refusal
+                    // is classed `-ENOMEM`, claims nothing,
+                    // and init survives.
+                    if service != 0
+                        && context
+                            .supervisor
+                            .check_frame_quota(service, frames_needed)
+                            .is_err()
+                    {
+                        context.supervisor.note_reject();
+                        context.user_frames[0].rax = (-ENOMEM) as u64;
+                        serial::write_str("[RT-SVC-REJECT] svc=");
+                        serial::write_dec_u64(service);
+                        serial::write_str(" name=");
+                        serial::write_str(
+                            Supervisor::def(service).map_or("unknown", |def| def.name),
+                        );
+                        serial::write_str(" class=quota errno=");
+                        serial::write_dec_u64(ENOMEM as u64);
+                        serial::write_str(" frames=0\r\n");
+                        return true;
+                    }
                     let buddy_before = match manager.audit() {
                         Ok(accounting) => accounting.free_frames(),
                         Err(_) => return false,

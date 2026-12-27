@@ -2271,6 +2271,9 @@ pub struct IpcTable {
     /// into an already-runnable / already-notified
     /// receiver instead of waking it again.
     wake_coalesced: u64,
+    /// PERF-11 (ADR-105): sends refused by a per-service
+    /// IPC quota (distinct from a full channel queue).
+    quota_rejects: u64,
 }
 
 impl Default for IpcTable {
@@ -2298,6 +2301,7 @@ impl IpcTable {
             recv_einval: 0,
             discarded: 0,
             wake_coalesced: 0,
+            quota_rejects: 0,
         }
     }
 
@@ -2334,6 +2338,22 @@ impl IpcTable {
     #[allow(dead_code)]
     pub fn wake_coalesced(&self) -> u64 {
         self.wake_coalesced
+    }
+    pub fn quota_rejects(&self) -> u64 {
+        self.quota_rejects
+    }
+
+    /// PERF-11 (ADR-105): messages `sender` currently holds
+    /// queued across every channel.
+    pub fn queued_by_sender(&self, sender: u64) -> u64 {
+        self.channels
+            .iter()
+            .flat_map(|chan| {
+                (0..chan.len)
+                    .map(move |index| chan.queue[(chan.head + index) % IPC_QUEUE_DEPTH].sender)
+            })
+            .filter(|queued_sender| *queued_sender == sender)
+            .count() as u64
     }
 
     pub fn receiver(&self, channel: u64) -> u64 {
@@ -2453,6 +2473,28 @@ impl IpcTable {
                 Err(error)
             }
         }
+    }
+
+    /// PERF-11 (ADR-105): granted send under a per-service
+    /// IPC quota. When `sender` already holds `quota`
+    /// messages queued across all channels the send is
+    /// refused `-EAGAIN` and counted as a quota reject,
+    /// even if the target channel still has room; the
+    /// table is otherwise unchanged.
+    pub fn send_with_quota(
+        &mut self,
+        sender: u64,
+        grants: u64,
+        channel: u64,
+        bytes: &[u8],
+        quota: u64,
+    ) -> Result<u64, IpcError> {
+        if self.queued_by_sender(sender) >= quota {
+            self.quota_rejects += 1;
+            self.send_eagain += 1;
+            return Err(IpcError::Again);
+        }
+        self.send(sender, grants, channel, bytes)
     }
 
     /// Kernel-originated send (console echo, completed input
@@ -2805,6 +2847,18 @@ pub struct ServiceDef {
     /// start them and they never block a later service's
     /// first start.
     pub validation_only: bool,
+    /// PERF-11 (ADR-105): per-service frame quota. A
+    /// supervised spawn whose exact frame claim exceeds
+    /// this is refused `-ENOMEM` (class `quota`) before
+    /// any frame is claimed, tighter than the global
+    /// `PROCESS_FRAME_QUOTA` where the service is small.
+    pub frame_quota: u64,
+    /// PERF-11 (ADR-105): per-service IPC quota: the most
+    /// messages this service may hold queued across all
+    /// channels at once. Sends beyond it are `-EAGAIN`
+    /// (class `quota`), counted separately from a full
+    /// channel queue.
+    pub ipc_quota: u64,
 }
 
 /// The static service table, in start order. First starts must
@@ -2838,6 +2892,8 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         backoff_ticks: 4,
         heartbeat: false,
         validation_only: true,
+        frame_quota: 10,
+        ipc_quota: 0,
     },
     ServiceDef {
         id: 2,
@@ -2849,6 +2905,8 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         backoff_ticks: 2,
         heartbeat: true,
         validation_only: true,
+        frame_quota: 16,
+        ipc_quota: 1,
     },
     ServiceDef {
         id: 3,
@@ -2860,6 +2918,8 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         backoff_ticks: 0,
         heartbeat: false,
         validation_only: true,
+        frame_quota: 10,
+        ipc_quota: 0,
     },
     ServiceDef {
         id: 4,
@@ -2871,6 +2931,8 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         backoff_ticks: 2,
         heartbeat: false,
         validation_only: false,
+        frame_quota: 10,
+        ipc_quota: 4,
     },
     ServiceDef {
         id: 5,
@@ -2882,6 +2944,8 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         backoff_ticks: 2,
         heartbeat: false,
         validation_only: false,
+        frame_quota: 10,
+        ipc_quota: 2,
     },
 ];
 
@@ -2902,6 +2966,9 @@ pub enum ServiceError {
     Policy,
     /// Restart budget exhausted on failure (`failed` state).
     Budget,
+    /// PERF-11 (ADR-105): frame claim above the service's
+    /// per-service frame quota.
+    Quota,
 }
 
 impl ServiceError {
@@ -2914,6 +2981,7 @@ impl ServiceError {
             Self::Backoff => "backoff",
             Self::Policy => "policy-never",
             Self::Budget => "budget-exhausted",
+            Self::Quota => "quota",
         }
     }
 }
@@ -3101,6 +3169,19 @@ impl Supervisor {
             ServiceState::Failed => return Err(ServiceError::Budget),
         }
         Ok(def)
+    }
+
+    /// PERF-11 (ADR-105): frame-quota gate for a supervised
+    /// spawn claiming exactly `frames` Buddy frames. The
+    /// guest computes the exact claim (blob or ELF page
+    /// plan) and asks here before claiming any frame; an
+    /// over-quota claim is refused and claims nothing.
+    pub fn check_frame_quota(&self, id: u64, frames: u64) -> Result<(), ServiceError> {
+        let def = Self::def(id).ok_or(ServiceError::NoEnt)?;
+        if frames > def.frame_quota || frames > PROCESS_FRAME_QUOTA {
+            return Err(ServiceError::Quota);
+        }
+        Ok(())
     }
 
     /// Record a refused start (exact reject accounting).
@@ -4904,5 +4985,79 @@ dev=blk,com1,lapic,net1\n"
         assert!(state.note_command(OperatorCommand::Reboot));
         assert!(state.note_power(POWER_REBOOT));
         assert!(!state.note_command(OperatorCommand::Shutdown));
+    }
+
+    #[test]
+    fn perf11_service_frame_and_ipc_quotas_enforced() {
+        // Frame quota: exact claim at the quota passes, one
+        // frame over is refused class `quota`, and an
+        // unknown service is NoEnt. Every table quota is at
+        // or below the global per-process quota.
+        let sup = Supervisor::new();
+        for def in SERVICE_TABLE {
+            assert!(def.frame_quota <= PROCESS_FRAME_QUOTA);
+            assert_eq!(sup.check_frame_quota(def.id, def.frame_quota), Ok(()));
+            assert_eq!(
+                sup.check_frame_quota(def.id, def.frame_quota + 1),
+                Err(ServiceError::Quota)
+            );
+        }
+        assert_eq!(sup.check_frame_quota(99, 1), Err(ServiceError::NoEnt));
+        assert_eq!(ServiceError::Quota.as_str(), "quota");
+        // IPC quota: oksvc may hold one queued message; the
+        // second send is refused even though the channel
+        // queue (depth 4) still has room, and draining the
+        // first message frees the quota again.
+        let oksvc = Supervisor::def(2).unwrap();
+        assert_eq!(oksvc.ipc_quota, 1);
+        let mut ipc = IpcTable::new();
+        let grants = grant_send(CHAN_CONSOLE_IN);
+        assert_eq!(
+            ipc.send_with_quota(7, grants, CHAN_CONSOLE_IN, &[0xb0, 7], oksvc.ipc_quota),
+            Ok(0)
+        );
+        assert_eq!(ipc.queued_by_sender(7), 1);
+        assert_eq!(
+            ipc.send_with_quota(7, grants, CHAN_CONSOLE_IN, &[0xb0, 7], oksvc.ipc_quota),
+            Err(IpcError::Again)
+        );
+        assert_eq!(ipc.quota_rejects(), 1);
+        assert_eq!(ipc.queue_len(CHAN_CONSOLE_IN), 1);
+        // Another sender is not charged for oksvc's queue.
+        assert_eq!(
+            ipc.send_with_quota(8, grants, CHAN_CONSOLE_IN, b"x", 1),
+            Ok(0)
+        );
+        let msg = ipc.recv(1, INIT_GRANTS, CHAN_CONSOLE_IN).unwrap();
+        assert_eq!(msg.sender, 7);
+        assert_eq!(ipc.queued_by_sender(7), 0);
+        assert_eq!(
+            ipc.send_with_quota(7, grants, CHAN_CONSOLE_IN, &[0xb0, 7], oksvc.ipc_quota),
+            Ok(0)
+        );
+    }
+
+    #[test]
+    fn perf11_stability_1000_spawn_reap_cycles() {
+        // Bounded stability proof (ADR-105): 1000 sequential
+        // spawn/terminate/reap cycles return the table to
+        // exactly init, with exact spawned/reaped accounting
+        // and no zombie or slot leak. The long-run QEMU
+        // script (scripts/stability-long-run.sh) is the
+        // wall-clock counterpart.
+        let mut table = SpawnTable::new();
+        for cycle in 0..1000u64 {
+            assert_eq!(table.check_spawn(IMAGE_EXIT7, 0), Ok(()));
+            let (pid, _slot) = table.commit_spawn(1, IMAGE_EXIT7, 0).unwrap();
+            assert_eq!(pid, cycle + 2);
+            table.terminate(pid, 7, false).unwrap();
+            assert_eq!(table.zombies(), 1);
+            let (status, _slot, _killed) = table.reap(1, pid).unwrap();
+            assert_eq!(status, 7);
+            assert_eq!(table.live_or_zombie(), 1);
+            assert_eq!(table.zombies(), 0);
+        }
+        assert_eq!(table.spawned(), 1000);
+        assert_eq!(table.reaped(), 1000);
     }
 }

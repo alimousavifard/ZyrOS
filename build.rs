@@ -37,6 +37,10 @@ fn build_userspace() {
         "userspace/hello/build.rs",
         "userspace/hello/linker.ld",
         "userspace/hello/src/main.rs",
+        "userspace/oksvc/Cargo.toml",
+        "userspace/oksvc/build.rs",
+        "userspace/oksvc/linker.ld",
+        "userspace/oksvc/src/main.rs",
         "crates/zyros-abi/src/lib.rs",
         "crates/zyros-abi/src/numbers.rs",
     ] {
@@ -76,6 +80,11 @@ fn build_userspace() {
     let elf = target_dir.join("x86_64-unknown-none/release/zyros-hello");
     assert!(elf.is_file(), "userspace ELF missing: {}", elf.display());
     println!("cargo:rustc-env=ZYROS_HELLO_ELF={}", elf.display());
+    // PERF-10 (ADR-105): oksvc, the first supervised service
+    // migrated to Rust userspace, embedded as image 8.
+    let oksvc = target_dir.join("x86_64-unknown-none/release/zyros-oksvc");
+    assert!(oksvc.is_file(), "oksvc ELF missing: {}", oksvc.display());
+    println!("cargo:rustc-env=ZYROS_OKSVC_ELF={}", oksvc.display());
 }
 
 fn main() {

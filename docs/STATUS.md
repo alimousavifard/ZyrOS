@@ -1,4 +1,4 @@
-## PERF-08+09 — memory/ELF efficiency, batch RX (candidate)
+## PERF-08+09 — memory/ELF efficiency, batch RX (accepted)
 
 PERF-06+07 accepted: merged to `main` as `1266df5`,
 version `0.2.0`.
@@ -30,6 +30,32 @@ the net phase as on the base. Inventory context
 8,728 -> 8,888 B. Exact-commit CI is the acceptance
 gate. No `ci.yml` change; 34 profiles; version
 stays `0.2.0`.
+
+## PERF-10+11 — runtime split, quotas, stability (candidate)
+
+PERF-08+09 accepted: merged to `main` as `3ff2c5f`,
+version `0.2.0`.
+
+[ADR-105](decisions/ADR-105-perf-runtime-split-quotas-stability.md)
+documents PERF-10+11. The PERF-04/05 trackers move
+from `unified.rs` to `src/trackers.rs` (re-exported,
+call sites unchanged). oksvc, the supervised
+heartbeat service, migrates from a hand-laid blob to
+the Rust `userspace/oksvc` program (image 8, grants,
+policy and heartbeat format unchanged); console,
+netsvc and the other validation services remain
+blobs, netsvc migration deferred to its own package.
+Per-service frame quotas (10 blob services, 16
+oksvc) refuse over-quota supervised spawns `-ENOMEM`
+before any frame claim; per-service IPC quotas
+(oksvc 1, killsvc 2, netsvc 4 queued messages) refuse
+beyond-quota sends `-EAGAIN` counted separately.
+Stability: 1000 spawn/reap cycles proven in a host
+test; `scripts/stability-long-run.sh` is the 1-hour
+wall-clock harness (shorter proof via
+`ZYROS_STABILITY_SECONDS`), not run for a full hour
+here. Context 8,888 -> 8,896 B. Exact-commit CI is the acceptance gate. No
+`ci.yml` change; 34 profiles; version stays `0.2.0`.
 
 ## PERF-06+07 — console/IPC batching, scheduler efficiency (accepted)
 

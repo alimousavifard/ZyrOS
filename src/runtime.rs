@@ -941,7 +941,7 @@ impl RuntimeEvidence {
             && self.power_shutdown == 1
             && self.power_reboot == 0
             && self.init_write_epipe == 1
-            && self.elf_loads == 3
+            && self.elf_loads == 5
             && self.elf_rejects == 2
             && self.svc_starts == 10
             && self.svc_restarts == 5
@@ -1277,7 +1277,7 @@ mod tests {
             power_shutdown: 1,
             power_reboot: 0,
             init_write_epipe: 1,
-            elf_loads: 3,
+            elf_loads: 5,
             elf_rejects: 2,
             svc_starts: 10,
             svc_restarts: 5,

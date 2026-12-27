@@ -56,7 +56,7 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
         && context.kill_eperm == 1
         && context.kill_pending == 0
         && context.opcmd_ptr == 0
-        && context.elf_loads == 3
+        && context.elf_loads == 5
         && context.elf_rejects == 2
         && context.supervisor.starts() == 10
         && context.supervisor.restarts() == 5
@@ -157,7 +157,7 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
                 context.operator.commands() == 16 && context.operator.kills() == 3,
                 12,
             ),
-            (context.elf_loads == 3 && context.elf_rejects == 2, 13),
+            (context.elf_loads == 5 && context.elf_rejects == 2, 13),
             (context.supervisor.status_queries() == 8, 14),
             (context.spawn_enoent == 1 && context.spawn_eagain == 2, 15),
             (context.wait_echild == 1 && context.enosys == 1, 16),
