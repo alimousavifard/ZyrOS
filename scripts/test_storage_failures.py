@@ -56,7 +56,7 @@ def exercise(iso, work, name, config, cache, failure):
         guest.wait()
     path = work.parent / f"runtime-{name}-failure.log"
     path.write_bytes(log)
-    marker = f"[RT-FAIL] class={failure} detail=2 retained=1".encode()
+    marker = f"[RT-FAIL] class={failure} domain=storage detail=2 retained=1".encode()
     if (marker not in log or b"cmd=write-note " not in log
             or b"[RT-STORE-WRITE]" in log or b"[RT-RESULT]" in log):
         raise SystemExit(f"Wrong {name} failure semantics, see {path}")

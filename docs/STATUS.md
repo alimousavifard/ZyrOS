@@ -1,4 +1,34 @@
-## FIX-01..04 — stability, storage, spawn, health (candidate)
+## STB-01+02 — stability suites, error classification (candidate)
+
+FIX-01..04 accepted: merged to `main` as `bc04e35`,
+version `0.2.0`.
+
+[ADR-109](decisions/ADR-109-stability-suites-error-classification.md)
+documents STB-01+02. Four separate stability suites
+(`scripts/stability_suites.py`: boot-loop on one disk
+or a seconds budget, idle, mixed operator workload,
+process/service churn) each judge every boot by the
+strict FIX-01 verdict plus exact reply-marker counts,
+preserve a failed log and stop there;
+`stability-long-run.sh` keeps its interface and
+delegates to the boot-loop budget mode. The error
+classification model (`src/errors.rs`, covered by the
+existing unified MODEL host step) maps every `fail()`
+class string by prefix to one of six domains
+(Process/Service/Resource/Device/Storage/
+KernelInvariant, default KernelInvariant) with one
+recovery action each; `[RT-FAIL]` records gain
+`domain=`. Four provably safe sites are contained
+instead of halting (console echo drop, operator-line
+refuse x2, spurious heartbeat refuse), each counted
+and recorded as `[RT-CONTAINED]`; the remaining 722
+literal halt sites are audited by domain in ADR-109
+and stay halts honestly. Context 8,984 -> 8,992 B
+registered in the inventory manifest. Exact-commit CI
+is the acceptance gate. No `ci.yml` change; 34
+profiles; version stays `0.2.0`.
+
+## FIX-01..04 — stability, storage, spawn, health (accepted)
 
 AD-09 accepted: merged to `main` as `803516b`,
 version `0.2.0`.

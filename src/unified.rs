@@ -2121,6 +2121,17 @@ pub use trackers::{
     IO_WRITE_DEADLINE_TICKS, PHASE_BUDGETS,
 };
 
+// STB-02 (ADR-109): error classification model, same
+// #[path] + re-export pattern as the trackers, so the
+// guest RT-FAIL emitters and contained sites share the
+// one prefix mapping the host tests pin.
+#[path = "errors.rs"]
+pub mod errors;
+// The timer-lifecycle inclusion compiles this file as a
+// private module, where the re-export has no consumer.
+#[allow(unused_imports)]
+pub use errors::{classify_fail_class, ErrorDomain, RecoveryAction};
+
 #[cfg(test)]
 mod tests {
     use super::*;

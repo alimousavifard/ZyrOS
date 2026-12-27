@@ -220,6 +220,11 @@ struct UnifiedContext {
     /// kill target (0 = none) and kill probe counters.
     operator: OperatorState,
     opcmd_ptr: u64,
+    /// STB-02 (ADR-109): contained recoverable failures
+    /// (console echo drop, operator-command refuse,
+    /// spurious heartbeat) that continued the node
+    /// instead of halting; each emits `[RT-CONTAINED]`.
+    contained_events: u64,
     /// PERF-01 (ADR-100) baseline snapshot at the first
     /// operator prompt: tick, dispatches and serial trace
     /// bytes when init first parks in `opcmd`
@@ -891,7 +896,19 @@ fn record_svc_heartbeat(context: &mut UnifiedContext, pid: u64) {
         .supervisor
         .heartbeat(pid, exceptions::userpreempt::tick_cell())
     else {
-        fail("svc-heartbeat", pid);
+        // STB-02 (ADR-109): a heartbeat byte from a pid
+        // that is not a heartbeat service is that
+        // process's misbehaviour, not a kernel invariant.
+        // The IPC message itself was already queued and
+        // is still delivered; only the heartbeat
+        // accounting is refused, and the node continues.
+        record_contained(
+            context,
+            "svc-heartbeat",
+            crate::unified::RecoveryAction::RejectRequest,
+            pid,
+        );
+        return;
     };
     let def = Supervisor::def(id).unwrap_or_else(|| fail("svc-heartbeat", id));
     serial::write_str("[RT-SVC-HEARTBEAT] svc=");
@@ -927,6 +944,32 @@ fn wake_waiting_parent(context: &mut UnifiedContext, pid: u64, status: u64) {
 
 mod user_memory;
 use user_memory::*;
+/// STB-02 (ADR-109): record one contained recoverable
+/// failure and continue. `domain=` is the prefix
+/// classification of `class`; `action=` is the action
+/// actually taken (never wider than the domain's
+/// recovery action). Counted in the context so the
+/// total is auditable, and emitted at Info level so
+/// production logs show every containment.
+fn record_contained(
+    context: &mut UnifiedContext,
+    class: &str,
+    action: crate::unified::RecoveryAction,
+    detail: u64,
+) {
+    context.contained_events += 1;
+    serial::write_str("[RT-CONTAINED] class=");
+    serial::write_str(class);
+    serial::write_str(" domain=");
+    serial::write_str(crate::unified::classify_fail_class(class).as_str());
+    serial::write_str(" action=");
+    serial::write_str(action.as_str());
+    serial::write_str(" detail=");
+    serial::write_dec_u64(detail);
+    serial::write_str(" count=");
+    serial::write_dec_u64(context.contained_events);
+    serial::write_str("\r\n");
+}
 fn record_ipc_send(pid: u64, channel: u64, bytes: &[u8], via: &str) {
     serial::write_str("[RT-IPC-SEND] pid=");
     serial::write_dec_u64(pid);
@@ -2087,6 +2130,7 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
             ack_received: false,
             operator: OperatorState::new(),
             opcmd_ptr: 0,
+            contained_events: 0,
             perf_console_tick: 0,
             perf_console_dispatches: 0,
             perf_console_trace_bytes: 0,
@@ -3225,6 +3269,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             ack_received: false,
             operator: OperatorState::new(),
             opcmd_ptr: 0,
+            contained_events: 0,
             perf_console_tick: 0,
             perf_console_dispatches: 0,
             perf_console_trace_bytes: 0,

@@ -19,7 +19,22 @@ fn send_echo_batch(context: &mut UnifiedContext, batch: ([u8; IPC_MSG_BYTES], us
     let (bytes, len) = batch;
     let wake = match context.ipc.kernel_send(CHAN_CONSOLE_OUT, &bytes[..len]) {
         Ok(wake) => wake,
-        Err(_) => fail("console-echo", len as u64),
+        Err(_) => {
+            // STB-02 (ADR-109): echo is advisory output.
+            // A full console-out queue or a dead console
+            // receiver rejects this one echo batch
+            // (drop + count + record); operator input,
+            // line delivery and every service continue.
+            // The batch is not retried, so a wedged
+            // console cannot back-pressure the dispatcher.
+            record_contained(
+                context,
+                "console-echo",
+                crate::unified::RecoveryAction::RejectRequest,
+                len as u64,
+            );
+            return;
+        }
     };
     record_ipc_send(0, CHAN_CONSOLE_OUT, &bytes[..len], "input");
     deliver_woken(context, CHAN_CONSOLE_OUT, wake);
@@ -155,7 +170,19 @@ pub(super) fn poll_console_input(context: &mut UnifiedContext) {
                     // command code (or -EINVAL unknown/empty).
                     let ptr = context.opcmd_ptr;
                     if ptr == 0 {
-                        fail("opcmd", line_len as u64);
+                        // STB-02 (ADR-109): no init receiver
+                        // is parked for this line, so there
+                        // is nobody to deliver to. Refuse
+                        // the one line (count + record) and
+                        // keep polling; the operator can
+                        // retype once init parks again.
+                        record_contained(
+                            context,
+                            "opcmd",
+                            crate::unified::RecoveryAction::RejectRequest,
+                            line_len as u64,
+                        );
+                        return;
                     }
                     context.opcmd_ptr = 0;
                     // Zero-padded full frame: init scans for
@@ -165,10 +192,22 @@ pub(super) fn poll_console_input(context: &mut UnifiedContext) {
                     let command = parse_operator_command(input);
                     let mut canonical = [0u8; IPC_MSG_BYTES];
                     canonical[..input.len()].copy_from_slice(input);
-                    copyout(context, context.user_roots[0], ptr, &canonical);
                     if !context.operator.note_command(command) {
-                        fail("opcmd", command.code());
+                        // STB-02 (ADR-109): a power request
+                        // is already recorded, so this line
+                        // arrived after the final command.
+                        // Refuse it without writing init's
+                        // buffer or waking init; shutdown
+                        // already in progress continues.
+                        record_contained(
+                            context,
+                            "opcmd",
+                            crate::unified::RecoveryAction::RejectRequest,
+                            command.code(),
+                        );
+                        return;
                     }
+                    copyout(context, context.user_roots[0], ptr, &canonical);
                     serial::write_str("[RT-OP-CMD] seq=");
                     serial::write_dec_u64(context.operator.commands());
                     serial::write_str(" cmd=");

@@ -12,8 +12,20 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- STB-01+02 stability suites and error classification
+  (ADR-109, candidate): separate boot-loop/idle/mixed/
+  churn suites under the strict FIX-01 verdict with
+  exact marker counts and preserved failed logs
+  (long-run delegates to boot-loop budget mode);
+  six-domain error classification by class-string
+  prefix (default kernel-invariant) with one recovery
+  action per domain, `domain=` on `[RT-FAIL]`, and
+  four contained sites (console echo drop,
+  operator-line refuse, spurious heartbeat refuse)
+  recorded as `[RT-CONTAINED]` instead of halting.
+
 - FIX-01..04 stability/storage/spawn/health
-  (ADR-108, candidate): strict stability-boot
+  (ADR-108, accepted `bc04e35`): strict stability-boot
   verdict with negative test; storage mount states
   (fresh/healthy/degraded/corrupt/
   unsupported-version/read-only) with recovery

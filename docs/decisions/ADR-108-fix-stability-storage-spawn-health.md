@@ -1,9 +1,9 @@
 # ADR-108: Stability verdict, storage mount states, transactional spawn, health width (FIX-01..04)
 
-Status: FIX-01..04 candidate pending exact-commit CI
-(34 profiles, version stays `0.2.0`). AD-09 is
-accepted: merged to `main` as `803516b`. This
-package is based on `803516b` and bundles that
+Status: FIX-01..04 accepted: merged to `main` as
+`bc04e35` (34 profiles, version stays `0.2.0`).
+AD-09 is accepted: merged to `main` as `803516b`.
+This package is based on `803516b` and bundles that
 acceptance record (decisions index, STATUS,
 CHANGELOG).
 
