@@ -1,4 +1,47 @@
-## REC-01 — error recovery completion (candidate)
+## USR-01 — Rust init in userspace (candidate)
+
+REC-01 accepted: merged to `main` as `46e8e1a`,
+version `0.2.0`.
+
+[ADR-116](decisions/ADR-116-rust-init-userspace.md)
+documents USR-01. Init (pid 1) is now the Rust
+`userspace/init` program (image 13, not spawnable),
+loaded by the kernel at boot through the same
+`parse_elf` per-process quota path as a spawned ELF
+and entered through entry ABI v1; the hand-written
+assembly init blob and the kernel-written reply
+slots are removed. One ELF serves both scenarios via
+the ABI v0.15 boot-flags slot (validation script vs
+operational operator loop); the SDK gains typed
+wrappers for the existing init-only syscalls, so
+FIX-07 signed spawn handling is structural. The
+syscall sequence, operator replies, FIX-05..08 /
+SVC-01 / NET-01 / REC-01 behaviors and demo pins are
+unchanged (init syscalls 168, console 39/973,
+`elf_loads=6`); the only accounting delta is init's
+compiled frame claim 10 -> 14, moving every Buddy
+delta +4 (validation 104/120, operational 88/104),
+pinned exactly in checkers and fixtures.
+Cross-layer contract tests parse the Rust init
+semantically (18 tests). Local evidence: format all
+workspaces, ABI cargo test (1+3, sdk 2+4) + layout 2,
+15 MODEL steps (timer_lifecycle 205, process 64,
+runtime 20, unified 29, storage 9), Python 839,
+metadata/license/memory-core/platform pass,
+footprint+inventory pass (26 objects, 99.66% BSS
+coverage, unchanged), no-NIC demo clean
+(terminal=clean, buddy_delta=104, bootstrap final
+headroom 41232), serial production clean
+(buddy_delta=88, svc stop net -> status/health/ping
+`net: stopped`, note write/read, spawn, clean
+shutdown), storage fault injection write+flush
+contained, isolated sample builds (user-process,
+unified-sched, buddy-page-table). Not run locally:
+present-NIC demo (attempted; local watchdog/slirp
+tick-cap, as before). Exact-commit CI (34 profiles)
+is the gate.
+
+## REC-01 — error recovery completion (accepted)
 
 TEST-01..03 accepted: merged to `main` as `656fe29`,
 version `0.2.0`.

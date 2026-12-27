@@ -1,0 +1,1015 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! USR-01 (ADR-116) init: pid 1 as a Rust userspace
+//! program, replacing the hand-written assembly blob
+//! that lived in `src/execution/programs.rs`. It is a
+//! freestanding ring-3 ELF (image 13, never spawnable:
+//! the kernel loads it at boot through the same
+//! `parse_elf` quota path as every Rust program) and
+//! runs entirely on the typed SDK.
+//!
+//! The syscall sequence is the blob's, step for step,
+//! so the demo accounting (init syscalls, resumes,
+//! console bytes, spawn/wait/IPC totals) is unchanged:
+//! entry checks, the validation script (error probes,
+//! compute/sleep/yield, net probes, spawn/wait/cap,
+//! IPC, ELF proofs, supervised phase), console and
+//! service bring-up, then the operator loop over
+//! `SYS_OPCMD` until shutdown/reboot. Which scenario
+//! runs is the kernel-published boot-flags word
+//! (`INIT_BOOT_FLAG_DEMO`); production skips straight
+//! to console + heartbeat + netsvc + operator loop.
+//!
+//! Exactness failures are `bad()`: a `ud2` fault, the
+//! blob's failure shape, classed by the kernel as an
+//! init fault rather than a clean exit. Expected
+//! operator-visible errnos (FIX-06 note replies,
+//! FIX-07 signed spawn, SVC-01 lifecycle refusals,
+//! FIX-08 `net: stopped`) are replies, never faults,
+//! and init keeps serving after each.
+//!
+//! Data-page evidence slots (validation script): the
+//! kernel audits +16 yield count, +24 error mask,
+//! +32 spin counter and +40 sleep request in init's
+//! data page after a clean demo, exactly as it did
+//! for the blob, so this program publishes them.
+#![no_std]
+#![no_main]
+
+use core::panic::PanicInfo;
+use core::ptr::{addr_of_mut, read_volatile, write_volatile};
+
+use zyros_abi::sdk::{self, Error};
+use zyros_abi::{
+    DATA_VA, EAGAIN, ECHILD, EINVAL, ENOENT, ENOMEM, EPERM, EPIPE, INIT_BOOT_FLAG_DEMO,
+    NODE_OP_HEALTH, NODE_OP_STATUS, POWER_REBOOT, POWER_SHUTDOWN, SVC_CONTROL_RESTART,
+    SVC_CONTROL_START, SVC_CONTROL_STOP,
+};
+
+/// Operator reply texts, byte-exact with the blob's
+/// kernel-written data-page slots (ADR-091..093,
+/// AD-08, FIX-02/06/07/08, SVC-01). The cross-layer
+/// contract test pins this table against the kernel
+/// supervisor/operator model.
+const REPLY_UNKNOWN: &[u8] = b"unknown command\n";
+const REPLY_HELP: &[u8] =
+    b"commands: help health status spawn kill svc net ping udp read write reboot shutdown\n";
+const REPLY_SPAWN_ERROR: &[u8] = b"spawn: error\n";
+const REPLY_SPAWN_EXIT: &[u8] = b"spawn: exit=42\n";
+const REPLY_KILL: &[u8] = b"kill: status=265 restarted=1\n";
+const REPLY_NOTE_STORED: &[u8] = b"note: stored\n";
+const REPLY_NOTE_EMPTY: &[u8] = b"note: empty\n";
+const REPLY_KILL_NET: &[u8] = b"kill net: status=265 restarted=1\n";
+const REPLY_UDP_WAITING: &[u8] = b"udp: waiting port=7777 echoes=4\n";
+const REPLY_SVC_STOP_NET: &[u8] = b"svc stop net: stopped\n";
+const REPLY_SVC_START_NET: &[u8] = b"svc start net: running\n";
+const REPLY_SVC_RESTART_NET: &[u8] = b"svc restart net: running\n";
+const REPLY_SVC_ERROR: &[u8] = b"svc: error\n";
+const REPLY_NOTE_REFUSED: &[u8] = b"note: refused\n";
+const REPLY_SVC_OK: &[u8] = b"svc: ok\n";
+const REPLY_NOTE_BUSY: &[u8] = b"note: busy\n";
+const REPLY_NOTE_ERROR: &[u8] = b"note: error\n";
+const REPLY_NET_STOPPED: &[u8] = b"net: stopped\n";
+const BANNER: &[u8] = b"ZYROS-INIT\n";
+const CONSOLE_OK: &[u8] = b"ZYROS-CONSOLE-OK\n";
+/// Net/ping/udp reply templates; digits and the arp
+/// word are patched in the RW buffer before writing.
+const TEMPLATE_NET: &[u8] =
+    b"net: mac=00:00:00:00:00:00 ip=10.0.2.15 gw=10.0.2.2 present=0 link=0\n";
+const TEMPLATE_PING: &[u8] = b"ping: replies=4/4 arp=ok drops=0 timeout=0\n";
+const TEMPLATE_UDP: &[u8] = b"udp: echoes=0/4 drops=0 timeout=0\n";
+
+/// Embedded image ids init spawns (process model).
+const IMAGE_EXIT7: u64 = 1;
+const IMAGE_FAULT: u64 = 2;
+const IMAGE_CONSOLE: u64 = 3;
+const IMAGE_PING: u64 = 4;
+const IMAGE_PONG: u64 = 5;
+const IMAGE_ELF: u64 = 6;
+const IMAGE_ELF_MALFORMED: u64 = 7;
+const IMAGE_SVC_OK: u64 = 8;
+const IMAGE_WAITER: u64 = 9;
+const IMAGE_NET: u64 = 10;
+const IMAGE_HELLO: u64 = 11;
+const IMAGE_ELF_QUOTA: u64 = 12;
+
+/// Supervisor service ids (SERVICE_TABLE order).
+const SVC_FAULT: u64 = 1;
+const SVC_OK: u64 = 2;
+const SVC_ONCE: u64 = 3;
+const SVC_NET: u64 = 4;
+const SVC_KILL: u64 = 5;
+
+/// SVC-01 operator-code service order: codes 14..=28
+/// are (service, op) blocks in this order, ops in
+/// start/stop/restart order (kernel `OperatorCommand`
+/// codes; pinned by the cross-layer contract test).
+const SVC_CODE_ORDER: [u64; 5] = [SVC_NET, SVC_FAULT, SVC_OK, SVC_ONCE, SVC_KILL];
+
+/// Validation compute size (preemption proof).
+const COMPUTE_ITERS: u64 = 24_000_000;
+
+/// RW buffers. Syscall copy-in/out requires a writable
+/// NX leaf, so every message, line and reply rides in
+/// these, never in rodata directly.
+static mut LINE: [u8; 128] = [0; 128];
+static mut MSG: [u8; 128] = [0; 128];
+static mut OUT: [u8; 256] = [0; 256];
+static mut REQ: [u8; 8] = [0; 8];
+
+fn line() -> &'static mut [u8; 128] {
+    // SAFETY: single-threaded ring-3 init; LINE is this
+    // process's own RW page, used one syscall at a time.
+    unsafe { &mut *addr_of_mut!(LINE) }
+}
+
+fn msg() -> &'static mut [u8; 128] {
+    // SAFETY: see `line`.
+    unsafe { &mut *addr_of_mut!(MSG) }
+}
+
+fn out() -> &'static mut [u8; 256] {
+    // SAFETY: see `line`.
+    unsafe { &mut *addr_of_mut!(OUT) }
+}
+
+fn req() -> &'static mut [u8; 8] {
+    // SAFETY: see `line`.
+    unsafe { &mut *addr_of_mut!(REQ) }
+}
+
+/// Exactness failure: the blob's `ud2`. The kernel
+/// classes it as an init fault (terminal failure),
+/// never a clean exit or a silent hang.
+fn bad() -> ! {
+    // SAFETY: deliberate fault, the documented failure
+    // shape for a broken init obligation.
+    unsafe {
+        core::arch::asm!("ud2", options(noreturn));
+    }
+}
+
+#[panic_handler]
+fn panic(_info: &PanicInfo) -> ! {
+    bad()
+}
+
+/// Publish one validation evidence slot in the data
+/// page (see the module docs for the slot contract).
+fn publish_slot(offset: u64, value: u64) {
+    // SAFETY: DATA_VA is init's loader-published data
+    // page; slots +16..+40 are init's evidence words.
+    unsafe { write_volatile((DATA_VA + offset) as *mut u64, value) }
+}
+
+fn read_slot(offset: u64) -> u64 {
+    // SAFETY: see `publish_slot`.
+    unsafe { read_volatile((DATA_VA + offset) as *const u64) }
+}
+
+/// Tracked supervised services init can be running at
+/// the operator phase, with the pid of the current
+/// incarnation (REC-01: a kernel auto-restart may
+/// leave the tracked oksvc pid one incarnation behind,
+/// which `wait_slot`'s `-ECHILD` acceptance covers).
+#[derive(Default)]
+struct Services {
+    console_pid: u64,
+    ok_pid: u64,
+    ok_running: bool,
+    kill_pid: u64,
+    kill_running: bool,
+    net_pid: u64,
+    net_running: bool,
+}
+
+/// Write `bytes` through the console service; the
+/// write must return exactly its length.
+fn write_exact(bytes: &[u8]) {
+    if sdk::write_console(bytes) != Ok(bytes.len()) {
+        bad();
+    }
+}
+
+/// Copy a reply text into the RW buffer and write it
+/// whole (one console write, as the blob's slots).
+fn reply(text: &[u8]) {
+    out()[..text.len()].copy_from_slice(text);
+    write_exact(&out()[..text.len()]);
+}
+
+fn sleep_exact(ticks: u64) {
+    if sdk::sleep(ticks) != 0 {
+        bad();
+    }
+}
+
+/// Spawn image/grants/service. FIX-07: a resource
+/// refusal (`-ENOMEM`/`-EAGAIN`) is returned signed to
+/// the caller; any other errno is an exactness fault,
+/// and a pid below 2 is never a success.
+fn spawn_child(image: u64, grants: u64, service: u64) -> Result<u64, Error> {
+    match sdk::spawn(image, grants, service) {
+        Ok(pid) if pid >= 2 => Ok(pid),
+        Err(error @ Error(ENOMEM)) | Err(error @ Error(EAGAIN)) => Err(error),
+        _ => bad(),
+    }
+}
+
+/// Spawn and wait for the exact status (validation
+/// paths: a refusal here is a fault, not a reply).
+fn spawn_wait(image: u64, grants: u64, service: u64, status: u64) {
+    let pid = match spawn_child(image, grants, service) {
+        Ok(pid) => pid,
+        Err(_) => bad(),
+    };
+    if sdk::wait(pid) != Ok(status) {
+        bad();
+    }
+}
+
+/// Receive one exact 8-byte message on channel 1 and
+/// verify its tag byte.
+fn recv8(tag: u8) {
+    if sdk::recv(1, msg()) != Ok(8) || msg()[0] != tag {
+        bad();
+    }
+}
+
+/// Receive the `[tag, pid]` ack and verify the pid.
+fn ack_pid(tag: u8, pid: u64) {
+    recv8(tag);
+    if msg()[1] != pid as u8 {
+        bad();
+    }
+}
+
+/// Send one netsvc request `[0xe0, op, args..]` on
+/// channel 3.
+fn net_req(op: u8, args: [u8; 4]) {
+    req().copy_from_slice(&[0xe0, op, args[0], args[1], args[2], args[3], 0, 0]);
+    if sdk::send(3, req()) != Ok(8) {
+        bad();
+    }
+}
+
+/// kill(pid) must return exactly `expected`
+/// (0, `-ESRCH` or `-EPERM` in the probes).
+fn kill_exact(pid: u64, expected: i64) {
+    let result = match sdk::kill(pid) {
+        Ok(value) => value as i64,
+        Err(Error(errno)) => -errno,
+    };
+    if result != expected {
+        bad();
+    }
+}
+
+/// Wait a tracked pid for the killed status 265.
+/// REC-01: `-ECHILD` is also exact -- the kernel
+/// already reaped that incarnation for a heartbeat
+/// auto-restart, so init's tracked pid lags.
+fn wait_slot(pid: u64) {
+    match sdk::wait(pid) {
+        Ok(265) | Err(Error(ECHILD)) => {}
+        _ => bad(),
+    }
+}
+
+/// Supervised spawn of oksvc/killsvc/netsvc (image,
+/// grants, ack tag, tracked pid/running flag). FIX-07:
+/// a resource refusal clears every running flag and
+/// reports `svc: error`; the caller returns to the
+/// operator loop (at boot this is the degraded path:
+/// console already up, operator can retry). Returns
+/// false when the refusal reply was already sent.
+fn spawn_service(services: &mut Services, service: u64) -> bool {
+    let (image, grants, ack) = match service {
+        SVC_OK => (IMAGE_SVC_OK, 2, None),
+        SVC_KILL => (IMAGE_WAITER, 66, Some(0xc0)),
+        SVC_NET => (IMAGE_NET, 386, Some(0xd0)),
+        _ => bad(),
+    };
+    let pid = match spawn_child(image, grants, service) {
+        Ok(pid) => pid,
+        Err(_) => {
+            services.net_running = false;
+            services.ok_running = false;
+            services.kill_running = false;
+            reply(REPLY_SVC_ERROR);
+            return false;
+        }
+    };
+    match service {
+        SVC_OK => services.ok_pid = pid,
+        SVC_KILL => services.kill_pid = pid,
+        _ => services.net_pid = pid,
+    }
+    if let Some(tag) = ack {
+        ack_pid(tag, pid);
+    }
+    match service {
+        SVC_OK => services.ok_running = true,
+        SVC_KILL => services.kill_running = true,
+        _ => services.net_running = true,
+    }
+    true
+}
+
+/// Three faultsvc runs (image 2, svc 1, wait 270)
+/// sleeping the given backoffs between restarts:
+/// the supervised demo phase (4 then 8, SVC-01
+/// exponential) and the operator fault start (16 then
+/// 16, covering the manual-start backoffs 8 then 16).
+fn fault_all(first_backoff: u64, second_backoff: u64) {
+    for run in 0..3 {
+        spawn_wait(IMAGE_FAULT, 0, SVC_FAULT, 270);
+        match run {
+            0 => sleep_exact(first_backoff),
+            1 => sleep_exact(second_backoff),
+            _ => {}
+        }
+    }
+}
+
+/// The four exact packed status words after the demo
+/// supervised phase (fault failed/2 restarts/3 starts/
+/// status 270, ok running/starts 1/heartbeats 1, once
+/// stopped/starts 1/status 7, net running/starts 1).
+fn svc_status_exact() {
+    for (service, word) in [
+        (SVC_FAULT, 0x10e_0003_0204u64),
+        (SVC_OK, 0x101_0001),
+        (SVC_ONCE, 0x700_0100_03),
+        (SVC_NET, 0x1_0001),
+    ] {
+        if sdk::svc_status(service) != Ok(word) {
+            bad();
+        }
+    }
+}
+
+/// Netsvc clean stop: request op 3, reap exit 0
+/// (clean) or 265 (stop deadline escalated while a
+/// frame wait was in flight).
+fn stop_net(services: &Services) {
+    net_req(3, [0; 4]);
+    match sdk::wait(services.net_pid) {
+        Ok(0) | Ok(265) => {}
+        _ => bad(),
+    }
+}
+
+/// SVC-01 shutdown order for tracked running
+/// services: killsvc (dependent) first, then netsvc
+/// (clean stop), then oksvc (escalation wait) -- the
+/// supervisor shutdown order restricted to services
+/// that can be running at the operator phase. Each
+/// stop records the svc_control intent first, arming
+/// the graceful deadline; a refusal skips the wait
+/// and the power quiescence gate fails closed if the
+/// service is actually non-terminal.
+fn stop_all(services: &mut Services) {
+    for service in [SVC_KILL, SVC_NET, SVC_OK] {
+        let running = match service {
+            SVC_KILL => services.kill_running,
+            SVC_NET => services.net_running,
+            _ => services.ok_running,
+        };
+        if !running {
+            continue;
+        }
+        if sdk::svc_control(SVC_CONTROL_STOP, service).is_ok() {
+            match service {
+                SVC_NET => stop_net(services),
+                SVC_KILL => wait_slot(services.kill_pid),
+                _ => wait_slot(services.ok_pid),
+            }
+        }
+        match service {
+            SVC_KILL => services.kill_running = false,
+            SVC_NET => services.net_running = false,
+            _ => services.ok_running = false,
+        }
+    }
+}
+
+/// FIX-06 note errno mapping: recovery-mount refusal
+/// and storage-quota refusal are distinct replies,
+/// every other errno is the classed note error; init
+/// keeps serving after each.
+fn note_error_reply(error: Error) {
+    match error {
+        Error(EPERM) => reply(REPLY_NOTE_REFUSED),
+        Error(EAGAIN) => reply(REPLY_NOTE_BUSY),
+        _ => reply(REPLY_NOTE_ERROR),
+    }
+}
+
+/// One saturated ASCII digit for a reply drops byte.
+fn drops_digit(value: u8) -> u8 {
+    b'0' + value.min(9)
+}
+
+fn hex_digit(nibble: u8) -> u8 {
+    if nibble < 10 {
+        b'0' + nibble
+    } else {
+        b'a' + nibble - 10
+    }
+}
+
+/// The operator loop: park in opcmd for one console
+/// line at a time and execute the parsed command
+/// until shutdown/reboot. Command codes are the
+/// kernel `OperatorCommand::code` values.
+fn operator_loop(services: &mut Services, demo: bool) -> ! {
+    loop {
+        let code = match sdk::opcmd(line()) {
+            Ok(code) => code,
+            Err(Error(EINVAL)) => {
+                reply(REPLY_UNKNOWN);
+                continue;
+            }
+            Err(_) => bad(),
+        };
+        match code {
+            1 => reply(REPLY_HELP),
+            9 => node_line_reply(NODE_OP_HEALTH),
+            2 => {
+                // FIX-08: validation re-verifies the exact
+                // packed words first; the reported line is
+                // generated by the kernel from live
+                // supervisor state, never a template.
+                if demo {
+                    svc_status_exact();
+                }
+                node_line_reply(NODE_OP_STATUS);
+            }
+            3 => {
+                // FIX-07: a negative spawn result is
+                // checked signed before any PID use,
+                // reported, and init keeps serving; only
+                // a real pid is waited on, for exit 42.
+                match sdk::spawn(IMAGE_ELF, 1, 0) {
+                    Ok(pid) => {
+                        if sdk::wait(pid) != Ok(42) {
+                            bad();
+                        }
+                        reply(REPLY_SPAWN_EXIT);
+                    }
+                    Err(_) => reply(REPLY_SPAWN_ERROR),
+                }
+            }
+            4 => kill_command(services),
+            10 => net_status_command(),
+            11 => ping_command(),
+            12 => {
+                // Kill netsvc: terminate, reap, sleep the
+                // 2-tick backoff, supervisor restart with
+                // a clean ARP cache, ack, report.
+                kill_exact(services.net_pid, 0);
+                wait_slot(services.net_pid);
+                sleep_exact(2);
+                if spawn_service(services, SVC_NET) {
+                    reply(REPLY_KILL_NET);
+                }
+            }
+            13 => udp_command(),
+            7 => write_note_command(),
+            8 => read_note_command(),
+            5 => power_command(services, POWER_REBOOT),
+            6 => power_command(services, POWER_SHUTDOWN),
+            14..=28 => svc_command(services, code),
+            // FIX-08: net request while netsvc is stopped
+            // (kernel-mapped from supervisor state).
+            29 => reply(REPLY_NET_STOPPED),
+            _ => bad(),
+        }
+    }
+}
+
+/// FIX-05 node line (health/status): accept any
+/// positive variable length up to the 256-byte cap
+/// and write it whole; a negative errno or over-cap
+/// length is an init fault, never a truncated line.
+fn node_line_reply(selector: u64) {
+    match sdk::node_line(out(), selector) {
+        Ok(len) if (1..=256).contains(&len) => write_exact(&out()[..len]),
+        _ => bad(),
+    }
+}
+
+/// Operator `kill`: two killsvc cycles (spawn, ack,
+/// kill, reap 265; sleep the backoff; the supervisor
+/// restart is killed again, exhausting the budget).
+/// Kill error probes run on the first cycle only.
+fn kill_command(services: &mut Services) {
+    for cycle in 0..2 {
+        if !spawn_service(services, SVC_KILL) {
+            return;
+        }
+        if cycle == 0 {
+            kill_exact(999, -3);
+            kill_exact(1, -1);
+        }
+        kill_exact(services.kill_pid, 0);
+        wait_slot(services.kill_pid);
+        if cycle == 0 {
+            sleep_exact(2);
+        }
+    }
+    services.kill_running = false;
+    reply(REPLY_KILL);
+}
+
+fn net_status_command() {
+    net_req(1, [0; 4]);
+    recv8(0xe1);
+    if msg()[1] > 3 {
+        bad();
+    }
+    out()[..TEMPLATE_NET.len()].copy_from_slice(TEMPLATE_NET);
+    for index in 0..6 {
+        let byte = msg()[2 + index];
+        out()[9 + index * 3] = hex_digit(byte >> 4);
+        out()[10 + index * 3] = hex_digit(byte & 15);
+    }
+    out()[60] = b'0' + (msg()[1] & 1);
+    out()[67] = b'0' + (msg()[1] >> 1);
+    write_exact(&out()[..TEMPLATE_NET.len()]);
+}
+
+fn ping_command() {
+    // Parse the dotted quad after "ping " in the opcmd
+    // line (the kernel model already validated the
+    // exact shape).
+    let mut target = [0u8; 4];
+    let mut cursor = 5usize;
+    for (index, octet) in target.iter_mut().enumerate() {
+        let mut value = 0u32;
+        while line()[cursor].is_ascii_digit() {
+            value = value * 10 + u32::from(line()[cursor] - b'0');
+            cursor += 1;
+        }
+        if value > 255 {
+            bad();
+        }
+        *octet = value as u8;
+        if index < 3 {
+            if line()[cursor] != b'.' {
+                bad();
+            }
+            cursor += 1;
+        }
+    }
+    net_req(2, target);
+    recv8(0xe2);
+    // NET-01 reply [0xe2, replies, arp_ok, drops,
+    // timeout]: partial replies and the ETIMEDOUT
+    // class are operator-visible, not init faults.
+    if msg()[1] > 4 || msg()[2] > 1 || msg()[4] > 1 {
+        bad();
+    }
+    out()[..TEMPLATE_PING.len()].copy_from_slice(TEMPLATE_PING);
+    out()[14] = b'0' + msg()[1];
+    if msg()[2] != 1 {
+        out()[22] = b'n';
+        out()[23] = b'o';
+    }
+    out()[31] = drops_digit(msg()[3]);
+    out()[41] = b'0' + msg()[4];
+    write_exact(&out()[..TEMPLATE_PING.len()]);
+}
+
+fn udp_command() {
+    // Announce readiness first so a host peer knows the
+    // service is about to wait on port 7777.
+    reply(REPLY_UDP_WAITING);
+    net_req(4, [0; 4]);
+    recv8(0xe3);
+    if msg()[1] > 4 || msg()[2] > 1 || msg()[4] > 1 {
+        bad();
+    }
+    out()[..TEMPLATE_UDP.len()].copy_from_slice(TEMPLATE_UDP);
+    out()[12] = b'0' + msg()[1];
+    out()[22] = drops_digit(msg()[3]);
+    out()[32] = b'0' + msg()[4];
+    write_exact(&out()[..TEMPLATE_UDP.len()]);
+}
+
+fn write_note_command() {
+    // Note text follows "write note " (11 bytes) in the
+    // zero-padded opcmd line buffer.
+    let mut len = 0usize;
+    while line()[11 + len] != 0 {
+        len += 1;
+        if len > 64 {
+            bad();
+        }
+    }
+    if len == 0 {
+        bad();
+    }
+    // The slice rides in the RW line buffer; copy the
+    // length out before the call so no reference to the
+    // buffer is held across it.
+    let note_ptr = line().as_ptr();
+    // SAFETY: note_ptr/len describe the line buffer's
+    // note bytes, inside this process's RW page.
+    let note = unsafe { core::slice::from_raw_parts(note_ptr.add(11), len) };
+    match sdk::store_write_note(note) {
+        Ok(written) if written == len => reply(REPLY_NOTE_STORED),
+        Ok(_) => bad(),
+        Err(error) => note_error_reply(error),
+    }
+}
+
+fn read_note_command() {
+    out()[..6].copy_from_slice(b"note: ");
+    // Store-read into the reply buffer past the prefix;
+    // the cap argument is exactly 64.
+    let out_ptr = out().as_mut_ptr();
+    // SAFETY: out_ptr+6 with cap 64 stays inside the
+    // 256-byte RW reply buffer.
+    let buffer = unsafe { core::slice::from_raw_parts_mut(out_ptr.add(6), 64) };
+    match sdk::store_read_note(buffer) {
+        Ok(len) if (1..=64).contains(&len) => {
+            out()[6 + len] = b'\n';
+            write_exact(&out()[..7 + len]);
+        }
+        Ok(_) => bad(),
+        Err(Error(ENOENT)) => reply(REPLY_NOTE_EMPTY),
+        Err(error) => note_error_reply(error),
+    }
+}
+
+/// SVC-01 generic lifecycle command, codes 14..=28:
+/// svc_control decides legality first (classed record
+/// either way); init then executes the accepted
+/// intent. Net replies stay exact; other services
+/// reply the generic svc lines. Fault/once stop and
+/// restart are unreachable (svc_control refused them:
+/// those services are never running at the operator
+/// phase in a shape that accepts), so they fault.
+fn svc_command(services: &mut Services, code: u64) {
+    let index = code - 14;
+    let service = SVC_CODE_ORDER[(index / 3) as usize];
+    let op = index % 3;
+    if sdk::svc_control(op, service).is_err() {
+        reply(REPLY_SVC_ERROR);
+        return;
+    }
+    match (service, op) {
+        (SVC_NET, SVC_CONTROL_START) => {
+            if spawn_service(services, SVC_NET) {
+                reply(REPLY_SVC_START_NET);
+            }
+        }
+        (SVC_NET, SVC_CONTROL_STOP) => {
+            stop_net(services);
+            services.net_running = false;
+            reply(REPLY_SVC_STOP_NET);
+        }
+        (SVC_NET, SVC_CONTROL_RESTART) => {
+            stop_net(services);
+            sleep_exact(2);
+            if spawn_service(services, SVC_NET) {
+                reply(REPLY_SVC_RESTART_NET);
+            }
+        }
+        (SVC_FAULT, SVC_CONTROL_START) => {
+            // Validation-only execution (production was
+            // refused above): three fault runs covering
+            // the manual-start backoffs; ends failed.
+            fault_all(16, 16);
+            reply(REPLY_SVC_OK);
+        }
+        (SVC_OK, SVC_CONTROL_START) => {
+            if spawn_service(services, SVC_OK) {
+                reply(REPLY_SVC_OK);
+            }
+        }
+        (SVC_OK, SVC_CONTROL_STOP) => {
+            // No clean-stop channel: the stop deadline
+            // escalates to a kill, wait returns 265.
+            wait_slot(services.ok_pid);
+            services.ok_running = false;
+            reply(REPLY_SVC_OK);
+        }
+        (SVC_OK, SVC_CONTROL_RESTART) => {
+            wait_slot(services.ok_pid);
+            sleep_exact(2);
+            if spawn_service(services, SVC_OK) {
+                reply(REPLY_SVC_OK);
+            }
+        }
+        (SVC_ONCE, SVC_CONTROL_START) => {
+            spawn_wait(IMAGE_EXIT7, 0, SVC_ONCE, 7);
+            reply(REPLY_SVC_OK);
+        }
+        (SVC_KILL, SVC_CONTROL_START) => {
+            if spawn_service(services, SVC_KILL) {
+                reply(REPLY_SVC_OK);
+            }
+        }
+        (SVC_KILL, SVC_CONTROL_STOP) => {
+            wait_slot(services.kill_pid);
+            services.kill_running = false;
+            reply(REPLY_SVC_OK);
+        }
+        (SVC_KILL, SVC_CONTROL_RESTART) => {
+            wait_slot(services.kill_pid);
+            sleep_exact(2);
+            if spawn_service(services, SVC_KILL) {
+                reply(REPLY_SVC_OK);
+            }
+        }
+        _ => bad(),
+    }
+}
+
+/// Shutdown/reboot: stop services in order, record
+/// the power request, final console write, stop the
+/// console service, reap it, exit clean. The kernel
+/// runs the mechanism after the controlled stop.
+fn power_command(services: &mut Services, request: u64) -> ! {
+    stop_all(services);
+    if sdk::power(request) != Ok(0) {
+        bad();
+    }
+    reply(CONSOLE_OK);
+    req()[0] = 0xff;
+    if sdk::send(0, &req()[..1]) != Ok(1) {
+        bad();
+    }
+    if sdk::wait(services.console_pid) != Ok(0) {
+        bad();
+    }
+    if read_slot(0) == 0 {
+        bad();
+    }
+    sdk::exit(0)
+}
+
+/// The validation (demo) script before console
+/// bring-up: error probes, compute/sleep/yield, net
+/// probes, spawn/wait/cap proofs. Production never
+/// runs any of this (PERF-02 separation).
+fn validation_script(magic: u64) {
+    // Write before the console service exists -> -EPIPE
+    // (write is IPC to console, no ambient sink).
+    out()[..BANNER.len()].copy_from_slice(BANNER);
+    if sdk::write_console(&out()[..BANNER.len()]) != Err(Error(EPIPE)) {
+        bad();
+    }
+    // Compute across preemptions, spin counter and
+    // magic/canary verified per chunk.
+    let canary = magic ^ 0xc0ff_ee12_3456_789a;
+    let mut remaining = COMPUTE_ITERS;
+    let mut spun = 0u64;
+    while remaining > 0 {
+        let chunk = remaining.min(65_536);
+        remaining -= chunk;
+        spun += chunk;
+        publish_slot(32, spun);
+        let mut count = chunk;
+        while count > 0 {
+            count -= 1;
+            core::hint::black_box(count);
+        }
+        if read_slot(0) != magic || read_slot(0) ^ 0xc0ff_ee12_3456_789a != canary {
+            bad();
+        }
+    }
+    publish_slot(40, 32);
+    sleep_exact(32);
+    if read_slot(0) != magic {
+        bad();
+    }
+    publish_slot(16, 1);
+    if sdk::yield_now() != 0 || read_slot(16) != 1 {
+        bad();
+    }
+    // -EFAULT bad-pointer write and -ENOSYS unknown
+    // syscall must return and continue. Raw gates: no
+    // typed wrapper can express either probe.
+    // SAFETY: deliberate probes; the kernel validates
+    // and returns -errno, never dereferencing the ptr.
+    let efault = unsafe {
+        sdk::raw_syscall(
+            zyros_abi::SYS_WRITE,
+            0xffff_ffff_8000_0000,
+            BANNER.len() as u64,
+            0,
+        )
+    };
+    if efault as i64 != -zyros_abi::EFAULT {
+        bad();
+    }
+    // SAFETY: unknown number probe, see above.
+    let enosys = unsafe { sdk::raw_syscall(99, 0, 0, 0) };
+    if enosys as i64 != -zyros_abi::ENOSYS {
+        bad();
+    }
+    publish_slot(24, 3);
+    net_probes();
+    // Spawn unknown image -> -ENOENT; wait unknown pid
+    // -> -ECHILD.
+    if sdk::spawn(99, 0, 0) != Err(Error(ENOENT)) {
+        bad();
+    }
+    if sdk::wait(999) != Err(Error(ECHILD)) {
+        bad();
+    }
+    for _ in 0..8 {
+        spawn_wait(IMAGE_EXIT7, 0, 0, 7);
+    }
+    // Fault child: killed, status 256+14.
+    spawn_wait(IMAGE_FAULT, 0, 0, 270);
+    // Cap: 7 concurrent children (init + 7 = 8), next
+    // spawn -> -EAGAIN, then wait all 7 for status 7.
+    let mut children = [0u64; 7];
+    for child in &mut children {
+        match spawn_child(IMAGE_EXIT7, 0, 0) {
+            Ok(pid) => *child = pid,
+            Err(_) => bad(),
+        }
+    }
+    if sdk::spawn(IMAGE_EXIT7, 0, 0) != Err(Error(EAGAIN)) {
+        bad();
+    }
+    for pid in children {
+        if sdk::wait(pid) != Ok(7) {
+            bad();
+        }
+    }
+}
+
+/// NW-04 versioned net_status probes (init-only) and
+/// the frame-pipe grant probes: init never touches
+/// frames, so net_send/net_recv refuse `-EPERM`.
+fn net_probes() {
+    let header = match sdk::net_status(2, 0) {
+        Ok(word) => word,
+        Err(_) => bad(),
+    };
+    let present = header & 1;
+    if header >> 1 != 0x0100_0000_0000_0000 {
+        bad();
+    }
+    // After the demo kernel ARP self-test tx=rx=1 with
+    // a NIC; absent reads zero counters and still
+    // passes. Drops are zero either way.
+    for selector in 1..=3u64 {
+        let expected = if selector == 3 { 0 } else { present };
+        if sdk::net_status(2, selector) != Ok(expected) {
+            bad();
+        }
+    }
+    if sdk::net_status(99, 0) != Err(Error(EINVAL)) {
+        bad();
+    }
+    if sdk::net_send(&out()[..60]) != Err(Error(zyros_abi::EPERM)) {
+        bad();
+    }
+    // Grant probe with the exact 1514-byte cap
+    // argument; the kernel refuses on the grant before
+    // any copy-out, so the buffer is never written.
+    // SAFETY: deliberate probe, see validation_script.
+    let refused =
+        unsafe { sdk::raw_syscall(zyros_abi::SYS_NET_RECV, out().as_mut_ptr() as u64, 1514, 0) };
+    if refused as i64 != -zyros_abi::EPERM {
+        bad();
+    }
+}
+
+/// The validation script after console bring-up: IPC
+/// scenarios, malformed/quota/hello ELF proofs and
+/// the faultsvc/oksvc/oncesvc supervised phase.
+/// Returns false when the oksvc spawn was refused
+/// (svc: error already replied): the blob jumps
+/// straight to the operator loop from there.
+fn validation_services(services: &mut Services) -> bool {
+    // Fill channel 2 queue (depth 4) before its
+    // receiver exists; the fifth send is -EAGAIN.
+    for index in 0..4u8 {
+        req().copy_from_slice(&[0xf0, index, 0, 0, 0, 0, 0, 0]);
+        if sdk::send(2, req()) != Ok(8) {
+            bad();
+        }
+    }
+    if sdk::send(2, req()) != Err(Error(EAGAIN)) {
+        bad();
+    }
+    // Pong/consumer (send ch1+ch3, recv ch2) drains
+    // the fill and acks the count on ch1.
+    let pong = match spawn_child(IMAGE_PONG, 74, 0) {
+        Ok(pid) => pid,
+        Err(_) => bad(),
+    };
+    recv8(0xa0);
+    if msg()[1] != 4 {
+        bad();
+    }
+    // Ping/producer (send ch2, recv ch3): ping-pong +
+    // producer/consumer run, reap exact 21/22.
+    let ping = match spawn_child(IMAGE_PING, 132, 0) {
+        Ok(pid) => pid,
+        Err(_) => bad(),
+    };
+    if sdk::wait(ping) != Ok(21) || sdk::wait(pong) != Ok(22) {
+        bad();
+    }
+    // Receiver of channel 2 is dead: send -> -EPIPE.
+    if sdk::send(2, req()) != Err(Error(EPIPE)) {
+        bad();
+    }
+    // Console input line (injected script) arrives on
+    // channel 1: "status".
+    if sdk::recv(1, msg()) != Ok(6) || &msg()[..6] != b"status" {
+        bad();
+    }
+    // Malformed ELF (RWX text) -> -EINVAL, init
+    // survives; ELF workload writes through the
+    // console and exits 42 computed.
+    if sdk::spawn(IMAGE_ELF_MALFORMED, 0, 0) != Err(Error(EINVAL)) {
+        bad();
+    }
+    spawn_wait(IMAGE_ELF, 1, 0, 42);
+    // Over-quota ELF -> -ENOMEM, no frames claimed;
+    // then the Rust hello program (multi-page ELF)
+    // writes rust-ok through the console, exits 43.
+    if sdk::spawn(IMAGE_ELF_QUOTA, 0, 0) != Err(Error(ENOMEM)) {
+        bad();
+    }
+    spawn_wait(IMAGE_HELLO, 1, 0, 43);
+    // Supervised phase: faultsvc faults every run, 3
+    // starts then failed; a 4th start is refused
+    // -EAGAIN and the node stays up.
+    fault_all(4, 8);
+    if sdk::spawn(IMAGE_FAULT, 0, SVC_FAULT) != Err(Error(EAGAIN)) {
+        bad();
+    }
+    // oksvc heartbeat service: spawn once, leave
+    // running; sleep 64 so the boot heartbeat lands
+    // before the exact status words pin heartbeats=1
+    // (1024-tick period: no second beat in the demo).
+    if !spawn_service(services, SVC_OK) {
+        return false;
+    }
+    sleep_exact(64);
+    // oncesvc (never): one run exits 7, restart
+    // refused -EPERM (policy-never).
+    spawn_wait(IMAGE_EXIT7, 0, SVC_ONCE, 7);
+    if sdk::spawn(IMAGE_EXIT7, 0, SVC_ONCE) != Err(Error(EPERM)) {
+        bad();
+    }
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn _start(pid: u64, magic: u64) -> ! {
+    if pid != 1 || !sdk::verify_entry(pid, magic) || sdk::getpid() != 1 {
+        bad();
+    }
+    let demo = sdk::init_boot_flags() & INIT_BOOT_FLAG_DEMO != 0;
+    let mut services = Services::default();
+    if demo {
+        validation_script(magic);
+    }
+    // Console service (recv grant channel 0), then the
+    // banner write is IPC to it. A refused console
+    // spawn still attempts the banner (the blob's
+    // sequence) and faults on its -EPIPE.
+    match spawn_child(IMAGE_CONSOLE, 16, 0) {
+        Ok(console_pid) => services.console_pid = console_pid,
+        Err(_) => services.console_pid = 0,
+    }
+    out()[..BANNER.len()].copy_from_slice(BANNER);
+    write_exact(&out()[..BANNER.len()]);
+    if services.console_pid == 0 {
+        bad();
+    }
+    if demo {
+        if !validation_services(&mut services) {
+            operator_loop(&mut services, demo);
+        }
+    } else if !spawn_service(&mut services, SVC_OK) {
+        // Degraded boot: svc: error already replied;
+        // serve the operator loop without services.
+        operator_loop(&mut services, demo);
+    }
+    // netsvc (supervised ring-3 net service): acks
+    // [0xd0, pid, present] and stays running for the
+    // operator net commands.
+    if !spawn_service(&mut services, SVC_NET) {
+        operator_loop(&mut services, demo);
+    }
+    if msg()[2] > 1 {
+        bad();
+    }
+    if demo {
+        svc_status_exact();
+    }
+    operator_loop(&mut services, demo)
+}

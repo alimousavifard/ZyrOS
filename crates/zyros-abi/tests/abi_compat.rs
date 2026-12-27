@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! AD-09 (ADR-107) ABI compatibility gate: the frozen
-//! v0.14 contract (REC-01 append), pinned from outside the crate the
+//! v0.15 contract (USR-01 append: init boot-flags slot,
+//! no renumbering), pinned from outside the crate the
 //! way a third-party program would depend on it. Any
 //! renumbering, errno drift or entry-ABI change fails
 //! here before it can break a built program. New
@@ -10,8 +11,8 @@
 use zyros_abi::*;
 
 #[test]
-fn frozen_v013_syscall_table() {
-    assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 14));
+fn frozen_v015_syscall_table() {
+    assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 15));
     assert_eq!(SYSCALL_VECTOR, 0x80);
     let table = [
         ("exit", SYS_EXIT, 0),
@@ -42,7 +43,7 @@ fn frozen_v013_syscall_table() {
 }
 
 #[test]
-fn frozen_v013_errno_and_constants() {
+fn frozen_v015_errno_and_constants() {
     assert_eq!(
         [
             EPERM, ENOENT, ECHILD, EAGAIN, ENOMEM, EFAULT, EBUSY, EINVAL, EPIPE, ENOSYS, ESRCH,
@@ -62,6 +63,7 @@ fn frozen_v013_errno_and_constants() {
         (SVC_CONTROL_START, SVC_CONTROL_STOP, SVC_CONTROL_RESTART),
         (0, 1, 2)
     );
+    assert_eq!((INIT_BOOT_FLAGS_OFFSET, INIT_BOOT_FLAG_DEMO), (48, 1));
 }
 
 #[test]

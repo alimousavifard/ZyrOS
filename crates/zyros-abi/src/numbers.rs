@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.14. REC-01 appends
+//! Append-only user/kernel ABI v0.15. USR-01 appends
+//! the init boot-flags slot (below); REC-01 appends
 //! EIO for contained storage/device I/O failure;
 //! FIX-05..08 append
 //! the `node` line selector and 256-byte line cap;
@@ -21,7 +22,7 @@
 #[allow(dead_code)]
 pub const ABI_VERSION_MAJOR: u64 = 0;
 #[allow(dead_code)]
-pub const ABI_VERSION_MINOR: u64 = 14;
+pub const ABI_VERSION_MINOR: u64 = 15;
 /// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
 /// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
 /// publishes magic at `DATA_VA` and pid at
@@ -35,6 +36,19 @@ pub const DATA_VA: u64 = 0x401000;
 pub const CHAN_CONSOLE_OUT: u64 = 0;
 #[allow(dead_code)]
 pub const CHAN_CONSOLE_IN: u64 = 1;
+/// USR-01 (ADR-116): init boot flags. The kernel
+/// publishes one flags word in init's data page at
+/// `DATA_VA + INIT_BOOT_FLAGS_OFFSET` before first
+/// entry (the magic/pid slots at +0/+8 are entry ABI
+/// v1 for every process; this slot is init-only and
+/// zero for every other process). Bit 0 selects the
+/// bounded validation (demo) script; clear is the
+/// operational operator loop. No syscall number or
+/// argument convention changes.
+#[allow(dead_code)]
+pub const INIT_BOOT_FLAGS_OFFSET: u64 = 48;
+#[allow(dead_code)]
+pub const INIT_BOOT_FLAG_DEMO: u64 = 1;
 pub const SYSCALL_VECTOR: u64 = 0x80;
 pub const SYS_EXIT: u64 = 0;
 pub const SYS_WRITE: u64 = 1;

@@ -8,7 +8,10 @@ counts recorded in ADR-109 (SVC-01/ADR-111 adds two
 `svc-stop-timeout` sites, service domain; REC-01/
 ADR-115 contains svc-stalled, store-submit/flush,
 console-line, net-recv-park and one kill site, and
-adds io-wake/io-block invariant sites), so adding a
+adds io-wake/io-block invariant sites; USR-01/ADR-116
+adds the init-elf boot-load invariant sites and
+removes the init-blob ones, +4 sites, same class
+count), so adding a
 failure site
 forces a deliberate classification review instead of
 silently growing an unclassified halt. The Rust host
@@ -62,12 +65,12 @@ def literal_fail_sites():
 class AuditTests(unittest.TestCase):
     def test_audit_table_counts(self):
         sites = literal_fail_sites()
-        self.assertEqual(len(sites), 722)
+        self.assertEqual(len(sites), 726)
         self.assertEqual(len({cls for _, cls in sites}), 140)
         self.assertEqual(
             Counter(domain_of(cls) for _, cls in sites),
             Counter({
-                "kernel-invariant": 536,
+                "kernel-invariant": 540,
                 "resource": 104,
                 "device": 55,
                 "storage": 11,

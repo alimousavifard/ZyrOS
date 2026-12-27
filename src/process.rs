@@ -415,6 +415,23 @@ pub const IMAGE_HELLO: u64 = 11;
 /// class `quota`, no frames claimed) is proven in normal
 /// boot alongside the malformed-ELF rejection.
 pub const IMAGE_ELF_QUOTA: u64 = 12;
+/// Embedded image id (USR-01, ADR-116): init itself,
+/// the Rust `userspace/init` program. The kernel loads
+/// it at boot through the same `parse_elf` quota path
+/// as a spawned ELF; it is deliberately absent from
+/// `check_spawn`, so `spawn(13)` is `-ENOENT` and init
+/// can never spawn a second init.
+#[allow(dead_code)]
+pub const IMAGE_INIT: u64 = 13;
+/// USR-01 init boot-flags slot (ABI v0.15 append):
+/// the kernel publishes the scenario flags word at
+/// `DATA_VA + INIT_BOOT_FLAGS_OFFSET` in init's data
+/// page before first entry; bit 0 is the validation
+/// (demo) script, clear is operational.
+#[allow(dead_code)]
+pub const INIT_BOOT_FLAGS_OFFSET: u64 = abi::INIT_BOOT_FLAGS_OFFSET;
+#[allow(dead_code)]
+pub const INIT_BOOT_FLAG_DEMO: u64 = abi::INIT_BOOT_FLAG_DEMO;
 /// Net-service IPC request operations (NW-03): init sends
 /// `[0xe0, op, ip0, ip1, ip2, ip3, 0, 0]` on channel 3;
 /// the service replies on channel 1.
@@ -2207,10 +2224,10 @@ pub fn elf_image_bytes(image: u64) -> Option<&'static [u8]> {
         IMAGE_ELF => Some(&ELF_WORKLOAD_IMAGE),
         IMAGE_ELF_MALFORMED => Some(&ELF_MALFORMED_IMAGE),
         IMAGE_ELF_QUOTA => Some(&ELF_QUOTA_IMAGE),
-        // IMAGE_HELLO bytes are built by the userspace
-        // workspace and embedded by the kernel build; the
-        // guest resolves them beside this table so this
-        // model stays standalone-host-testable.
+        // IMAGE_HELLO/IMAGE_INIT bytes are built by the
+        // userspace workspace and embedded by the kernel
+        // build; the guest resolves them beside this
+        // table so this model stays host-testable.
         _ => None,
     }
 }

@@ -4,7 +4,7 @@ service, stop deadline, backoff cap, dependency order,
 operator commands for all services, shutdown order.
 
 These pin the cross-file constants the host model tests
-cannot see (userspace period vs kernel window, init blob
+cannot see (userspace period vs kernel window, Rust init
 command codes vs operator parser, shutdown order usage).
 """
 import re
@@ -62,9 +62,13 @@ class ServiceLifecycleAuditTests(unittest.TestCase):
         for base in ("4 => 14", "1 => 17", "2 => 20",
                      "3 => 23", "5 => 26"):
             self.assertTrue(base in process, base)
-        programs = read("src/execution/programs.rs")
-        self.assertTrue("zyros_init_blob_svc_table" in programs, "zyros_init_blob_svc_table")
-        self.assertTrue("zyros_init_blob_stop_all" in programs, "zyros_init_blob_stop_all")
+        init = read("userspace/init/src/main.rs")
+        self.assertTrue("SVC_CODE_ORDER" in init, "SVC_CODE_ORDER")
+        self.assertTrue("fn svc_command" in init, "fn svc_command")
+        self.assertTrue("fn stop_all" in init, "fn stop_all")
+        # Shutdown order in init: kill, net, ok.
+        stop_all = init[init.index("fn stop_all"):]
+        self.assertIn("[SVC_KILL, SVC_NET, SVC_OK]", stop_all[:200])
 
     def test_shutdown_order_generic(self):
         process = read("src/process.rs")

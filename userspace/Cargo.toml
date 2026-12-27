@@ -4,7 +4,7 @@
 # kernel ELF loader; they are not kernel code and share only
 # the append-only syscall constants in crates/zyros-abi.
 [workspace]
-members = ["hello", "oksvc", "netsvc"]
+members = ["hello", "oksvc", "netsvc", "init"]
 resolver = "2"
 
 [profile.release]

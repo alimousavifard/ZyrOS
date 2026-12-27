@@ -12,8 +12,24 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- USR-01 Rust init in userspace (ADR-116, candidate):
+  pid 1 is the Rust `userspace/init` program (image
+  13, not spawnable), loaded at boot through the ELF
+  loader quota path; the assembly init blob and
+  kernel-written reply slots are removed. ABI v0.15
+  appends the init boot-flags slot (validation vs
+  operational scenario, no renumbering) and the SDK
+  gains typed init-only wrappers (`spawn`, `wait`,
+  `svc_status`, `opcmd`, `kill`, `power`, note
+  store/read, `node_line`, `svc_control`,
+  `net_status`). Operator commands, reply texts,
+  lifecycle, health/status and demo accounting are
+  unchanged; init's frame claim moves 10 -> 14
+  (Buddy deltas +4, pinned exactly). REC-01
+  acceptance at `46e8e1a` is bundled.
+
 - REC-01 error recovery completion (ADR-115,
-  candidate): stall auto-restart for heartbeat
+  accepted `46e8e1a`): stall auto-restart for heartbeat
   services in the operational scenario (watchdog
   contained record, `heartbeat-missing` kill,
   supervisor budget/backoff, kernel reap + `spawn=auto`

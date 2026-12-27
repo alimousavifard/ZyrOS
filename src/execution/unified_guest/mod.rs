@@ -2925,7 +2925,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
     arena_bytes: usize,
     stack_window_base: u64,
     publish_stacks: &mut dyn FnMut(&[u64; 4]) -> bool,
-    init_frames: [u64; 10],
+    init_frames: [u64; 14],
     production_root: u64,
     arm_timer: &mut dyn FnMut() -> bool,
     close_timer: &mut dyn FnMut() -> bool,
@@ -3012,18 +3012,69 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         }
     }
 
-    // Init root: clone the production kernel half byte-exact
-    // (APIC/stack windows inherited through shared kernel
-    // tables), UM-02 user window (code RX, data RW/NX,
-    // guard, 16 KiB stack RW/NX). Frames are caller-claimed,
-    // zeroed and retained: root, PDPT, PD, PT, code, data,
-    // stack[4].
-    let [root, pdpt, pd, pt, code, data, stack0, stack1, stack2, stack3] = init_frames;
+    // Init root (USR-01, ADR-116): clone the production
+    // kernel half byte-exact (APIC/stack windows
+    // inherited through shared kernel tables), then load
+    // the Rust init ELF (image 13) through the same
+    // parse_elf quota path as a spawned program: its
+    // segment pages W^X per segment, the data page
+    // (magic/pid/boot-flags slots), guard, 16 KiB stack
+    // RW/NX. Frames are caller-claimed, zeroed and
+    // retained: root, PDPT, PD, PT, segment pages,
+    // data, stack[4] -- 14 in total (INIT_FRAMES), and
+    // the loader quota (24 frames) is enforced on init
+    // exactly as on a child, so an over-quota init image
+    // fails closed here instead of booting.
+    let init_elf_bytes = match image_elf_bytes(IMAGE_INIT) {
+        Some(bytes) => bytes,
+        None => fail("init-elf", IMAGE_INIT),
+    };
+    let init_elf = match parse_elf(init_elf_bytes) {
+        Ok(parsed) => parsed,
+        Err(error) => fail("init-elf", error.errno() as u64),
+    };
+    if init_elf.child_frames() != init_frames.len() as u64
+        || init_elf.child_frames() > PROCESS_FRAME_QUOTA
+    {
+        fail("init-elf", init_elf.child_frames());
+    }
+    let init_entry = init_elf.entry;
+    let [root, pdpt, pd, pt, seg0, seg1, seg2, seg3, seg4, data, stack0, stack1, stack2, stack3] =
+        init_frames;
+    let segment_frames = [seg0, seg1, seg2, seg3, seg4];
     let stacks = [stack0, stack1, stack2, stack3];
     for physical in init_frames {
         if physical == 0 || physical % PAGE_BYTES != 0 {
             fail("init-frame", physical);
         }
+    }
+    // Leaf plan, mirroring the spawn loader: segment
+    // pages in page-plan order, then data, then stack.
+    let mut leaves = [(0u64, 0u64, 0u64); 10];
+    let mut leaf_count = 0usize;
+    for (index, (page, flags)) in init_elf.page_plan()[..init_elf.page_count() as usize]
+        .iter()
+        .copied()
+        .enumerate()
+    {
+        let pte = if flags & 0x1 != 0 {
+            0x5
+        } else if flags & 0x2 != 0 {
+            0x7 | NX
+        } else {
+            0x5 | NX
+        };
+        leaves[leaf_count] = (page, segment_frames[index], pte);
+        leaf_count += 1;
+    }
+    leaves[leaf_count] = (DATA_VA, data, 0x7 | NX);
+    leaf_count += 1;
+    for (page, physical) in stacks.into_iter().enumerate() {
+        leaves[leaf_count] = (STACK_BASE + page as u64 * PAGE_BYTES, physical, 0x7 | NX);
+        leaf_count += 1;
+    }
+    if leaf_count != leaves.len() {
+        fail("init-elf", leaf_count as u64);
     }
     for index in 0..512u64 {
         let value = if index >= 256 {
@@ -3036,11 +3087,13 @@ pub(super) fn run_production<S: MemoryRegionSource>(
     hhdm_write_u64(hhdm_offset, root, 0, pdpt | 0x7);
     hhdm_write_u64(hhdm_offset, pdpt, 0, pd | 0x7);
     hhdm_write_u64(hhdm_offset, pd, 2 * 8, pt | 0x7);
-    hhdm_write_u64(hhdm_offset, pt, 0, code | 0x5);
-    hhdm_write_u64(hhdm_offset, pt, 8, data | 0x7 | NX);
     hhdm_write_u64(hhdm_offset, pt, 2 * 8, 1 << 9);
-    for (page, physical) in stacks.into_iter().enumerate() {
-        hhdm_write_u64(hhdm_offset, pt, (3 + page) as u64 * 8, physical | 0x7 | NX);
+    for (va, physical, flags) in leaves {
+        let index = (va - WINDOW_BASE) / PAGE_BYTES;
+        if index >= 512 {
+            fail("init-clone", va);
+        }
+        hhdm_write_u64(hhdm_offset, pt, index * 8, physical | flags);
     }
     for index in 256..512u64 {
         let cloned = hhdm_read_u64(hhdm_offset, root, index * 8) & !(1 << 5);
@@ -3060,15 +3113,10 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             user_leaves += 1;
         }
     }
-    if user_leaves != 6 || nonzero != 7 {
+    if user_leaves != 10 || nonzero != 11 {
         fail("init-clone", user_leaves);
     }
-    for (va, physical, flags) in [
-        (CODE_VA, code, 0x5u64),
-        (DATA_VA, data, 0x7 | NX),
-        (STACK_BASE, stack0, 0x7 | NX),
-        (STACK_TOP - PAGE_BYTES, stack3, 0x7 | NX),
-    ] {
+    for (va, physical, flags) in leaves {
         match walk_leaf(hhdm_offset, root, va) {
             Some(entry) if entry == physical | flags => {}
             _ => fail("init-clone", va),
@@ -3080,92 +3128,43 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         fail("init-clone", GUARD_VA);
     }
 
-    // Blob copy + byte compare; data magic/banner; stack fill.
-    let blob_start = zyros_init_blob_start as *const () as u64;
-    let blob_end = zyros_init_blob_end as *const () as u64;
-    if blob_end <= blob_start || blob_end - blob_start >= PAGE_BYTES {
-        fail("init-blob", blob_end.wrapping_sub(blob_start));
-    }
-    let blob_len = (blob_end - blob_start) as usize;
-    // SAFETY: blob is a kernel-text byte range; destinations
-    // are claimed frames via HHDM, never writable via their
-    // user VAs.
-    unsafe {
-        core::ptr::copy_nonoverlapping(
-            blob_start as *const u8,
-            (hhdm_offset + code) as *mut u8,
-            blob_len,
-        );
-        for offset in 0..blob_len {
-            let byte = *((hhdm_offset + code) as *const u8).add(offset);
-            if byte != *(blob_start as *const u8).add(offset) {
-                fail("init-blob", offset as u64);
+    // Segment copy page by page into the claimed frames
+    // (frames arrive zeroed from the caller, so the
+    // memsz tail is bss); stack fill; data-page slots:
+    // magic, pid, and the USR-01 boot-flags word
+    // selecting the validation script vs the
+    // operational operator loop. Reply texts are init's
+    // own rodata now, not kernel-written data slots.
+    for segment in init_elf.segments.iter().filter_map(|s| *s) {
+        let mut done = 0u64;
+        while done < segment.filesz {
+            let va = segment.vaddr + done;
+            let page = va & !0xfff;
+            let offset = va - page;
+            let chunk = core::cmp::min(PAGE_BYTES - offset, segment.filesz - done);
+            let Some((_, frame, _)) = leaves
+                .iter()
+                .copied()
+                .find(|(leaf_va, _, _)| *leaf_va == page)
+            else {
+                fail("init-elf", page);
+            };
+            // SAFETY: claimed frame via HHDM; source is
+            // the embedded init image.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    init_elf_bytes
+                        .as_ptr()
+                        .add((segment.offset + done) as usize),
+                    (hhdm_offset + frame + offset) as *mut u8,
+                    chunk as usize,
+                );
             }
+            done += chunk;
         }
-        core::ptr::copy_nonoverlapping(
-            b"ZYROS-INIT\n".as_ptr(),
-            (hhdm_offset + data + 64) as *mut u8,
-            11,
-        );
-        core::ptr::copy_nonoverlapping(
-            b"ZYROS-CONSOLE-OK\n".as_ptr(),
-            (hhdm_offset + data + 96) as *mut u8,
-            17,
-        );
-        // NV-06/NV-07/NV-08 operator reply strings at
-        // +1024, 128-byte slots (unknown/help/status/
-        // spawn/kill/note-stored/note-empty).
-        for (offset, text) in [
-            (1024u64, b"unknown command\n".as_slice()),
-            (
-                1152,
-                b"commands: help health status spawn kill svc net ping udp read write reboot shutdown\n".as_slice(),
-            ),
-            (
-                1280,
-                // FIX-08: `status` is generated dynamically
-                // by the kernel (SYS_NODE selector 1), so
-                // this slot now carries the FIX-07 spawn
-                // refusal reply (reply index 2).
-                b"spawn: error\n".as_slice(),
-            ),
-            (1408, b"spawn: exit=42\n".as_slice()),
-            (1536, b"kill: status=265 restarted=1\n".as_slice()),
-            (1664, b"note: stored\n".as_slice()),
-            (1792, b"note: empty\n".as_slice()),
-            (
-                1920,
-                b"net: mac=00:00:00:00:00:00 ip=10.0.2.15 gw=10.0.2.2 present=0 link=0\n"
-                    .as_slice(),
-            ),
-            (2048, b"ping: replies=4/4 arp=ok drops=0 timeout=0\n".as_slice()),
-            (2176, b"ping: replies=0/4 arp=no drops=0 timeout=0\n".as_slice()),
-            (2304, b"kill net: status=265 restarted=1\n".as_slice()),
-            (2432, b"udp: waiting port=7777 echoes=4\n".as_slice()),
-            (2560, b"udp: echoes=0/4 drops=0 timeout=0\n".as_slice()),
-            // AD-08 svc net lifecycle replies.
-            (2688, b"svc stop net: stopped\n".as_slice()),
-            (2816, b"svc start net: running\n".as_slice()),
-            (2944, b"svc restart net: running\n".as_slice()),
-            (3072, b"svc: error\n".as_slice()),
-            // FIX-02 recovery-mount note refusal reply.
-            (3200, b"note: refused\n".as_slice()),
-            // SVC-01 generic svc lifecycle reply (net
-            // keeps its exact AD-08 replies above).
-            (3328, b"svc: ok\n".as_slice()),
-            // FIX-06 quota/error note replies and the
-            // FIX-08 stopped-netsvc reply (indices
-            // 19/20/21); init keeps serving after each.
-            (3456, b"note: busy\n".as_slice()),
-            (3584, b"note: error\n".as_slice()),
-            (3712, b"net: stopped\n".as_slice()),
-        ] {
-            core::ptr::copy_nonoverlapping(
-                text.as_ptr(),
-                (hhdm_offset + data + offset) as *mut u8,
-                text.len(),
-            );
-        }
+    }
+    // SAFETY: claimed stack frames via HHDM.
+    unsafe {
         for physical in stacks {
             core::ptr::write_bytes(
                 (hhdm_offset + physical) as *mut u8,
@@ -3175,6 +3174,13 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         }
     }
     hhdm_write_u64(hhdm_offset, data, 0, process_magic(1));
+    hhdm_write_u64(hhdm_offset, data, 8, 1);
+    hhdm_write_u64(
+        hhdm_offset,
+        data,
+        INIT_BOOT_FLAGS_OFFSET,
+        if validation { INIT_BOOT_FLAG_DEMO } else { 0 },
+    );
     hhdm_write_u64(hhdm_offset, stack0, 0, CANARY);
 
     // Kernel samples must stay supervisor-only under the clone.
@@ -3197,7 +3203,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
         tss_base,
         entry_stack_base,
         entry_stack_top - PAGE_BYTES,
-        blob_start,
+        init_elf_bytes.as_ptr() as u64,
         APIC_MMIO_WINDOW_BASE,
         arena_virtual,
     ] {
@@ -3225,7 +3231,13 @@ pub(super) fn run_production<S: MemoryRegionSource>(
     serial::write_hex_u64(root);
     serial::write_str(" production_root=");
     serial::write_hex_u64(production_root);
-    serial::write_str(" frames=10 user_leaves=6 guard=1 kernel_half_equal=1 retained=1 if=0\r\n");
+    serial::write_str(" frames=14 user_leaves=10 guard=1 kernel_half_equal=1 image=13 entry=");
+    serial::write_hex_u64(init_entry);
+    serial::write_str(" segments=");
+    serial::write_dec_u64(init_elf.segment_count as u64);
+    serial::write_str(" pages=");
+    serial::write_dec_u64(init_elf.page_count());
+    serial::write_str(" retained=1 if=0\r\n");
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_INIT_BASE\r\n");
 
     // Permanent descriptors + rsp0 + DPL3 syscall gate.
@@ -3558,7 +3570,13 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                 expect_if: true,
             },
             user_frames: [
-                UserFrame::first_entry_preempt(1),
+                // USR-01: entry ABI v1 at the ELF entry
+                // point; rsp/rdi/rsi from first_entry.
+                {
+                    let mut frame = UserFrame::first_entry_preempt(1);
+                    frame.rip = init_entry;
+                    frame
+                },
                 UserFrame::default(),
                 UserFrame::default(),
                 UserFrame::default(),
@@ -3666,7 +3684,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
     serial::write_dec_u64(workers + 1);
     serial::write_str(" kind=user_process pid=1 root=");
     serial::write_hex_u64(root);
-    serial::write_str(" user_leaves=6 guard=1 frames=10 kernel_half_equal=1\r\n");
+    serial::write_str(" user_leaves=10 guard=1 frames=14 kernel_half_equal=1\r\n");
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_LOAD\r\n");
 
     // SAFETY: clone kernel half is byte-exact shared tables;

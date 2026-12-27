@@ -4,7 +4,8 @@
 Each layer of the node pins its own numbers in its own
 host tests, but the contracts *between* layers live in
 two places at once: the ABI crate and the process
-model, the supervisor table and init's assembly blob,
+model, the supervisor table and the Rust init program
+(USR-01: `userspace/init`, replacing the blob),
 the quota model and the syscall boundary, the storage
 mount classification and the boot append, the SDK
 wrappers and the frozen numbers. This test parses the
@@ -54,29 +55,19 @@ def service_table():
             re.findall(r'id: (\d+),\s*\n\s*name: "(\w+)"', table)]
 
 
-def reply_slots():
-    """Operator reply (offset, text) slots the kernel
-    writes into init's data page, in slot order."""
-    guest = read("src/execution/unified_guest/mod.rs")
-    block = segment(guest, "for (offset, text) in [", "] {")
-    # Comments sit between some offsets and their text;
-    # no reply text contains a comment marker.
-    block = re.sub(r"//[^\n]*", "", block)
-    slots = []
-    for offset, text in re.findall(
-            r'\(\s*(\d+)(?:u64)?,\s*b"((?:[^"\\]|\\.)*)"\s*\.as_slice\(\)\s*,?\s*\)',
-            block):
-        decoded = bytes(text, "utf-8").decode("unicode_escape")
-        slots.append((int(offset), decoded))
-    return slots
+def init_source():
+    """The Rust init program (USR-01)."""
+    return read("userspace/init/src/main.rs")
 
 
-def handler_reply_index(programs, label):
-    """The reply-slot index init loads in a handler."""
-    start = programs.index(label + ":")
-    match = re.search(r"mov al, (\d+)", programs[start:start + 500])
-    assert match, f"no reply index in {label}"
-    return int(match.group(1))
+def init_reply_texts():
+    """Operator reply constants in init, name -> text."""
+    texts = {}
+    for name, text in re.findall(
+            r'const ((?:REPLY|TEMPLATE)_\w+|BANNER|CONSOLE_OK): &\[u8\] =\s*'
+            r'b"((?:[^"\\]|\\.)*)";', init_source()):
+        texts[name] = bytes(text, "utf-8").decode("unicode_escape")
+    return texts
 
 
 class KernelInitContractTests(unittest.TestCase):
@@ -102,46 +93,121 @@ class KernelInitContractTests(unittest.TestCase):
 
     def test_init_accepts_variable_length_node_line(self):
         abi = abi_consts()
-        programs = read("src/execution/programs.rs")
-        # The old fixed-length health check is gone.
-        self.assertNotIn("cmp rax, 127", programs)
-        block = segment(programs, "zyros_init_blob_op_node_line:",
-                        "zyros_init_blob_op_spawn:")
-        # Init passes the ABI cap (assembly literal, pinned
-        # to the parsed constant) and accepts any positive
-        # length up to it: signed errno or over-cap faults,
-        # every in-between length is written whole.
-        cap = int(re.search(r"mov esi, (\d+)", block).group(1))
-        self.assertEqual(cap, abi["NODE_LINE_BYTES"])
-        bound = int(re.search(r"cmp rax, (\d+)", block).group(1))
-        self.assertEqual(bound, abi["NODE_LINE_BYTES"])
-        self.assertIn("test rax, rax", block)
-        self.assertIn("jle zyros_init_blob_bad", block)
-        self.assertIn("ja zyros_init_blob_bad", block)
+        init = init_source()
+        # Init's reply buffer is exactly the ABI cap, and
+        # the node-line handler accepts any positive
+        # variable length up to it: a negative errno or
+        # an over-cap length faults, every in-between
+        # length is written whole (FIX-05).
+        buffer = int(re.search(
+            r"static mut OUT: \[u8; (\d+)\]", init).group(1))
+        self.assertEqual(buffer, abi["NODE_LINE_BYTES"])
+        block = segment(init, "fn node_line_reply", "fn kill_command")
+        self.assertIn("sdk::node_line(out(), selector)", block)
+        bound = re.search(r"\(1\.\.=(\d+)\)\.contains\(&len\)", block)
+        self.assertEqual(int(bound.group(1)), abi["NODE_LINE_BYTES"])
+        self.assertIn("write_exact(&out()[..len])", block)
+        # The SDK wrapper passes the buffer length as the
+        # cap argument, so buffer size and cap cannot
+        # drift apart.
+        sdk = read("crates/zyros-abi/src/sdk.rs")
+        wrapper = segment(sdk, "pub fn node_line", "pub fn svc_control")
+        self.assertIn("buffer.len() as u64", wrapper)
+        self.assertIn("SYS_NODE", wrapper)
 
     def test_init_errno_literals_match_abi(self):
         abi = abi_consts()
-        programs = read("src/execution/programs.rs")
-        compared = {int(value) for value in
-                    re.findall(r"cmp rax, (-\d+)", programs)}
-        # Exactly the errnos init distinguishes, each the
-        # negation of the frozen ABI value.
-        expected = {-abi[name] for name in (
-            "EPERM", "ENOENT", "ECHILD", "EAGAIN", "ENOMEM",
-            "EFAULT", "EINVAL", "EPIPE", "ENOSYS")}
-        self.assertEqual(compared, expected)
+        init = init_source()
+        # Errnos init distinguishes through the typed SDK
+        # (Error(NAME) patterns), each a frozen ABI name.
+        distinguished = set(re.findall(r"Error\(([A-Z]+)\)", init))
+        # The two raw-gate probes compare against the ABI
+        # constants by name, never literals.
+        probed = set(re.findall(r"-zyros_abi::([A-Z]+)", init))
+        self.assertEqual(probed, {"EFAULT", "ENOSYS", "EPERM"})
+        expected = {"EPERM", "ENOENT", "ECHILD", "EAGAIN",
+                    "ENOMEM", "EINVAL", "EPIPE"}
+        self.assertEqual(distinguished, expected)
+        for name in distinguished | probed:
+            self.assertIn(name, abi)
+        # Kill probes pin -ESRCH/-EPERM as signed literals
+        # in kill_exact calls; they must be the negations
+        # of the frozen values.
+        self.assertIn(f"kill_exact(999, {-abi['ESRCH']});", init)
+        self.assertIn(f"kill_exact(1, {-abi['EPERM']});", init)
 
-    def test_init_syscall_placeholders_bind_abi(self):
-        programs = read("src/execution/programs.rs")
-        placeholders = set(re.findall(r"\{(SYS_\w+)\}", programs))
-        bindings = dict(re.findall(
-            r"(\w+) = const zyros_abi::(\w+),", programs))
-        # Every syscall number init assembles comes from
-        # the ABI crate under its own name, never a literal.
-        self.assertEqual(placeholders, set(bindings))
-        for name, bound in bindings.items():
-            self.assertEqual(name, bound)
-            self.assertIn(name, abi_consts())
+    def test_init_syscalls_go_through_sdk_wrappers(self):
+        abi = abi_consts()
+        init = init_source()
+        sdk = read("crates/zyros-abi/src/sdk.rs")
+        wrappers = set(re.findall(r"pub (?:unsafe )?fn (\w+)\(", sdk))
+        called = set(re.findall(r"sdk::(\w+)\(", init))
+        # Every SDK call init makes is a real wrapper,
+        # and the init-only set is actually exercised.
+        self.assertLessEqual(called, wrappers)
+        self.assertLessEqual(
+            {"spawn", "wait", "svc_status", "opcmd", "kill",
+             "power", "store_write_note", "store_read_note",
+             "node_line", "svc_control", "net_status",
+             "init_boot_flags"}, called)
+        # Raw gates are only the two deliberate probes
+        # (bad-pointer write, unknown number) and the
+        # net-recv grant probe, each naming its number
+        # from the ABI crate or the literal unknown 99.
+        raw = re.findall(r"raw_syscall\(\s*([\w:]+|\d+)", init)
+        self.assertEqual(
+            sorted(raw),
+            ["99", "zyros_abi::SYS_NET_RECV", "zyros_abi::SYS_WRITE"])
+        for name in raw:
+            if name.startswith("zyros_abi::"):
+                self.assertIn(name.removeprefix("zyros_abi::"), abi)
+
+    def test_init_boot_flags_slot_contract(self):
+        abi = abi_consts()
+        self.assertEqual(
+            (abi["INIT_BOOT_FLAGS_OFFSET"], abi["INIT_BOOT_FLAG_DEMO"]),
+            (48, 1))
+        # The kernel publishes the flags word in init's
+        # data page, demo bit from the scenario; init
+        # reads exactly that slot through the SDK.
+        guest = read("src/execution/unified_guest/mod.rs")
+        self.assertIn("INIT_BOOT_FLAGS_OFFSET,", guest)
+        self.assertIn(
+            "if validation { INIT_BOOT_FLAG_DEMO } else { 0 }", guest)
+        init = init_source()
+        self.assertIn(
+            "sdk::init_boot_flags() & INIT_BOOT_FLAG_DEMO != 0", init)
+        sdk = read("crates/zyros-abi/src/sdk.rs")
+        self.assertIn(
+            "(DATA_VA + INIT_BOOT_FLAGS_OFFSET) as *const u64", sdk)
+        # The process model re-exports the ABI constants;
+        # no second literal definition may drift.
+        process = read("src/process.rs")
+        self.assertIn(
+            "pub const INIT_BOOT_FLAGS_OFFSET: u64 = "
+            "abi::INIT_BOOT_FLAGS_OFFSET;", process)
+        self.assertNotRegex(
+            process, r"pub const INIT_BOOT_FLAGS_OFFSET: u64 = \d+;")
+
+    def test_init_image_loaded_at_boot_not_spawnable(self):
+        process = read("src/process.rs")
+        image = int(re.search(
+            r"pub const IMAGE_INIT: u64 = (\d+);", process).group(1))
+        self.assertEqual(image, 13)
+        # Absent from the spawnable set: spawn(13) is
+        # -ENOENT, init can never spawn a second init.
+        check = segment(process, "pub fn check_spawn",
+                        "pub fn commit_spawn")
+        self.assertNotIn("IMAGE_INIT", check)
+        # The guest resolves image 13 to the embedded
+        # Rust init ELF and loads it through parse_elf
+        # under the per-process frame quota at boot.
+        guest_mod = read("src/execution/mod.rs")
+        self.assertIn("IMAGE_INIT => Some(INIT_ELF)", guest_mod)
+        guest = read("src/execution/unified_guest/mod.rs")
+        self.assertIn("image_elf_bytes(IMAGE_INIT)", guest)
+        self.assertIn("init_elf.child_frames() > PROCESS_FRAME_QUOTA",
+                      guest)
 
 
 class SupervisorInitContractTests(unittest.TestCase):
@@ -184,85 +250,98 @@ class SupervisorInitContractTests(unittest.TestCase):
             r"ServiceControlOp::(\w+) => (\d+),", code)}
         self.assertEqual(op_offsets,
                          {"Start": 0, "Stop": 1, "Restart": 2})
-        programs = read("src/execution/programs.rs")
-        svc_ids = [int(value) for value in re.search(
-            r"zyros_init_blob_svc_ids:\s*\.byte ([\d, ]+)",
-            programs).group(1).split(",")]
-        # Init decodes sel = (code - 14) / 3 over its own
-        # id order; the kernel base for each service must
-        # land on that same block.
-        self.assertEqual(sorted(svc_ids),
+        init = init_source()
+        # Init decodes codes 14..=28 over its own service
+        # order (SVC_CODE_ORDER, named constants resolved
+        # through init's SVC_* definitions); the kernel
+        # base for each service must land on that block.
+        svc_ids = {name: int(value) for name, value in re.findall(
+            r"const (SVC_\w+): u64 = (\d+);", init)}
+        order = [svc_ids[name] for name in re.search(
+            r"const SVC_CODE_ORDER: \[u64; 5\] = \[([^\]]*)\];",
+            init).group(1).replace(" ", "").split(",")]
+        self.assertEqual(sorted(order),
                          [svc_id for svc_id, _ in service_table()])
-        for index, svc_id in enumerate(svc_ids):
+        for index, svc_id in enumerate(order):
             self.assertEqual(bases[svc_id], 14 + 3 * index, svc_id)
-        # Init's execution table is sel-major, op-minor in
-        # start/stop/restart order; unreachable entries
-        # (validation-only stop/restart) dispatch to bad.
-        handlers = re.findall(
-            r"\.word zyros_init_blob_(\w+) - zyros_init_blob_svc_table",
-            segment(programs, "zyros_init_blob_svc_table:",
-                    "zyros_init_blob_svc_ids:"))
-        short = {svc_id: name.removesuffix("svc")
-                 for svc_id, name in service_table()}
-        self.assertEqual(len(handlers), 3 * len(svc_ids))
-        for index, svc_id in enumerate(svc_ids):
-            for op_index, op in enumerate(("start", "stop", "restart")):
-                handler = handlers[3 * index + op_index]
-                self.assertIn(
-                    handler,
-                    ("bad", f"op_svc_{op}_{short[svc_id]}"),
-                    f"svc {svc_id} {op}")
+        # Init's execution dispatch is (service, op) arms
+        # in start/stop/restart terms; the unreachable
+        # fault/once stop/restart arms are absent and
+        # fall through to the exactness fault, exactly
+        # the blob's bad entries.
+        block = segment(init, "fn svc_command", "fn power_command")
+        arms = {(svc_ids[svc], op) for svc, op in re.findall(
+            r"\((SVC_\w+), SVC_CONTROL_(\w+)\) =>", block)}
+        expected = {(svc_id, op) for svc_id in order
+                    for op in ("START", "STOP", "RESTART")}
+        expected -= {(svc_ids["SVC_FAULT"], "STOP"),
+                     (svc_ids["SVC_FAULT"], "RESTART"),
+                     (svc_ids["SVC_ONCE"], "STOP"),
+                     (svc_ids["SVC_ONCE"], "RESTART")}
+        self.assertEqual(arms, expected)
         # The svc code range init accepts is exactly the
         # kernel's 14..=14+3*services-1, with NetStopped
         # one past the end on both sides.
-        top = 14 + 3 * len(svc_ids) - 1
-        self.assertIn(f"cmp rax, {top}", programs)
+        top = 14 + 3 * len(order) - 1
+        self.assertIn(f"14..={top} => svc_command", init)
         net_stopped = int(re.search(r"Self::NetStopped => (\d+),",
                                     process).group(1))
         self.assertEqual(net_stopped, top + 1)
-        self.assertIn(f"cmp rax, {net_stopped}", programs)
+        self.assertIn(f"{net_stopped} => reply(REPLY_NET_STOPPED)", init)
 
-    def test_reply_slots_match_init_lengths_and_handlers(self):
-        slots = reply_slots()
-        # 128-byte slots from +1024; init addresses them
-        # as index << 7 + 1024, so the shift must be the
-        # slot size the kernel writes.
-        for index, (offset, _text) in enumerate(slots):
-            self.assertEqual(offset, 1024 + 128 * index)
-        programs = read("src/execution/programs.rs")
-        reply = segment(programs, "zyros_init_blob_reply:",
-                        "zyros_init_blob_reply_lens:")
-        shift = int(re.search(r"shl rax, (\d+)", reply).group(1))
-        self.assertEqual(1 << shift, 128)
-        self.assertIn("lea rdi, [r12 + rax + 1024]", reply)
-        # Init's exact-length table covers every slot the
-        # kernel writes, byte for byte.
-        lens_block = programs[programs.index(
-            "zyros_init_blob_reply_lens:"):]
-        lens = []
-        for line in lens_block.splitlines()[1:]:
-            match = re.match(r"\s*\.byte ([\d, ]+)$", line)
-            if not match:
-                break
-            lens.extend(int(value) for value in
-                        match.group(1).split(","))
-        self.assertEqual(lens, [len(text) for _offset, text in slots])
-        # The svc/note/net handlers select the slot whose
-        # text says what the handler did.
-        expected = {
-            "zyros_init_blob_op_svc_stop_net": "svc stop net: stopped\n",
-            "zyros_init_blob_op_svc_start_net": "svc start net: running\n",
-            "zyros_init_blob_op_svc_restart_net":
-                "svc restart net: running\n",
-            "zyros_init_blob_op_svc_error": "svc: error\n",
-            "zyros_init_blob_op_svc_ok": "svc: ok\n",
-            "zyros_init_blob_note_refused": "note: refused\n",
-            "zyros_init_blob_note_busy": "note: busy\n",
-            "zyros_init_blob_op_net_stopped": "net: stopped\n",
-        }
-        for label, text in expected.items():
-            index = handler_reply_index(programs, label)
-            self.assertEqual(slots[index][1], text, label)
+    def test_reply_texts_exact_and_handlers_select_them(self):
+        # USR-01: reply texts are init's own rodata
+        # constants, byte-exact with the blob-era
+        # kernel-written slots. The kernel no longer
+        # writes reply strings into init's data page.
+        guest = read("src/execution/unified_guest/mod.rs")
+        for text in ("unknown command", "note: refused",
+                     "svc stop net: stopped", "net: stopped"):
+            self.assertNotIn(text, guest)
+        texts = init_reply_texts()
+        self.assertEqual(texts, {
+            "REPLY_UNKNOWN": "unknown command\n",
+            "REPLY_HELP": "commands: help health status spawn kill "
+                          "svc net ping udp read write reboot "
+                          "shutdown\n",
+            "REPLY_SPAWN_ERROR": "spawn: error\n",
+            "REPLY_SPAWN_EXIT": "spawn: exit=42\n",
+            "REPLY_KILL": "kill: status=265 restarted=1\n",
+            "REPLY_NOTE_STORED": "note: stored\n",
+            "REPLY_NOTE_EMPTY": "note: empty\n",
+            "REPLY_KILL_NET": "kill net: status=265 restarted=1\n",
+            "REPLY_UDP_WAITING": "udp: waiting port=7777 echoes=4\n",
+            "REPLY_SVC_STOP_NET": "svc stop net: stopped\n",
+            "REPLY_SVC_START_NET": "svc start net: running\n",
+            "REPLY_SVC_RESTART_NET": "svc restart net: running\n",
+            "REPLY_SVC_ERROR": "svc: error\n",
+            "REPLY_NOTE_REFUSED": "note: refused\n",
+            "REPLY_SVC_OK": "svc: ok\n",
+            "REPLY_NOTE_BUSY": "note: busy\n",
+            "REPLY_NOTE_ERROR": "note: error\n",
+            "REPLY_NET_STOPPED": "net: stopped\n",
+            "BANNER": "ZYROS-INIT\n",
+            "CONSOLE_OK": "ZYROS-CONSOLE-OK\n",
+            "TEMPLATE_NET": "net: mac=00:00:00:00:00:00 "
+                            "ip=10.0.2.15 gw=10.0.2.2 "
+                            "present=0 link=0\n",
+            "TEMPLATE_PING":
+                "ping: replies=4/4 arp=ok drops=0 timeout=0\n",
+            "TEMPLATE_UDP": "udp: echoes=0/4 drops=0 timeout=0\n",
+        })
+        # The svc handlers select the reply whose text
+        # says what the handler did.
+        init = init_source()
+        block = segment(init, "fn svc_command", "fn power_command")
+        for arm, reply_name in (
+                ("(SVC_NET, SVC_CONTROL_STOP)", "REPLY_SVC_STOP_NET"),
+                ("(SVC_NET, SVC_CONTROL_START)", "REPLY_SVC_START_NET"),
+                ("(SVC_NET, SVC_CONTROL_RESTART)",
+                 "REPLY_SVC_RESTART_NET")):
+            arm_block = block[block.index(arm):]
+            self.assertIn(f"reply({reply_name})", arm_block[:400], arm)
+        self.assertIn("reply(REPLY_SVC_ERROR)", block)
+        self.assertIn("reply(REPLY_SVC_OK)", block)
 
 
 class QuotaUserspaceContractTests(unittest.TestCase):
@@ -293,23 +372,22 @@ class QuotaUserspaceContractTests(unittest.TestCase):
             self.assertIn(f'=> "{quota_class}"', quotas)
 
     def test_init_maps_quota_eagain_to_note_busy(self):
-        abi = abi_consts()
-        programs = read("src/execution/programs.rs")
-        block = segment(programs, "zyros_init_blob_note_error:",
-                        "zyros_init_blob_note_refused:")
-        mapping = {int(errno): label for errno, label in re.findall(
-            r"cmp rax, (-\d+)\s*\n\s*je zyros_init_blob_(\w+)", block)}
-        # Recovery-mount refusal (-EPERM) and storage
-        # quota refusal (-EAGAIN) are distinct operator
-        # replies; init keeps serving after both.
-        self.assertEqual(mapping[-abi["EPERM"]], "note_refused")
-        self.assertEqual(mapping[-abi["EAGAIN"]], "note_busy")
-        slots = reply_slots()
-        busy = handler_reply_index(programs, "zyros_init_blob_note_busy")
-        self.assertEqual(slots[busy][1], "note: busy\n")
-        refused = handler_reply_index(
-            programs, "zyros_init_blob_note_refused")
-        self.assertEqual(slots[refused][1], "note: refused\n")
+        init = init_source()
+        block = segment(init, "fn note_error_reply", "fn drops_digit")
+        mapping = {errno: reply_name for errno, reply_name in
+                   re.findall(r"Error\(([A-Z]+)\) => reply\((\w+)\),",
+                              block)}
+        # Recovery-mount refusal (EPERM) and storage
+        # quota refusal (EAGAIN) are distinct operator
+        # replies; init keeps serving after both, and
+        # every other errno is the classed note error.
+        self.assertEqual(mapping, {"EPERM": "REPLY_NOTE_REFUSED",
+                                   "EAGAIN": "REPLY_NOTE_BUSY"})
+        self.assertIn("_ => reply(REPLY_NOTE_ERROR)", block)
+        texts = init_reply_texts()
+        self.assertEqual(texts["REPLY_NOTE_BUSY"], "note: busy\n")
+        self.assertEqual(texts["REPLY_NOTE_REFUSED"],
+                         "note: refused\n")
 
     def test_overall_log_quota_serial_boundary(self):
         # The overall log counter lives in the serial

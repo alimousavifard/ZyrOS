@@ -79,7 +79,8 @@ NET_FRAME = re.compile(
 HARNESS_MAC = "52:54:00:12:34:56"
 STORE_GEOMETRY = re.compile(
     r"\[RT-STORE-BASE\] [^\n]*? queue_size=(\d+) dma_frames=(\d+) ")
-PRE_DEVICE_FRAMES = 64 + 16 + 5 + 10
+# USR-01: Rust init claim 14 frames (blob was 10).
+PRE_DEVICE_FRAMES = 64 + 16 + 5 + 14
 
 
 class CheckError(Exception):

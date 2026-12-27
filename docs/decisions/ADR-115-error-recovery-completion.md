@@ -1,11 +1,10 @@
 # ADR-115: Error recovery completion (REC-01)
 
-Status: REC-01 candidate pending exact-commit CI
-(34 profiles, version stays `0.2.0`). TEST-01..03 is
-accepted: merged to `main` as `656fe29`. This package
-is based on `656fe29` and bundles that acceptance
-record (decisions index, STATUS, CHANGELOG, ADR-114
-status line).
+Status: REC-01 accepted (merged `46e8e1a`, version
+`0.2.0`). TEST-01..03 is accepted: merged to `main`
+as `656fe29`. This package was based on `656fe29`
+and bundled that acceptance record (decisions index,
+STATUS, CHANGELOG, ADR-114 status line).
 
 ## Context
 

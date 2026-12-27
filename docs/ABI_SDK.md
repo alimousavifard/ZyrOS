@@ -1,7 +1,11 @@
 # ZyrOS ABI & SDK (AD-09)
 
-The user/kernel contract is **frozen at ABI v0.14**
-(ADR-107, appended by ADR-112, ADR-113 and ADR-115). The single source of truth is the
+The user/kernel contract is **frozen at ABI v0.15**
+(ADR-107, appended by ADR-112, ADR-113, ADR-115 and
+ADR-116). USR-01 appends no syscall number: it adds
+the init boot-flags slot (below) and typed SDK
+wrappers for the existing init-only numbers, so the
+Rust init (`userspace/init`) runs entirely on the SDK. The single source of truth is the
 `zyros-abi` crate (`crates/zyros-abi`): the kernel and
 every ring-3 program compile against the same
 constants, so the two sides cannot drift.
@@ -26,7 +30,13 @@ A program starts at `_start(pid, magic)` with
 no argv/envp/auxv. The loader publishes the magic at
 `DATA_VA` (`0x401000`) and the pid at `DATA_VA + 8`;
 `sdk::verify_entry` checks both slots against the
-registers before anything else runs.
+registers before anything else runs. Init's data page
+additionally carries the boot-flags word at
+`DATA_VA + INIT_BOOT_FLAGS_OFFSET` (+48, ABI v0.15):
+bit `INIT_BOOT_FLAG_DEMO` selects the bounded
+validation script, clear is the operational operator
+loop; `sdk::init_boot_flags` reads it. Every other
+process reads the zero its loader left there.
 
 ## Syscall convention
 
@@ -111,8 +121,16 @@ pub extern "C" fn _start(pid: u64, magic: u64) -> ! {
 Wrappers today: `exit`, `getpid`, `write_console`,
 `yield_now`, `sleep`, `send`, `recv`, `net_send`,
 `net_recv`, `net_mac`, `net_info` (NET-01),
-`verify_entry`, plus `raw_syscall` for numbers
-without a wrapper yet and `Error::decode` for the
-`-errno` convention. `userspace/hello`,
-`userspace/oksvc` and `userspace/netsvc` are the
+`verify_entry`, plus `raw_syscall` for deliberate
+probes and `Error::decode` for the `-errno`
+convention. USR-01 adds the init-only wrappers
+`spawn`, `wait`, `svc_status`, `opcmd`, `kill`,
+`power`, `store_write_note`, `store_read_note`,
+`node_line`, `svc_control`, `net_status` and
+`init_boot_flags` over the existing frozen numbers
+(the kernel still refuses non-init callers with
+`-EPERM`); negative results decode to `Error`, so a
+refused spawn can never be mistaken for a pid.
+`userspace/hello`, `userspace/oksvc`,
+`userspace/netsvc` and `userspace/init` are the
 living examples; all run entirely on the SDK.
