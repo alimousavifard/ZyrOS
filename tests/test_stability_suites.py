@@ -1,8 +1,13 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""STB-01 (ADR-109): stability suite command generation
-and suite verdict. The QEMU driver itself is exercised
-by short proof runs, not CI; everything decidable
-without a guest is pinned here."""
+"""STB-01 (ADR-109) stability suites, TEST-01
+(ADR-114) semantic verdict: suite command generation,
+marker counts, and parsed-reply checks (health
+identity/uptime advance, mixed ping 4/4, churn
+spawn/reap/buddy bounds, boot-loop identity sequence).
+The QEMU driver itself is exercised by short proof
+runs, not CI; everything decidable without a guest is
+pinned here, including the reproduced false passes:
+identical idle uptimes and a 0/4 mixed ping."""
 import importlib.util
 import sys
 import unittest
@@ -10,8 +15,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
-from stability_suites import (SUITES, Step, check_suite_log,
-                              expected_markers, plan_boot, qemu_args)
+from stability_suites import (SUITES, Step, check_boot_sequence,
+                              check_suite_log, expected_markers,
+                              parse_health, plan_boot, qemu_args)
 
 _spec = importlib.util.spec_from_file_location(
     "test_stability_verdict", ROOT / "tests" / "test_stability_verdict.py")
@@ -61,9 +67,9 @@ class PlanTests(unittest.TestCase):
         # killsvc budget exhausts by design: exactly once.
         self.assertEqual(commands.count("kill"), 1)
         self.assertEqual(
-            commands[-5:],
+            commands[-6:],
             ["svc stop net", "svc start net", "kill",
-             "health", "shutdown"])
+             "health", "status", "shutdown"])
 
     def test_unknown_suite_rejected(self):
         with self.assertRaises(ValueError):
@@ -82,18 +88,42 @@ class PlanTests(unittest.TestCase):
             self.assertIn(needle, joined)
 
 
+def health_line(up, boot=3, node="0123456789abcdef"):
+    return (f"health: id={node} boot={boot:04d} up={up:06d} "
+            "svc=idle/0,run/0,idle/0,run/0,idle/0 cpu=1 "
+            "ram=064899 dev=blk,com1,lapic,net1\n")
+
+
+STATUS_LINE = ("status: fault=idle/0/none ok=running/0/none "
+               "once=idle/0/none net=running/0/none "
+               "kill=idle/0/none\n")
+
+
 class SuiteVerdictTests(unittest.TestCase):
     def log_with_markers(self, suite, count):
         log = operational_log()
+        healths = {"boot-loop": 1, "idle": 2,
+                   "mixed": count, "churn": 1}[suite]
+        for index in range(healths):
+            log += health_line(1000 + index * 5000)
         for marker, want in expected_markers(suite, count).items():
+            if marker in ("health: id=", "status: fault=",
+                          "ping: replies="):
+                continue
             log += (marker + "\n") * want
+        if suite == "mixed":
+            log += STATUS_LINE * count
+            log += "ping: replies=4/4 arp=ok drops=0 timeout=0\n" * count
+        if suite == "churn":
+            log += STATUS_LINE
         return log
 
     def test_clean_suite_boots_pass(self):
         for suite, count in (("boot-loop", 1), ("idle", 1),
                              ("mixed", 3), ("churn", 10)):
             ok, reason = check_suite_log(
-                suite, count, self.log_with_markers(suite, count), 33)
+                suite, count, self.log_with_markers(suite, count),
+                33, seconds=5.0)
             self.assertTrue(ok, f"{suite}: {reason}")
 
     def test_missing_marker_rejected(self):
@@ -107,6 +137,89 @@ class SuiteVerdictTests(unittest.TestCase):
         log = self.log_with_markers("mixed", 1) + "note: stored\n"
         ok, _ = check_suite_log("mixed", 1, log, 33)
         self.assertFalse(ok)
+
+    def test_idle_identical_uptime_rejected(self):
+        # Reproduced TEST-01 false pass: two health
+        # replies with identical uptime passed on marker
+        # counts alone.
+        log = self.log_with_markers("idle", 1).replace(
+            "up=006000", "up=001000")
+        ok, reason = check_suite_log(
+            "idle", 1, log, 33, seconds=5.0)
+        self.assertFalse(ok)
+        self.assertIn("uptime gained", reason)
+
+    def test_idle_uptime_must_match_duration(self):
+        log = self.log_with_markers("idle", 1)
+        ok, _ = check_suite_log("idle", 1, log, 33, seconds=60.0)
+        self.assertFalse(ok)
+
+    def test_mixed_ping_zero_replies_rejected(self):
+        # Reproduced TEST-01 false pass: ping 0/4 passed
+        # because only the "ping: replies=" prefix counted.
+        log = self.log_with_markers("mixed", 2).replace(
+            "ping: replies=4/4 arp=ok drops=0 timeout=0",
+            "ping: replies=0/4 arp=no drops=0 timeout=1", 1)
+        ok, reason = check_suite_log("mixed", 2, log, 33)
+        self.assertFalse(ok)
+        self.assertIn("ping", reason)
+
+    def test_mixed_status_net_not_running_rejected(self):
+        log = self.log_with_markers("mixed", 1).replace(
+            "net=running/0/none", "net=stopped/1/operator-stop")
+        ok, reason = check_suite_log("mixed", 1, log, 33)
+        self.assertFalse(ok)
+        self.assertIn("netsvc not running", reason)
+
+    def test_health_identity_change_rejected(self):
+        log = self.log_with_markers("idle", 1).replace(
+            "id=0123456789abcdef boot=0003 up=006000",
+            "id=fedcba9876543210 boot=0003 up=006000")
+        ok, reason = check_suite_log(
+            "idle", 1, log, 33, seconds=5.0)
+        self.assertFalse(ok)
+        self.assertIn("node id changed", reason)
+
+    def test_churn_frame_leak_rejected(self):
+        log = operational_log(buddy_delta=4096,
+                              buddy_free_after=64899 - 4096)
+        log += health_line(1000) + STATUS_LINE
+        for marker, want in expected_markers("churn", 2).items():
+            if marker in ("health: id=", "status: fault="):
+                continue
+            log += (marker + "\n") * want
+        ok, reason = check_suite_log("churn", 2, log, 33)
+        self.assertFalse(ok)
+        # The operational checker already pins the exact
+        # retained set; the suite bound is the second
+        # layer if that ever loosens.
+        self.assertTrue("buddy" in reason.lower(), reason)
+
+    def test_boot_sequence_identity_and_count(self):
+        first = health_line(1000, boot=3)
+        ok, reason, current = check_boot_sequence(None, first)
+        self.assertTrue(ok, reason)
+        ok, reason, current = check_boot_sequence(
+            current, health_line(900, boot=4))
+        self.assertTrue(ok, reason)
+        # Same boot count again: identity did not persist
+        # as a fresh boot record.
+        ok, reason, _ = check_boot_sequence(
+            current, health_line(900, boot=4))
+        self.assertFalse(ok)
+        self.assertIn("boot count", reason)
+        # New node id on the shared disk: identity replaced.
+        ok, reason, _ = check_boot_sequence(
+            current, health_line(900, boot=5,
+                                 node="fedcba9876543210"))
+        self.assertFalse(ok)
+        self.assertIn("node id changed", reason)
+
+    def test_parse_health(self):
+        self.assertEqual(
+            parse_health(health_line(123456, boot=7)),
+            [("0123456789abcdef", 7, 123456)])
+        self.assertEqual(parse_health("health: id=\n"), [])
 
     def test_strict_boot_verdict_still_applies(self):
         log = self.log_with_markers("idle", 1)

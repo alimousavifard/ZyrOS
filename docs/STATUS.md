@@ -1,4 +1,37 @@
-## FIX-05..08 — health/status contract, quota errnos, signed spawn, dynamic status (candidate)
+## TEST-01..03 — stability validation, guest quota boundary, cross-layer contracts (candidate)
+
+FIX-05..08 accepted: merged to `main` as `6eaf422`,
+version `0.2.0`.
+
+[ADR-114](decisions/ADR-114-test-stability-quota-contracts.md)
+documents TEST-01..03. Stability suites now judge
+parsed replies, not marker presence: health identity
+constant within a boot, idle uptime gains at least
+half the idle duration, mixed ping must be 4/4 with
+netsvc running and uptime increasing, churn
+spawn/reap/buddy bounds, and boot-loop node id
+persists with boot count +1 per boot on the shared
+disk; the reproduced identical-uptime and 0/4-ping
+false passes are regression tests.
+`scripts/test_quota_guest.py` drives the storage
+quotas to their exact guest boundary (32 writes /
+128 reads per 1024 ticks admitted, rest `note: busy`,
+recovery after the window; operational checker takes
+the exact expected storage-reject count, all other
+quota counters stay zero-pinned). Host quota boundary
+tests now cover reach/exceed/recover for every class.
+`tests/test_cross_layer_contracts.py` pins
+kernel↔init, supervisor↔init, quota↔userspace,
+storage↔node and SDK↔ABI contracts from both sides.
+Local evidence: 15 MODEL steps (timer_lifecycle 203,
+process 62), Python 837, metadata/format pass, quota
+guest exact (48 rejects, ticks=5427), stability
+boot-loop 3 / idle 5 s / mixed 2 / churn 3 clean,
+serial production clean (ticks=3418). No kernel
+behavior change, no `ci.yml` change; exact-commit CI
+is the gate.
+
+## FIX-05..08 — health/status contract, quota errnos, signed spawn, dynamic status (accepted)
 
 NET-01 accepted: merged to `main` as `9d523b3`,
 version `0.2.0`.

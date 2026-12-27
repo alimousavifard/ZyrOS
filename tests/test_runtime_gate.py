@@ -1649,6 +1649,23 @@ class OperationalCheckerTests(unittest.TestCase):
         with self.assertRaises(CheckError):
             check_operational(log, "production", "shutdown")
 
+    def test_storage_quota_rejects_need_exact_expectation(self):
+        # TEST-02: the guest quota-boundary boot carries
+        # classed storage refusals; the clean-boot pin
+        # rejects them unless the caller declares the
+        # exact count, and a wrong count still rejects.
+        log = self.operational_log().replace(
+            "quota_storage_rejects=0", "quota_storage_rejects=48")
+        with self.assertRaises(CheckError):
+            check_operational(log, "production", "shutdown")
+        with self.assertRaises(CheckError):
+            check_operational(log, "production", "shutdown",
+                              expected_storage_rejects=47)
+        evidence = check_operational(
+            log, "production", "shutdown",
+            expected_storage_rejects=48)
+        self.assertEqual(evidence["ticks"], 5000)
+
 
 if __name__ == "__main__":
     unittest.main()

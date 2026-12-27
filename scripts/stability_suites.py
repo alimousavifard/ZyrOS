@@ -1,14 +1,25 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""STB-01 (ADR-109) stability suites.
+"""STB-01 (ADR-109) stability suites, strengthened by
+TEST-01 (ADR-114).
 
 Four separate suites over the production (serial)
 kernel, each boot judged by the strict FIX-01 verdict
 (`check_stability_boot.verdict`: QEMU debug-exit status
 33, `terminal=clean`, `power_shutdown=1`, no
-`[RT-FAIL]`, shared operational checker) plus the
-suite's own reply-marker counts. A failed boot log is
-preserved under `build/` and the suite stops there.
+`[RT-FAIL]`, shared operational checker), the suite's
+own reply-marker counts, and semantic checks on the
+parsed replies (TEST-01): health node id/boot/uptime
+must be consistent and actually advance, mixed ping
+must report 4/4 replies, status must show netsvc
+running, churn must reap what it spawns within a
+bounded retained-frame delta, and boot-loop boots on
+one disk must keep the node id while the boot count
+increments by exactly one per boot. Marker presence
+alone previously accepted an idle log whose two health
+replies carried identical uptime and a mixed log whose
+ping reported 0/4. A failed boot log is preserved
+under `build/` and the suite stops there.
 
   boot-loop  N clean boots back to back on one disk
              (identity/boot-count persistence across
@@ -43,6 +54,7 @@ boot-loop budget mode.
 import argparse
 import os
 from pathlib import Path
+import re
 import select
 import subprocess
 import sys
@@ -124,6 +136,7 @@ def plan_boot(suite, count=1, seconds=0.0):
             Step("svc start net", "svc start net: running"),
             Step("kill", "kill: status=265 restarted=1"),
             Step("health", HEALTH_MARKER),
+            Step("status", "status: fault="),
             _shutdown(),
         ]
         return steps
@@ -141,9 +154,11 @@ def expected_markers(suite, count=1):
         return {
             "commands: help health status": count,
             HEALTH_MARKER: count,
+            "status: fault=": count,
             "spawn: exit=42": count,
             "note: stored": count,
             "note: stb-mixed": count,
+            "net: mac=": count,
             "ping: replies=": count,
             "svc restart net: running": count,
         }
@@ -155,13 +170,69 @@ def expected_markers(suite, count=1):
             "svc start net: running": 1,
             "kill: status=265 restarted=1": 1,
             HEALTH_MARKER: 1,
+            "status: fault=": 1,
         }
     raise ValueError(f"unknown suite {suite!r}")
 
 
-def check_suite_log(suite, count, serial, qemu_exit):
+# No line anchor: console replies can interleave with
+# [RT-] records on the same serial line.
+HEALTH_RE = re.compile(
+    r"health: id=([0-9a-f]{16}) boot=(\d+) up=(\d+) ")
+STATUS_RE = re.compile(r"status: ([^\r\n]*)")
+PING_RE = re.compile(
+    r"ping: replies=(\d+)/4 arp=(\w+) drops=(\d+) "
+    r"timeout=(\d+)")
+RESULT_RE = re.compile(r"^\[RT-RESULT\] terminal=clean (.*)$",
+                       re.MULTILINE)
+# Churn retained-frame bound: a clean production boot
+# retains the running services' frames (buddy_delta 84
+# in the serial proof); churn cycles must not leak
+# beyond a generous multiple of that.
+CHURN_BUDDY_DELTA_MAX = 512
+
+
+def parse_health(serial):
+    """Health replies as (node_id, boot, uptime) tuples
+    in log order (pure)."""
+    return [(node, int(boot), int(up))
+            for node, boot, up in HEALTH_RE.findall(serial)]
+
+
+def _result_fields(serial):
+    match = RESULT_RE.search(serial)
+    if not match:
+        return {}
+    fields = {}
+    for token in match.group(1).split():
+        if "=" in token:
+            name, _, value = token.partition("=")
+            fields[name] = value
+    return fields
+
+
+def _check_health_identity(health):
+    if not health:
+        return "no parseable health reply"
+    node, boot, _ = health[0]
+    if node == "0" * 16:
+        return "health node id is zero (recovery identity)"
+    if boot < 1:
+        return f"health boot count {boot} < 1"
+    for other_node, other_boot, _ in health[1:]:
+        if other_node != node:
+            return "health node id changed within one boot"
+        if other_boot != boot:
+            return "health boot count changed within one boot"
+    return None
+
+
+def check_suite_log(suite, count, serial, qemu_exit,
+                    seconds=0.0):
     """Strict verdict for one suite boot: the FIX-01
-    boot verdict plus exact suite marker counts."""
+    boot verdict, exact suite marker counts, and the
+    TEST-01 semantic reply checks. `seconds` is the
+    idle duration (idle suite only)."""
     ok, reason = verdict(serial, qemu_exit)
     if not ok:
         return False, reason
@@ -169,7 +240,80 @@ def check_suite_log(suite, count, serial, qemu_exit):
         got = serial.count(marker)
         if got != want:
             return False, f"marker {marker!r} count {got} != {want}"
+    health = parse_health(serial)
+    problem = _check_health_identity(health)
+    if problem:
+        return False, problem
+    if suite == "idle":
+        if len(health) != 2:
+            return False, f"idle health replies {len(health)} != 2"
+        gained = health[1][2] - health[0][2]
+        # Nominal 1 tick = 1 ms; require at least half
+        # the idle duration in ticks so a frozen or
+        # replayed uptime cannot pass, without making
+        # host scheduling jitter a failure.
+        minimum = max(1, int(seconds * 500))
+        if gained < minimum:
+            return False, (f"idle uptime gained {gained} ticks "
+                           f"< {minimum} for {seconds:g}s idle")
+    elif suite == "mixed":
+        pings = PING_RE.findall(serial)
+        if len(pings) != count:
+            return False, f"mixed ping replies {len(pings)} != {count}"
+        for replies, arp, _drops, timeout in pings:
+            if replies != "4" or arp != "ok" or timeout != "0":
+                return False, (f"mixed ping replies={replies}/4 "
+                               f"arp={arp} timeout={timeout}, "
+                               "want 4/4 arp=ok timeout=0")
+        for status in STATUS_RE.findall(serial):
+            if "net=running/" not in status:
+                return False, f"mixed status netsvc not running: {status!r}"
+        ups = [up for _, _, up in health]
+        if any(later <= earlier
+               for earlier, later in zip(ups, ups[1:])):
+            return False, f"mixed health uptime not increasing: {ups}"
+    elif suite == "churn":
+        fields = _result_fields(serial)
+        try:
+            spawn_ok = int(fields["spawn_ok"])
+            reaps = int(fields["reaps"])
+            buddy_delta = int(fields["buddy_delta"])
+        except (KeyError, ValueError):
+            return False, "churn result lacks spawn/reap/buddy fields"
+        if spawn_ok < count or reaps < count:
+            return False, (f"churn spawn_ok={spawn_ok} reaps={reaps} "
+                           f"< {count} cycles")
+        if reaps > spawn_ok:
+            return False, f"churn reaps={reaps} > spawn_ok={spawn_ok}"
+        if buddy_delta > CHURN_BUDDY_DELTA_MAX:
+            return False, (f"churn buddy_delta={buddy_delta} > "
+                           f"{CHURN_BUDDY_DELTA_MAX} (frame leak?)")
+        statuses = STATUS_RE.findall(serial)
+        if len(statuses) != 1 or "net=running/" not in statuses[0]:
+            return False, "churn final status netsvc not running"
     return True, "clean"
+
+
+def check_boot_sequence(previous, serial):
+    """Boot-loop cross-boot identity (TEST-01): on one
+    shared disk the node id must persist and the boot
+    count must increment by exactly one. `previous` is
+    the prior boot's (node_id, boot) or None for the
+    first boot. Returns (ok, reason, current)."""
+    health = parse_health(serial)
+    problem = _check_health_identity(health)
+    if problem:
+        return False, problem, previous
+    current = (health[0][0], health[0][1])
+    if previous is not None:
+        if current[0] != previous[0]:
+            return False, ("boot-loop node id changed "
+                           f"{previous[0]} -> {current[0]}"), current
+        if current[1] != previous[1] + 1:
+            return False, ("boot-loop boot count "
+                           f"{previous[1]} -> {current[1]}, "
+                           "want exactly +1"), current
+    return True, "clean", current
 
 
 def qemu_args(iso, disk):
@@ -299,6 +443,7 @@ def run_suite(suite, count, seconds, disk, step_timeout,
         budget_deadline = time.monotonic() + seconds
         boots_wanted = None
     boot = 0
+    previous_identity = None
     while boots_wanted is None or boot < boots_wanted:
         boot += 1
         started = time.monotonic()
@@ -308,7 +453,10 @@ def run_suite(suite, count, seconds, disk, step_timeout,
         serial = log.decode("utf-8", errors="replace")
         ok, reason = check_suite_log(
             suite, count if suite in ("mixed", "churn") else 1,
-            serial, code)
+            serial, code, seconds=seconds)
+        if ok and suite == "boot-loop":
+            ok, reason, previous_identity = check_boot_sequence(
+                previous_identity, serial)
         if failure:
             ok, reason = False, failure
         elapsed = time.monotonic() - started

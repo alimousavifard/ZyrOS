@@ -106,8 +106,17 @@ test the default serial path and independent power controls, run
 ZYROS_SCENARIO=serial bash scripts/build.sh
 bash scripts/make-iso.sh
 python3 scripts/test_serial_runtime.py
+python3 scripts/test_quota_guest.py
 bash scripts/test-runtime-actions.sh
 ```
+
+`test_quota_guest.py` (TEST-02, ADR-114) drives the
+storage quotas to their exact boundary in the guest
+(32 writes / 128 reads per 1024-tick window, classed
+`note: busy` refusals, recovery after rollover). The
+stability suites (`scripts/stability-suites.sh`,
+semantic verdict since TEST-01) are likewise
+wall-clock local proofs, not CI.
 
 The serial test waits for service startup, writes and reads a note,
 idles past the old 1,024-tick validation bound, answers a late

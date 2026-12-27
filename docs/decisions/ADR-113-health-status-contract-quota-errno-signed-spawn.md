@@ -1,7 +1,7 @@
 # ADR-113: Health/status contract, quota errno handling, signed spawn, dynamic status (FIX-05..08)
 
-Status: FIX-05..08 candidate pending exact-commit CI
-(34 profiles, version stays `0.2.0`). NET-01 is
+Status: FIX-05..08 accepted: merged to `main` as
+`6eaf422` (34 profiles, version stays `0.2.0`). NET-01 is
 accepted: merged to `main` as `9d523b3`. This package
 is based on `9d523b3` and bundles that acceptance
 record (decisions index, STATUS, CHANGELOG, ADR-112
