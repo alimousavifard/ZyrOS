@@ -635,6 +635,83 @@ mod tests {
     }
 
     #[test]
+    fn net_rx_quota_reach_exceed_and_recover() {
+        // TEST-03: RX gets the same three-phase boundary
+        // proof as TX (reach the limit exactly, the next
+        // packet in the window is dropped and counted,
+        // the next window admits again); the directions
+        // never share a budget.
+        let mut quotas = QuotaTable::new();
+        for index in 0..NET_PACKETS_PER_WINDOW {
+            assert!(quotas.admit_net_rx(index % NET_WINDOW_TICKS));
+        }
+        assert!(!quotas.admit_net_rx(NET_WINDOW_TICKS - 1));
+        assert_eq!(quotas.net_rx_drops(), 1);
+        // TX is untouched by RX exhaustion.
+        assert!(quotas.admit_net_tx(10));
+        assert_eq!(quotas.net_tx_rejects(), 0);
+        // Next epoch re-admits RX; the drop count is
+        // lifetime accounting and does not reset.
+        assert!(quotas.admit_net_rx(NET_WINDOW_TICKS));
+        assert_eq!(quotas.net_rx_drops(), 1);
+    }
+
+    #[test]
+    fn child_quota_recovers_after_reap() {
+        // TEST-03: the child quota is concurrency, not a
+        // rate window, so its recovery phase is a reap:
+        // at the bound spawning is refused, and as soon
+        // as one child is reaped the parent may spawn
+        // again, with no tick needing to pass.
+        let mut unreaped = CHILD_QUOTA_PER_PARENT - 1;
+        assert!(QuotaTable::child_admissible(unreaped));
+        unreaped += 1;
+        assert_eq!(unreaped, CHILD_QUOTA_PER_PARENT);
+        assert!(!QuotaTable::child_admissible(unreaped));
+        let mut quotas = QuotaTable::new();
+        quotas.note_child_reject();
+        assert_eq!(quotas.child_rejects(), 1);
+        unreaped -= 1;
+        assert!(QuotaTable::child_admissible(unreaped));
+    }
+
+    #[test]
+    fn overall_log_record_window_boundary() {
+        // TEST-03: the overall log counter itself lives
+        // in the serial layer as atomics (Error records
+        // exempt there); its window/limit constants are
+        // mirrored from here and pinned equal by the
+        // source audit. This pins the window arithmetic
+        // at the log limit: exactly
+        // LOG_RECORDS_PER_WINDOW admissions in one
+        // window, the next refused, the next window
+        // fresh.
+        let mut counter = WindowCounter::new();
+        for index in 0..LOG_RECORDS_PER_WINDOW {
+            assert!(counter.admit(
+                index % LOG_WINDOW_TICKS,
+                LOG_WINDOW_TICKS,
+                LOG_RECORDS_PER_WINDOW,
+                1
+            ));
+        }
+        assert!(!counter.admit(
+            LOG_WINDOW_TICKS - 1,
+            LOG_WINDOW_TICKS,
+            LOG_RECORDS_PER_WINDOW,
+            1
+        ));
+        assert_eq!(counter.rejected(), 1);
+        assert!(counter.admit(
+            LOG_WINDOW_TICKS,
+            LOG_WINDOW_TICKS,
+            LOG_RECORDS_PER_WINDOW,
+            1
+        ));
+        assert_eq!(counter.admitted(), LOG_RECORDS_PER_WINDOW + 1);
+    }
+
+    #[test]
     fn child_quota_bound_is_below_table_capacity() {
         assert!(QuotaTable::child_admissible(0));
         assert!(QuotaTable::child_admissible(CHILD_QUOTA_PER_PARENT - 1));

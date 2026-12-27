@@ -1382,7 +1382,7 @@ def check_phase(serial, mode, fields, console_tick):
             "kernel_ticks": kernel_ticks}
 
 
-def check_perf(serial, mode, fields):
+def check_perf(serial, mode, fields, expected_storage_rejects=0):
     """PERF-01 baseline record: exactly one, consistent.
 
     PERF-03 (ADR-101): operational modes cap logging at
@@ -1514,13 +1514,16 @@ def check_perf(serial, mode, fields):
     # demo cap proof spawns 7 concurrent children and
     # the eighth attempt is exactly one classed
     # quota-child refusal, the guest-visible enforcement
-    # proof. Other bounds are proven by host model tests.
+    # proof. TEST-02 (ADR-114) drives the storage quota
+    # to its boundary in the guest; that one test passes
+    # its exact expected storage-reject count, every
+    # other counter stays pinned at zero.
     require(0 < quota_cpu_ticks <= ticks,
             f"{mode} [RT-PERF] quota_cpu_ticks out of range")
     require(quota_cpu_throttled_skips == 0
             and quota_cpu_throttle_idles == 0
             and quota_ipc_rejects == 0
-            and quota_storage_rejects == 0
+            and quota_storage_rejects == expected_storage_rejects
             and quota_net_tx_rejects == 0
             and quota_net_rx_drops == 0
             and quota_child_rejects == (1 if mode == "validation" else 0)
@@ -1569,7 +1572,8 @@ def check_perf(serial, mode, fields):
             "phase": check_phase(serial, mode, fields, console_tick)}
 
 
-def check_operational(serial, mode, power):
+def check_operational(serial, mode, power,
+                      expected_storage_rejects=0):
     """Verify one operational (production/diagnostic) record set.
 
     ADR-098: no kernel test workers, init entity 1, no tick or
@@ -1577,6 +1581,10 @@ def check_operational(serial, mode, power):
     replay, script counters are not pinned (operator input is
     live); geometry, identities and no-leak accounting are.
     Returns evidence with ticks/dispatches/buddy_delta.
+    TEST-02: `expected_storage_rejects` is the exact
+    quota-storage refusal count for the one guest test
+    that drives that quota to its boundary; default 0
+    keeps the clean-boot pin for every other caller.
     """
     require(mode in ("production", "diagnostic"),
             f"operational mode {mode!r} is not production/diagnostic")
@@ -1675,7 +1683,8 @@ def check_operational(serial, mode, power):
             "dispatches": f["dispatches"],
             "buddy_delta": f["buddy_delta"],
             "idle_ticks": f["idle_ticks"],
-            "perf": check_perf(serial, mode, f),
+            "perf": check_perf(serial, mode, f,
+                               expected_storage_rejects),
             "fields": f}
 
 

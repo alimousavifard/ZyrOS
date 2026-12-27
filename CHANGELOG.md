@@ -12,9 +12,23 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- TEST-01..03 stability validation, guest quota
+  boundary and cross-layer contract tests (ADR-114,
+  candidate): stability suites judge parsed replies
+  (health identity/uptime advance, mixed ping 4/4,
+  churn spawn/reap/buddy bounds, boot-loop node id
+  persistence with boot count +1); guest storage
+  quota proof admits exactly 32 writes / 128 reads
+  per window, refuses the rest classed, recovers
+  after rollover; host quota tests cover
+  reach/exceed/recover for every class; 16
+  cross-layer contract tests pin kernel↔init,
+  supervisor↔init, quota↔userspace, storage↔node
+  and SDK↔ABI from both sides.
+
 - FIX-05..08 health/status contract, quota errno
   handling, signed spawn and dynamic status
-  (ADR-113, candidate): ABI v0.13 appends the
+  (ADR-113, accepted `6eaf422`): ABI v0.13 appends the
   256-byte node-line contract with health/status
   selectors, variable-length lines with a provable
   bound, init acceptance up to 256 bytes and kernel
