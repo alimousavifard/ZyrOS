@@ -100,6 +100,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [102](ADR-102-perf-io-deadlines-test-stabilization.md) | I/O deadlines, per-service progress, phase accounting | PERF-04+05 accepted (merged `84e8d6d`, 34 profiles, version 0.2.0) |
 | [103](ADR-103-perf-console-ipc-scheduler.md) | Console/IPC batching and scheduler efficiency | PERF-06+07 accepted (merged `1266df5`, 34 profiles, version 0.2.0) |
 | [104](ADR-104-perf-memory-elf-network-rx.md) | Memory/ELF efficiency and batch network RX | PERF-08+09 accepted (merged `3ff2c5f`, 34 profiles, version 0.2.0) |
-| [105](ADR-105-perf-runtime-split-quotas-stability.md) | Runtime split, oksvc Rust migration, per-service quotas, stability | PERF-10+11 candidate pending exact-commit CI |
+| [105](ADR-105-perf-runtime-split-quotas-stability.md) | Runtime split, oksvc Rust migration, per-service quotas, stability | PERF-10+11 accepted (merged `4ac936f`, 34 profiles, version 0.2.0) |
+| [106](ADR-106-service-lifecycle.md) | Service lifecycle: explicit states, operator control, dependencies, failure classes | AD-08 candidate pending exact-commit CI |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.

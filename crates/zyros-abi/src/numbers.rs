@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.10. NW-04 appends no
-//! syscall number: it versions the `net_status`
+//! Append-only user/kernel ABI v0.11. AD-08 appends
+//! `svc_control` (19) for operator service lifecycle
+//! control. NW-04 appended no syscall number: it
+//! versions the `net_status`
 //! arguments (rdi = version, rsi = selector; version 2
 //! returns full 64-bit counters) and gives blocking
 //! `net_recv` a bounded deadline argument in rdx
@@ -27,6 +29,15 @@ pub const SYS_NET_SEND: u64 = 15;
 pub const SYS_NET_RECV: u64 = 16;
 pub const SYS_NET_STATUS: u64 = 17;
 pub const SYS_NET_MAC: u64 = 18;
+/// AD-08 (ADR-106): svc_control(rdi = op, rsi = service
+/// id) -> 0, init-only operator lifecycle control. The
+/// supervisor model records the intent and validates the
+/// transition; init then executes it with the existing
+/// spawn/wait/kill/stop machinery. Ops below.
+pub const SYS_SVC_CONTROL: u64 = 19;
+pub const SVC_CONTROL_START: u64 = 0;
+pub const SVC_CONTROL_STOP: u64 = 1;
+pub const SVC_CONTROL_RESTART: u64 = 2;
 pub const GRANT_NET: u64 = 1 << 8;
 pub const ESRCH: i64 = 3;
 pub const POWER_SHUTDOWN: u64 = 0;

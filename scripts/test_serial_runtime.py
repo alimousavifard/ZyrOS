@@ -31,7 +31,8 @@ def main():
     build = root / "build"
     idle_seconds = float(os.environ.get("ZYROS_SERIAL_IDLE_SECONDS", "3"))
     stage1 = (b"  write note sample  \rread note\rnet status\r"
-              b"ping 10.0.2.2\rhealth\r")
+              b"ping 10.0.2.2\rsvc restart net\rping 10.0.2.2\r"
+              b"svc stop net\rsvc stop net\rsvc start net\rhealth\r")
     late = b"health\r"
     burst = b"help\r" * HELP_BURST + b"shutdown\r"
     commands = stage1 + late + burst
@@ -106,7 +107,7 @@ def main():
                 or not expected.issubset(results[0])
                 or evidence["ticks"] <= 1024
                 or evidence["dispatches"] <= 400
-                or output.count(b"source=serial ") != 6 + HELP_BURST + 1
+                or output.count(b"source=serial ") != 11 + HELP_BURST + 1
                 or output.count(health_marker) < 2
                 or output.count(b"commands: help health status") != HELP_BURST
                 or b"net: mac=00:00:00:00:00:00 ip=10.0.2.15 gw=10.0.2.2 present=0" not in output
@@ -115,6 +116,18 @@ def main():
                 or b"[RT-SVC-START] svc=1 " in output
                 or b"[RT-SVC-START] svc=2 " in output
                 or b"[RT-SVC-START] svc=3 " in output
+                # AD-08 lifecycle: clean restart, stop,
+                # refused second stop, manual start.
+                or output.count(b"svc restart net: running") != 1
+                or output.count(b"svc stop net: stopped") != 1
+                or output.count(b"svc start net: running") != 1
+                or output.count(b"svc: error") != 1
+                or output.count(b"[RT-SVC-CONTROL] svc=4 name=netsvc "
+                                b"op=restart state=stopping "
+                                b"desired=running result=ok") != 1
+                or output.count(b"failure_class=operator-restart") != 1
+                or output.count(b"failure_class=operator-stop") != 1
+                or output.count(b"result=refused") != 1
                 or b"[RT-ELF-REJECT]" in output
                 or output.count(b"[RT-PERF] mode=production ") != 1
                 or not all(any(line.startswith(prefix)
