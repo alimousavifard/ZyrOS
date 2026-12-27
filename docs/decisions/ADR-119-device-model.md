@@ -1,7 +1,9 @@
 # ADR-119: Device model and native inventory (D-01)
 
-Status: D-01 candidate pending exact-commit CI
-(34 profiles, version stays `0.2.0`). FS-01 is
+Status: D-01 accepted, merged to `main` as `ee9d121`
+with exact-commit CI green (34 profiles); kernel
+package version `0.3.0` from the 0.3.0 release
+checkpoint. FS-01 is
 accepted: merged to `main` as `c8884ab`. This package
 is based on `c8884ab` and bundles that acceptance
 record (decisions index, STATUS, CHANGELOG, ADR-118

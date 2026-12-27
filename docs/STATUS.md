@@ -1,7 +1,12 @@
-## D-01 — device model and native inventory (candidate)
+## Release 0.3.0 — stabilization and device model
 
-FS-01 accepted: merged to `main` as `c8884ab`,
-version `0.2.0`.
+D-01 accepted: merged to `main` as `ee9d121` with
+exact-commit CI green; kernel package version
+bumped to `0.3.0` for this release checkpoint.
+Live QEMU ISO only, not an installer; see release
+notes. FS-01 accepted at `c8884ab`.
+
+## D-01 — device model and native inventory (accepted `ee9d121`)
 
 [ADR-119](decisions/ADR-119-device-model.md)
 documents D-01. New allocation-free `no_std` crate
@@ -3768,7 +3773,7 @@ result is claimed. Exact-commit CI remains the acceptance authority.
 # ZyrOS engineering status
 
 **Snapshot date:** 2026-12-16
-**Kernel package version:** `0.2.0`
+**Kernel package version:** `0.3.0`
 **Status:** experimental development; no stable or generally usable OS release.
 
 ## 1. Validation snapshot

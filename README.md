@@ -27,9 +27,9 @@ We are building the foundations in the open and welcome people who want to help 
 
 > **Project stage:** Active experimental development. ZyrOS is not yet a production-ready desktop, mobile, or server operating system. The implementation status and validation boundaries are documented below.
 >
-> **Kernel package version:** `0.2.0`
+> **Kernel package version:** `0.3.0`
 >
-> **Releases:** [v0.2.0 — Networking](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.2.0) · [v0.1.0 — Node v0](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.1.0)
+> **Releases:** [v0.3.0 — Stabilization and device model](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.3.0) · [v0.2.0 — Networking](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.2.0) · [v0.1.0 — Node v0](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.1.0)
 
 ## Why ZyrOS?
 
@@ -56,7 +56,7 @@ ZyrOS is organized into five cooperating areas:
 | **Kernel & hardware** | Boot, memory, address spaces, interrupts, scheduling, and execution foundations | Active x86-64 kernel development; key runtime milestones validated in QEMU |
 | **System Platform** | Versioned APIs, services, storage, networking, security, and observability | Architecture and hosted contracts exist; substantial runtime work remains |
 | **Intelligence Core** | Model gateway, context, planning, agents, policy, execution, and verification | Architectural direction and hosted contracts; Agent runtime not yet implemented |
-| **Device Fabric** | Device identity, enrollment, capabilities, and controlled cross-device operations | Protocol contracts and proposed device model; runtime not yet implemented |
+| **Device Fabric** | Device identity, enrollment, capabilities, and controlled cross-device operations | Device model crate and native-node inventory implemented (D-01, operator `device`); enrollment/Fabric runtime not yet implemented |
 | **Experience** | Human-facing interaction, including agent-led and complementary visual surfaces | Product principles defined; production experience environment not yet implemented |
 
 The kernel is deliberately kept independent from hosted platform crates, AI runtimes, networking, and external control planes. Intelligence must not become a prerequisite for the machine to boot or for essential local system functions to remain available.
@@ -102,9 +102,11 @@ NW-04 (ADR-097) is accepted (PR #36, exact-commit CI green, merged `2a8cd1f`), a
 
 AD-05+06 (ADR-098) is accepted (PR #37, exact-commit CI green, merged `a09df2d`): production isolation and a persistent runtime. The default `serial` boot runs no kernel test workers (init is entity 1), has no 1024-tick or dispatch cap, idles indefinitely in `sti; hlt` and answers a late operator command, guarded by a progress-based watchdog that bounds wedges rather than uptime; `shutdown`/`reboot` are diagnostic controls with the same operational geometry, and the `demo` scenario remains the bounded validation script (four kernel test workers, init entity 5, exact counters, 1024-tick watchdog) that the two-boot replay pins. Operational retained memory drops the 16 worker-stack frames (Buddy delta 84 no-NIC / 100 with NIC, against 100 / 116 validation).
 
-AD-07 (ADR-099) is accepted at exact commit `94b9e65` by CI Run [#474](https://github.com/alimousavifard/ZyrOS/actions/runs/51980094239): an independent Rust `no_std` userspace workspace, a multi-page W^X ELF loaded as a normal-boot workload, per-process memory quota enforcement (`-ENOMEM`) and proportional frame allocation. The hello program verifies its memory and process identity, writes `rust-ok`, and exits with code 43. Init and the existing services remain embedded blobs; migration to Rust userspace is incremental. Kernel package version remains `0.2.0`.
+AD-07 (ADR-099) is accepted at exact commit `94b9e65` by CI Run [#474](https://github.com/alimousavifard/ZyrOS/actions/runs/51980094239): an independent Rust `no_std` userspace workspace, a multi-page W^X ELF loaded as a normal-boot workload, per-process memory quota enforcement (`-ENOMEM`) and proportional frame allocation. The hello program verifies its memory and process identity, writes `rust-ok`, and exits with code 43. At that point init and the existing services remained embedded blobs; they have since migrated to Rust userspace (oksvc, netsvc, and init itself in USR-01).
 
-**What this does not mean:** ZyrOS is not yet a generally usable OS. A general filesystem, general networking beyond the QEMU user-net ARP/ICMP/UDP-echo proof, drivers beyond the legacy virtio-blk node disk and virtio-net interface, essential platform services, the Intelligence Core runtime, Device Fabric runtime, and the production user experience remain significant work. QEMU validation is not broad physical-hardware compatibility.
+Since 0.2.0 (release 0.3.0): persistent production runtime and isolation, Rust userspace foundation with a frozen, append-only ABI and typed SDK (v0.17), complete service lifecycle with heartbeat/backoff/graceful-stop escalation, per-service resource quotas (CPU/IPC/storage/network/children/logging), strict stability suites and cross-layer contract tests, error classification with contained recovery (stall auto-restart, storage degradation), independent network RX with overall deadlines and link state, named-object persistent storage (`fs put/get/ls/rm`), and the D-01 device model with live native inventory (operator `device`).
+
+**What this does not mean:** ZyrOS is not yet a generally usable OS. A general filesystem beyond named objects, general networking beyond the QEMU user-net ARP/ICMP/UDP-echo proof, drivers beyond the legacy virtio-blk node disk and virtio-net interface, essential platform services, the Intelligence Core runtime, Device Fabric runtime, and the production user experience remain significant work. QEMU validation is not broad physical-hardware compatibility.
 
 For exact accepted milestones, pending work, and evidence, see **[Current Engineering Status](docs/STATUS.md)**. For intended sequencing, see the **[Roadmap](docs/ROADMAP.md)**.
 
@@ -180,7 +182,7 @@ See the **[Development Guide](docs/DEVELOPMENT.md)** for required packages, plat
 | [Development Guide](docs/DEVELOPMENT.md) | Environment, build, tests, and workflow |
 | [Contributing](CONTRIBUTING.md) | How to participate and submit changes |
 | [Security Model](docs/SECURITY_MODEL.md) | Security architecture and current limitations |
-| [Device Model](docs/DEVICE_MODEL.md) | Proposed device and node contracts |
+| [Device Model](docs/DEVICE_MODEL.md) | Device and node model; native inventory implemented in D-01 |
 | [Engineering Standards](docs/ENGINEERING_STANDARDS.md) | Engineering rules and work-package conventions |
 | [Release Policy](docs/RELEASE_POLICY.md) | Versioning, release gates, exact-commit validation, artifacts, checksums, and publication procedure |
 | [Repository Governance](docs/REPOSITORY_GOVERNANCE.md) | Branch, commit, PR, label, milestone, tag, metadata, and repository standards |

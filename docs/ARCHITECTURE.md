@@ -116,7 +116,7 @@ The current implementation is an experimental x86-64 Rust `no_std` kernel using 
 
 ## 4. Device Fabric
 
-The canonical proposed meanings and relationships of Node, Device, execution mode, deployment environment, inventory, capability and state are defined in [DEVICE_MODEL.md](DEVICE_MODEL.md). That model is a hosted/platform contract and does not create a Kernel dependency.
+The canonical proposed meanings and relationships of Node, Device, execution mode, deployment environment, inventory, capability and state are defined in [DEVICE_MODEL.md](DEVICE_MODEL.md). Since D-01 (ADR-119) the model also exists as the allocation-free `zyros-device-model` crate, and the kernel builds the native-node inventory from live devices/services for the operator `device` command; policy/task/audit remain design-only and no Fabric transport exists yet.
 
 Device Fabric is the authenticated cross-Node coordination layer. Its intended responsibilities include:
 
