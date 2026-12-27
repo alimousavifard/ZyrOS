@@ -43,7 +43,7 @@ def main():
               b"svc stop net\rsvc start net\r"
               b"svc stop ok\rsvc start ok\rsvc restart ok\r"
               b"svc stop fault\rsvc start kill\rsvc stop net\r"
-              b"svc restart net\rsvc stop kill\rstatus\rhealth\r")
+              b"svc restart net\rsvc stop kill\rstatus\rdevice\rhealth\r")
     late = b"health\r"
     burst = b"help\r" * HELP_BURST + b"shutdown\r"
     commands = stage1 + late + burst
@@ -118,7 +118,7 @@ def main():
                 or not expected.issubset(results[0])
                 or evidence["ticks"] <= 1024
                 or evidence["dispatches"] <= 400
-                or output.count(b"source=serial ") != 22 + HELP_BURST + 1
+                or output.count(b"source=serial ") != 23 + HELP_BURST + 1
                 or output.count(health_marker) < 2
                 or output.count(b"commands: help health status") != HELP_BURST
                 or b"net: mac=00:00:00:00:00:00 ip=10.0.2.15 gw=10.0.2.2 present=0 link=0" not in output
@@ -140,6 +140,13 @@ def main():
                 or b"net=stopped/1/operator-stop" not in output
                 or b"status: fault=idle/0/none ok=running/"
                 not in output
+                # D-01: native device-model inventory from
+                # live state (no NIC in this profile).
+                or b" native boot=1 health=healthy " not in output
+                or b"dev=cpu:healthy/1,ram:healthy/" not in output
+                or b"blk:healthy/1,com1:healthy/1" not in output
+                or b"net:absent/0 svc=fault" not in output
+                or b"svc=fault:idle/0,ok:running/3,once:idle/0,net:running/3,kill:stopped/1" not in output
                 # AD-08 lifecycle: clean restart, stop,
                 # refused second stop, manual start.
                 or output.count(b"svc restart net: running") != 1
@@ -184,7 +191,7 @@ def main():
                 or b"ZYROS_DEBUG_EXIT" not in (Path(tmp) / "debug").read_bytes()):
             raise SystemExit(f"Serial input regression (exit {code}), see {log}")
         print("Serial production passed: write/read/net/ping, "
-              "SVC-01 ok/kill lifecycle + dependency refusals, health, "
+              "SVC-01 ok/kill lifecycle + dependency refusals, device inventory, health, "
               f"{idle_seconds:g}s idle, late health, {HELP_BURST}-help burst, "
               f"clean shutdown; ticks={evidence['ticks']} "
               f"dispatches={evidence['dispatches']} "

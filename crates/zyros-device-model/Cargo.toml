@@ -1,0 +1,9 @@
+[package]
+name = "zyros-device-model"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Allocation-free ZyrOS device/node model: identity, inventory, health, capability, policy, workload, task, audit (D-01)"
+
+[lib]
+path = "src/lib.rs"

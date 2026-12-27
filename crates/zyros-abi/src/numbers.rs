@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.16. FS-01 appends
+//! Append-only user/kernel ABI v0.17. D-01 appends
+//! the `NODE_OP_DEVICE` node-line selector (below);
+//! FS-01 appends
 //! the named-object `store` ops and `ENOSPC` (below);
 //! USR-01 appends the init boot-flags slot; REC-01 appends
 //! EIO for contained storage/device I/O failure;
@@ -23,7 +25,7 @@
 #[allow(dead_code)]
 pub const ABI_VERSION_MAJOR: u64 = 0;
 #[allow(dead_code)]
-pub const ABI_VERSION_MINOR: u64 = 16;
+pub const ABI_VERSION_MINOR: u64 = 17;
 /// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
 /// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
 /// publishes magic at `DATA_VA` and pid at
@@ -109,6 +111,12 @@ pub const SYS_NODE: u64 = 14;
 pub const NODE_LINE_BYTES: usize = 256;
 pub const NODE_OP_HEALTH: u64 = 0;
 pub const NODE_OP_STATUS: u64 = 1;
+/// D-01 (ADR-119): selector 2 formats the native
+/// device-model inventory line (identity, kind, boot,
+/// rolled-up health, devices with health/detail,
+/// workloads with state/generation) from live kernel
+/// state, in the same 256-byte frame.
+pub const NODE_OP_DEVICE: u64 = 2;
 pub const SYS_NET_SEND: u64 = 15;
 pub const SYS_NET_RECV: u64 = 16;
 pub const SYS_NET_STATUS: u64 = 17;

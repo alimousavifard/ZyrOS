@@ -39,9 +39,9 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
         && context.ipc_recv_einval == 1
         && context.ipc.all_queues_empty()
         && context.console_out_msgs == 39
-        && ((context.store.note_at_boot && context.console_out_bytes == 976)
-            || (!context.store.note_at_boot && context.console_out_bytes == 970)
-            || (context.store.io_failures == 1 && context.console_out_bytes < 970))
+        && ((context.store.note_at_boot && context.console_out_bytes == 983)
+            || (!context.store.note_at_boot && context.console_out_bytes == 977)
+            || (context.store.io_failures == 1 && context.console_out_bytes < 977))
         && context.console_line_len == 8
         && context.console_lines == 17
         && context.echo_batch.batches() == 17
@@ -163,9 +163,9 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
             (context.ipc.kernel_sends() == 18, 9),
             (
                 context.console_out_msgs == 39
-                    && ((context.store.note_at_boot && context.console_out_bytes == 976)
-                        || (!context.store.note_at_boot && context.console_out_bytes == 970)
-                        || (context.store.io_failures == 1 && context.console_out_bytes < 970)),
+                    && ((context.store.note_at_boot && context.console_out_bytes == 983)
+                        || (!context.store.note_at_boot && context.console_out_bytes == 977)
+                        || (context.store.io_failures == 1 && context.console_out_bytes < 977)),
                 10,
             ),
             (
@@ -302,8 +302,8 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
                 37,
             ),
             (
-                context.console_out_bytes == 970
-                    || context.console_out_bytes == 976
+                context.console_out_bytes == 977
+                    || context.console_out_bytes == 983
                     || context.store.io_failures == 1,
                 38,
             ),

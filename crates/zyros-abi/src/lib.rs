@@ -4,7 +4,8 @@
 //! AD-09 (ADR-107) freezes ABI v0.11; NET-01 appends v0.12,
 //! FIX-05..08 append v0.13, REC-01 appends v0.14 (EIO), USR-01 appends v0.15
 //! (init boot-flags slot), FS-01 appends v0.16 (named-object
-//! store ops, ENOSPC), and AD-09 adds the typed
+//! store ops, ENOSPC), D-01 appends v0.17
+//! (`NODE_OP_DEVICE` selector), and AD-09 adds the typed
 //! userspace SDK behind the `sdk` feature; the kernel
 //! builds without it and sees only the numbers.
 mod numbers;
@@ -55,10 +56,15 @@ mod tests {
             (0, 1, 2)
         );
         // AD-09 freeze pins: version, entry ABI, window.
-        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 16));
+        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 17));
         assert_eq!(
-            (NODE_LINE_BYTES, NODE_OP_HEALTH, NODE_OP_STATUS),
-            (256, 0, 1)
+            (
+                NODE_LINE_BYTES,
+                NODE_OP_HEALTH,
+                NODE_OP_STATUS,
+                NODE_OP_DEVICE
+            ),
+            (256, 0, 1, 2)
         );
         assert_eq!(ENTRY_ABI_VERSION, 1);
         assert_eq!(DATA_VA, 0x401000);

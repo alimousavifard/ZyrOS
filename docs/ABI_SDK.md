@@ -1,8 +1,12 @@
 # ZyrOS ABI & SDK (AD-09)
 
-The user/kernel contract is **frozen at ABI v0.16**
+The user/kernel contract is **frozen at ABI v0.17**
 (ADR-107, appended by ADR-112, ADR-113, ADR-115,
-ADR-116 and ADR-118). FS-01 appends no syscall
+ADR-116, ADR-118 and ADR-119). D-01 appends no
+syscall number: it adds the `NODE_OP_DEVICE` (2)
+selector to `node`, formatting the native
+device-model inventory line in the same 256-byte
+frame. FS-01 appends no syscall
 number: it adds named-object ops to `store` and the
 `ENOSPC` errno (below). USR-01 appends no syscall
 number either: it adds
@@ -73,7 +77,7 @@ by per-process grants (`CHAN_CONSOLE_OUT` 0,
 | 11 | `kill` | rdi = pid (init) |
 | 12 | `power` | rdi = shutdown/reboot (init) |
 | 13 | `store` | rdi = op, note write/read + FS-01 named objects (init) |
-| 14 | `node` | rdi = ptr, rsi = cap 256, rdx = selector 0 health / 1 status (init) |
+| 14 | `node` | rdi = ptr, rsi = cap 256, rdx = selector 0 health / 1 status / 2 device (init) |
 | 15 | `net_send` | frame pipe, grant-gated |
 | 16 | `net_recv` | rdx = deadline ticks |
 | 17 | `net_status` | rdi = version, rsi = selector |

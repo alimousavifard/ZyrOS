@@ -7,10 +7,15 @@ name = "zyros-abi"
 version = "0.15.0"
 
 [[package]]
+name = "zyros-device-model"
+version = "0.1.0"
+
+[[package]]
 name = "zyros-kernel"
 version = "0.2.0"
 dependencies = [
  "zyros-abi",
+ "zyros-device-model",
  "zyros-memory-core",
 ]
 
