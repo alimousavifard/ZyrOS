@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.11. AD-08 appends
+//! Append-only user/kernel ABI v0.12. NET-01 appends
+//! `net_info` (20) and ETIMEDOUT. AD-08 appends
 //! `svc_control` (19) for operator service lifecycle
 //! control. NW-04 appended no syscall number: it
 //! versions the `net_status`
@@ -16,7 +17,7 @@
 #[allow(dead_code)]
 pub const ABI_VERSION_MAJOR: u64 = 0;
 #[allow(dead_code)]
-pub const ABI_VERSION_MINOR: u64 = 11;
+pub const ABI_VERSION_MINOR: u64 = 12;
 /// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
 /// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
 /// publishes magic at `DATA_VA` and pid at
@@ -80,3 +81,23 @@ pub const EAGAIN: i64 = 11;
 /// AD-07 (ADR-099): per-process memory quota exceeded at
 /// spawn; the ELF loader rejects before any frame claim.
 pub const ENOMEM: i64 = 12;
+
+/// NET-01 (ADR-112): net_info(rdi = selector) -> value.
+/// Grant-gated like the frame pipe (init may also call
+/// it); unknown selector is -EINVAL, no grant is
+/// -EPERM. Selectors below: link state, the tick clock
+/// the service bounds operator commands by, and the
+/// classed backpressure counters. Absent NIC reports
+/// link=0 and zero counters, never an error, except
+/// the tick selector which always answers.
+pub const SYS_NET_INFO: u64 = 20;
+pub const NET_INFO_LINK: u64 = 0;
+pub const NET_INFO_TICK: u64 = 1;
+pub const NET_INFO_RX_QUEUED: u64 = 2;
+pub const NET_INFO_RX_RING_DROPS: u64 = 3;
+pub const NET_INFO_TX_FULL_DROPS: u64 = 4;
+pub const NET_INFO_LINK_TRANSITIONS: u64 = 5;
+/// Overall operator net-command deadline expired
+/// (NET-01): the classed reply errno, distinct from
+/// the per-wait -EAGAIN.
+pub const ETIMEDOUT: i64 = 110;

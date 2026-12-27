@@ -1219,34 +1219,40 @@ fn record_net_frame(pid: u64, dir: &str, len: u64) {
 }
 
 /// NW-03 dispatcher net poll, run before each dispatch
-/// (console-input / storage-service precedent): reap TX
-/// completions so `tx_frames` is exact, and if the net
-/// service is parked in blocking net_recv, deliver at
-/// most one frame or wake it with -EAGAIN at its tick
-/// deadline. PERF-09: completions are batch-harvested
-/// into held DMA buffers, so a burst costs one device
-/// drain, not one poll per frame. Bounded per pass;
-/// only the single parked waiter is served and RX
-/// drops stay classed.
+/// (console-input / storage-service precedent), NET-01
+/// independent RX: reap TX completions, poll link
+/// state (throttled, transitions recorded once), and
+/// harvest inbound frames into the bounded kernel ring
+/// whether or not the net service is parked, so frames
+/// arriving while netsvc is busy or stopped are queued
+/// (or dropped classed ring-full), never stranded in
+/// DMA buffers. If the service is parked in blocking
+/// net_recv, deliver at most one queued frame or wake
+/// it with -EAGAIN at its tick deadline. Bounded per
+/// pass; only the single parked waiter is served.
 fn poll_net_input(context: &mut UnifiedContext) {
     if !context.production || !context.net_dev.present() {
         return;
     }
     net_reap_tx(&mut context.net_dev);
+    let now = exceptions::userpreempt::tick_cell();
+    if let Some(up) = net_link_poll(&mut context.net_dev, now) {
+        serial::write_str("[RT-NET-LINK] state=");
+        serial::write_str(if up { "up" } else { "down" });
+        serial::write_str(" source=");
+        serial::write_str(context.net_dev.link.source().as_str());
+        serial::write_str(" transitions=");
+        serial::write_dec_u64(context.net_dev.link.transitions());
+        serial::write_str(" tick=");
+        serial::write_dec_u64(now);
+        serial::write_str("\r\n");
+    }
+    net_harvest_rx(&mut context.net_dev);
     if context.net_recv_pid == 0 {
         return;
     }
-    // PERF-09 (ADR-104): batch-harvest only when no
-    // frame is already held; a held frame delivers with
-    // no device poll and no stack-buffer copy. The old
-    // path also zero-initialised a 1514-byte stack buffer
-    // on every poll pass while parked.
-    if net_rx_held_len(&context.net_dev) == 0 {
-        net_harvest_rx(&mut context.net_dev);
-    }
-    let held = net_rx_held_frame(&context.net_dev);
-    let now = exceptions::userpreempt::tick_cell();
-    if held.is_none() && now < context.net_recv_deadline {
+    let queued = net_rx_peek_len(&context.net_dev);
+    if queued.is_none() && now < context.net_recv_deadline {
         return;
     }
     let pid = context.net_recv_pid;
@@ -1262,27 +1268,28 @@ fn poll_net_input(context: &mut UnifiedContext) {
         Some(slot) => slot,
         None => fail("net-deliver", pid),
     };
-    match held {
-        Some((physical, len)) => {
+    match queued {
+        Some(len) => {
             // RES-01 (ADR-110): RX packet quota. Exhaustion
             // drops the frame classed and wakes the service
             // with -EAGAIN, exactly the deadline outcome it
-            // already handles; the held buffer is still
-            // consumed/reposted below so DMA pool accounting
-            // stays exact, and the drop joins the device
-            // drop counter as well as the quota counter.
+            // already handles; the queued frame is still
+            // consumed so ring accounting stays exact, and
+            // the drop joins the device drop counter as
+            // well as the quota counter.
             if context.quotas.admit_net_rx(now) {
-                // SAFETY: held DMA frame via HHDM, length
-                // class-checked at harvest; consumed (and
-                // reposted) only after the copy completes.
-                let bytes = unsafe {
-                    core::slice::from_raw_parts((context.hhdm_offset + physical) as *const u8, len)
-                };
-                copyout(context, context.user_roots[slot], ptr, bytes);
+                let mut frame = [0u8; crate::net::MAX_FRAME_BYTES];
+                if net_rx_pop_into(&mut context.net_dev, &mut frame) != Some(len) {
+                    fail("net-deliver", pid);
+                }
+                copyout(context, context.user_roots[slot], ptr, &frame[..len]);
                 context.phase.mark(crate::unified::Phase::NetFirstRx, now);
                 record_net_frame(pid, "rx", len as u64);
                 context.user_frames[slot].rax = len as u64;
             } else {
+                if net_rx_discard(&mut context.net_dev) != Some(len) {
+                    fail("net-deliver", pid);
+                }
                 context.net_dev.drops += 1;
                 serial::write_str("[RT-NET-QUOTA] dir=rx class=quota-net errno=");
                 serial::write_dec_u64(EAGAIN as u64);
@@ -1290,9 +1297,6 @@ fn poll_net_input(context: &mut UnifiedContext) {
                 serial::write_dec_u64(context.quotas.net_rx_drops());
                 serial::write_str("\r\n");
                 context.user_frames[slot].rax = (-EAGAIN) as u64;
-            }
-            if net_rx_consume_held(&mut context.net_dev) != Some(len) {
-                fail("net-deliver", pid);
             }
         }
         None => {
@@ -3039,14 +3043,14 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             (1792, b"note: empty\n".as_slice()),
             (
                 1920,
-                b"net: mac=00:00:00:00:00:00 ip=10.0.2.15 gw=10.0.2.2 present=0\n"
+                b"net: mac=00:00:00:00:00:00 ip=10.0.2.15 gw=10.0.2.2 present=0 link=0\n"
                     .as_slice(),
             ),
-            (2048, b"ping: replies=4/4 arp=ok drops=0\n".as_slice()),
-            (2176, b"ping: replies=0/4 arp=no drops=0\n".as_slice()),
+            (2048, b"ping: replies=4/4 arp=ok drops=0 timeout=0\n".as_slice()),
+            (2176, b"ping: replies=0/4 arp=no drops=0 timeout=0\n".as_slice()),
             (2304, b"kill net: status=265 restarted=1\n".as_slice()),
             (2432, b"udp: waiting port=7777 echoes=4\n".as_slice()),
-            (2560, b"udp: echoes=0/4 drops=0\n".as_slice()),
+            (2560, b"udp: echoes=0/4 drops=0 timeout=0\n".as_slice()),
             // AD-08 svc net lifecycle replies.
             (2688, b"svc stop net: stopped\n".as_slice()),
             (2816, b"svc start net: running\n".as_slice()),
@@ -3384,7 +3388,13 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                 serial::write_str(key);
                 serial::write_dec_u64(value);
             }
-            serial::write_str(" features=mac retained=1\r\n");
+            serial::write_str(
+                if dev.link.source() == crate::net::LinkSource::ConfigStatus {
+                    " features=mac+status retained=1\r\n"
+                } else {
+                    " features=mac retained=1\r\n"
+                },
+            );
             if cfg!(zyros_demo) {
                 let (gateway_mac, rx_len) = match net_selftest(&mut dev) {
                     Ok(proof) => proof,
@@ -3409,6 +3419,14 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             dev
         }
     };
+    // NET-01 initial link state, recorded once in both
+    // NIC classes; later transitions record in the
+    // dispatcher poll with transitions>=1.
+    serial::write_str("[RT-NET-LINK] state=");
+    serial::write_str(if net_dev.link.up() { "up" } else { "down" });
+    serial::write_str(" source=");
+    serial::write_str(net_dev.link.source().as_str());
+    serial::write_str(" transitions=0 tick=0\r\n");
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_NET_BASE\r\n");
 
     // One queue: validation workers 1-4 then init id 5, or
@@ -3937,10 +3955,6 @@ pub(super) fn run_production<S: MemoryRegionSource>(
                         IMAGE_WAITER => (
                             zyros_waiter_blob_start as *const () as u64,
                             zyros_waiter_blob_end as *const () as u64,
-                        ),
-                        IMAGE_NET => (
-                            zyros_net_blob_start as *const () as u64,
-                            zyros_net_blob_end as *const () as u64,
                         ),
                         _ => (
                             zyros_child_fault_blob_start as *const () as u64,
@@ -4555,6 +4569,12 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             quota_net_rx_drops: context.quotas.net_rx_drops(),
             quota_child_rejects: context.quotas.child_rejects(),
             quota_log_drops: context.quotas.console_log_drops() + serial::log_quota_drops(),
+            net_rx_ring_drops: context.net_dev.rx_ring_drops(),
+            net_rx_queued: net_rx_queued_len(&context.net_dev) as u64,
+            net_tx_full_drops: context.net_dev.tx_full_drops,
+            net_tx_link_drops: context.net_dev.tx_link_drops,
+            net_link_up: u64::from(context.net_dev.link.up()),
+            net_link_transitions: context.net_dev.link.transitions(),
             io_timeouts: context.io_tracker.timeouts(),
             io_last_success_tick: context.io_tracker.last_success_any_tick(),
             phase_tick: [

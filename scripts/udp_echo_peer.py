@@ -56,10 +56,19 @@ def wait_ready(serial_log, session, deadline):
     return False
 
 
-def run_session(sock, port, session, deadline):
+def run_session(sock, port, session, deadline, burst=False):
+    if burst:
+        # NET-01 (ADR-112) multi-frame burst: all eight
+        # datagrams back-to-back, then the four echoes
+        # in sequence order. The kernel RX ring queues
+        # the burst; netsvc drains it in FIFO order.
+        for seq in range(1, 5):
+            sock.send(payload(seq, malformed=True))
+            sock.send(payload(seq))
     for seq in range(1, 5):
-        sock.send(payload(seq, malformed=True))
-        sock.send(payload(seq))
+        if not burst:
+            sock.send(payload(seq, malformed=True))
+            sock.send(payload(seq))
         sock.settimeout(max(0.1, deadline - time.monotonic()))
         try:
             data, addr = sock.recvfrom(2048)
@@ -83,6 +92,8 @@ def main():
     parser.add_argument("--port", type=int, default=17777)
     parser.add_argument("--sessions", type=int, default=2)
     parser.add_argument("--timeout", type=float, default=25.0)
+    parser.add_argument("--burst", action="store_true",
+                        help="send all datagrams back-to-back (NET-01)")
     args = parser.parse_args()
     deadline = time.monotonic() + args.timeout
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -95,7 +106,7 @@ def main():
                       "line timeout", file=sys.stderr)
                 return 1
             if not run_session(sock, args.port, session,
-                               deadline):
+                               deadline, burst=args.burst):
                 return 1
     print(f"[UDP-PEER] sessions={args.sessions} "
           "echoes=4/4 byte_exact=1")

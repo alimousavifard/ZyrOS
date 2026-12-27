@@ -522,11 +522,11 @@
       "id": "unified-dispatcher-context",
       "symbol_suffix": "::unified_guest::CONTEXT",
       "category": "architecture_core",
-      "purpose": "Unified kernel+user dispatcher context (NV-01): entity table, user frames/roots, spawn table, NV-03 IPC channel queues, console line discipline, NV-04 ELF load/reject counters, NV-05 supervisor state, NV-06 operator/power state, NV-07 storage state/device/queue, NV-08 node identity/health state, NW-02 virtio-net device/frame-pipe state (incl. buffer ownership pool) and NW-03 blocking net-recv park state, AD-05 persistent-runtime progress/watchdog state and PERF-04/05 storage I/O deadline tracker, phase accounting and per-service progress ticks, PERF-08 frame-reuse/zeroing counters, PERF-09 batch-RX held queue/counters and AD-08 per-service lifecycle state (desired state, failure class, control accounting), FIX-02 storage mount state (mount class, unsupported-slot count) STB-02 contained-events counter and RES-01 quota state (per-principal CPU window accounting, storage/net/log window counters, child rejects; IPC messages carry service+generation attribution) and SVC-01 lifecycle state (per-service stop deadline/escalation flag, killed-blocked breakdown counters).",
+      "purpose": "Unified kernel+user dispatcher context (NV-01): entity table, user frames/roots, spawn table, NV-03 IPC channel queues, console line discipline, NV-04 ELF load/reject counters, NV-05 supervisor state, NV-06 operator/power state, NV-07 storage state/device/queue, NV-08 node identity/health state, NW-02 virtio-net device/frame-pipe state (incl. buffer ownership pool) and NW-03 blocking net-recv park state, AD-05 persistent-runtime progress/watchdog state and PERF-04/05 storage I/O deadline tracker, phase accounting and per-service progress ticks, PERF-08 frame-reuse/zeroing counters, PERF-09 batch-RX counters, NET-01 link state (source/transitions/poll tick) and TX drop class counters (the RX ring itself is the separate net-rx-ring workspace) and AD-08 per-service lifecycle state (desired state, failure class, control accounting), FIX-02 storage mount state (mount class, unsupported-slot count) STB-02 contained-events counter and RES-01 quota state (per-principal CPU window accounting, storage/net/log window counters, child rejects; IPC messages carry service+generation attribution) and SVC-01 lifecycle state (per-service stop deadline/escalation flag, killed-blocked breakdown counters).",
       "lifecycle": "Installed before the first dispatch; retained permanently in production, borrowed only inside the isolated unified-sched profile.",
       "criticality": "safety-critical",
       "review_priority": "P2",
-      "expected_size_bytes": 9928,
+      "expected_size_bytes": 9920,
       "optimization_hypothesis": "No reduction proposed; size is bounded by fixed entity/channel geometry (12 entities, 4 channels x depth 4 x 128-byte frames).",
       "safety_constraints": [
         "Single-BSP serialized access only; never share across dispatch contexts.",
@@ -563,6 +563,31 @@
       "occupancy_status": "unknown",
       "occupancy_notes": "Drain/suppression counters are reported in [RT-PERF]; no per-object live occupancy counter.",
       "excluded_features": []
+    },
+    {
+      "id": "net-rx-ring",
+      "symbol_suffix": "::drivers::virtio::net::RX_RING",
+      "category": "architecture_core",
+      "purpose": "Bounded kernel RX ring (NET-01, ADR-112): 16 frames x 1514 bytes plus lengths/counters; the dispatcher harvests virtio-net completions into it whether or not netsvc is parked, reposting DMA buffers in the same drain; ring-full frames drop classed (rx-ring-full).",
+      "lifecycle": "Static for the whole boot; reset at virtio-net bring-up, harvested/delivered serialized in the dispatcher with IF clear.",
+      "criticality": "safety-critical",
+      "review_priority": "P2",
+      "expected_size_bytes": 24304,
+      "optimization_hypothesis": "No reduction proposed; 16 frames bounds burst absorption at twice the 8-buffer DMA pool while keeping the workspace fixed.",
+      "safety_constraints": [
+        "Single-BSP serialized access only; harvest and delivery never overlap.",
+        "A full ring drops classed and counted; the oldest frame is never overwritten."
+      ],
+      "notes": "Added in NET-01 (ADR-112) as its own static because the dispatcher context is constructed by value on the boot stack; registered in the same package (GATE-01 lesson). The drivers module is cfg(zyros_unified), so the isolated buddy/irq/pm-clock profiles compile it out, exactly like unified-dispatcher-context.",
+      "owner": "drivers::virtio::net",
+      "alignment_bytes": 8,
+      "occupancy_status": "unknown",
+      "occupancy_notes": "Queue depth, held maximum and ring-full drops are reported in [RT-PERF] (net_rx_queued/net_rx_held_max/net_rx_ring_drops).",
+      "excluded_features": [
+        "qemu-buddy-page-table-test",
+        "qemu-irq-entry-test",
+        "qemu-pm-clock-test"
+      ]
     }
   ]
 }

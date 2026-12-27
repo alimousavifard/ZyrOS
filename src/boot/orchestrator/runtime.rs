@@ -694,7 +694,34 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
             || snapshot.dispatcher_ticks != 0
             || snapshot.irq_ticks != 0
         {
-            fail("accounting", classified);
+            // Classed detail: classified ticks plus
+            // 10000 per failed sub-identity bit.
+            let mut mask = 0u64;
+            if spurious != 0 {
+                mask |= 1;
+            }
+            if VALIDATION && ticks >= crate::runtime::TICK_CAP {
+                mask |= 2;
+            }
+            if eois != ticks {
+                mask |= 4;
+            }
+            if isr_evidence != ticks {
+                mask |= 8;
+            }
+            if need_resched != 0 {
+                mask |= 16;
+            }
+            if classified != ticks {
+                mask |= 32;
+            }
+            if snapshot.dispatcher_ticks != 0 {
+                mask |= 64;
+            }
+            if snapshot.irq_ticks != 0 {
+                mask |= 128;
+            }
+            fail("accounting", classified + 10000 * mask);
         }
     }
     for (class, count) in [
@@ -964,6 +991,14 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         (" quota_net_rx_drops=", snapshot.quota_net_rx_drops),
         (" quota_child_rejects=", snapshot.quota_child_rejects),
         (" quota_log_drops=", snapshot.quota_log_drops),
+        // NET-01 (ADR-112): independent-RX ring and
+        // link/backpressure accounting, append-only.
+        (" net_rx_ring_drops=", snapshot.net_rx_ring_drops),
+        (" net_rx_queued=", snapshot.net_rx_queued),
+        (" net_tx_full_drops=", snapshot.net_tx_full_drops),
+        (" net_tx_link_drops=", snapshot.net_tx_link_drops),
+        (" net_link_up=", snapshot.net_link_up),
+        (" net_link_transitions=", snapshot.net_link_transitions),
     ] {
         serial::write_str(key);
         serial::write_dec_u64(value);

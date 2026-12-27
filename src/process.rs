@@ -355,6 +355,30 @@ pub const SYS_NET_MAC: u64 = abi::SYS_NET_MAC;
 /// that is not running.
 #[allow(dead_code)]
 pub const SYS_SVC_CONTROL: u64 = abi::SYS_SVC_CONTROL;
+/// Syscall number (ABI v0.12 append, NET-01): net_info
+/// (rdi = selector) -> value. Grant-gated like the
+/// frame pipe (init may also call it): link state,
+/// tick clock for overall operator-command deadlines,
+/// and classed RX-ring/TX-full backpressure counters.
+/// Unknown selector -EINVAL, no grant -EPERM.
+#[allow(dead_code)]
+pub const SYS_NET_INFO: u64 = abi::SYS_NET_INFO;
+#[allow(dead_code)]
+pub const NET_INFO_LINK: u64 = abi::NET_INFO_LINK;
+#[allow(dead_code)]
+pub const NET_INFO_TICK: u64 = abi::NET_INFO_TICK;
+#[allow(dead_code)]
+pub const NET_INFO_RX_QUEUED: u64 = abi::NET_INFO_RX_QUEUED;
+#[allow(dead_code)]
+pub const NET_INFO_RX_RING_DROPS: u64 = abi::NET_INFO_RX_RING_DROPS;
+#[allow(dead_code)]
+pub const NET_INFO_TX_FULL_DROPS: u64 = abi::NET_INFO_TX_FULL_DROPS;
+#[allow(dead_code)]
+pub const NET_INFO_LINK_TRANSITIONS: u64 = abi::NET_INFO_LINK_TRANSITIONS;
+/// Overall operator net-command deadline expired
+/// (NET-01 classed reply errno).
+#[allow(dead_code)]
+pub const ETIMEDOUT: i64 = abi::ETIMEDOUT;
 #[allow(dead_code)]
 pub const SVC_CONTROL_START: u64 = abi::SVC_CONTROL_START;
 #[allow(dead_code)]
@@ -3237,7 +3261,8 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         backoff_ticks: 2,
         heartbeat: false,
         validation_only: false,
-        frame_quota: 10,
+        // NET-01: Rust ELF image (multi-page), like oksvc.
+        frame_quota: 16,
         ipc_quota: 4,
         depends_on: 0,
         heartbeat_window_ticks: 0,

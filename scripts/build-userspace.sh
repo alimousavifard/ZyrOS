@@ -3,7 +3,8 @@
 # AD-07 (ADR-099): build the independent userspace workspace
 # as static multi-page ELF64 images. The kernel build
 # (build.rs) runs the same cargo invocation and embeds the
-# hello image; this script is the standalone entry point.
+# hello/oksvc/netsvc images; this script is the
+# standalone entry point.
 #
 # RUSTFLAGS is set explicitly because the repository-root
 # .cargo/config.toml carries kernel-only rustflags (kernel
@@ -26,4 +27,4 @@ RUSTFLAGS="-C relocation-model=static -C code-model=small -C no-redzone=yes" \
   --target x86_64-unknown-none
 
 echo
-echo "Userspace built: userspace/target/x86_64-unknown-none/release/zyros-hello"
+echo "Userspace built: zyros-hello, zyros-oksvc, zyros-netsvc (userspace/target/x86_64-unknown-none/release/)"

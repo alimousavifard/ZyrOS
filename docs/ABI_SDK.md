@@ -1,7 +1,7 @@
 # ZyrOS ABI & SDK (AD-09)
 
-The user/kernel contract is **frozen at ABI v0.11**
-(ADR-107). The single source of truth is the
+The user/kernel contract is **frozen at ABI v0.12**
+(ADR-107, appended by ADR-112). The single source of truth is the
 `zyros-abi` crate (`crates/zyros-abi`): the kernel and
 every ring-3 program compile against the same
 constants, so the two sides cannot drift.
@@ -35,7 +35,8 @@ rdi/rsi/rdx = arguments, rax = result. Failures
 return `-errno` with the frozen errno values
 (`EPERM` 1, `ENOENT` 2, `ESRCH` 3, `ECHILD` 10,
 `EAGAIN` 11, `ENOMEM` 12, `EFAULT` 14, `EBUSY` 16,
-`EINVAL` 22, `EPIPE` 32, `ENOSYS` 38). Pointer
+`EINVAL` 22, `EPIPE` 32, `ENOSYS` 38,
+`ETIMEDOUT` 110). Pointer
 arguments are copy-in/out through writable NX leaves
 only: a message in rodata is rejected, so copy
 constants into a RW buffer first. IPC messages are at
@@ -65,6 +66,7 @@ by per-process grants (`CHAN_CONSOLE_OUT` 0,
 | 17 | `net_status` | rdi = version, rsi = selector |
 | 18 | `net_mac` | grant-gated |
 | 19 | `svc_control` | rdi = op, rsi = service id (init) |
+| 20 | `net_info` | rdi = selector (link/tick/queues/drops), grant-gated |
 
 Init-only syscalls refuse other callers with
 `-EPERM`; grants refuse ungranted channels and the
@@ -107,9 +109,10 @@ pub extern "C" fn _start(pid: u64, magic: u64) -> ! {
 ```
 
 Wrappers today: `exit`, `getpid`, `write_console`,
-`yield_now`, `sleep`, `send`, `recv`,
+`yield_now`, `sleep`, `send`, `recv`, `net_send`,
+`net_recv`, `net_mac`, `net_info` (NET-01),
 `verify_entry`, plus `raw_syscall` for numbers
 without a wrapper yet and `Error::decode` for the
-`-errno` convention. `userspace/hello` and
-`userspace/oksvc` are the living examples; both run
-entirely on the SDK with unchanged syscall totals.
+`-errno` convention. `userspace/hello`,
+`userspace/oksvc` and `userspace/netsvc` are the
+living examples; all run entirely on the SDK.

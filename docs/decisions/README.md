@@ -106,6 +106,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [108](ADR-108-fix-stability-storage-spawn-health.md) | Stability verdict, storage mount states, transactional spawn, health width | FIX-01..04 accepted (merged `bc04e35`, 34 profiles, version 0.2.0) |
 | [109](ADR-109-stability-suites-error-classification.md) | Stability suites (boot-loop/idle/mixed/churn) and error classification with contained blast radius | STB-01+02 accepted (merged `ac7f0bd`, 34 profiles, version 0.2.0) |
 | [110](ADR-110-resource-quotas.md) | Complete resource quotas: CPU budget throttle, IPC service+generation accounting, storage/net/child/log quotas | RES-01 accepted (merged `36098f6`, 34 profiles, version 0.2.0) |
-| [111](ADR-111-service-lifecycle-complete.md) | Complete service lifecycle: production heartbeat service, stop timeout + escalation, exponential backoff cap, dependency restart refusal, operator commands all services, shutdown order | SVC-01 candidate pending exact-commit CI |
+| [111](ADR-111-service-lifecycle-complete.md) | Complete service lifecycle: production heartbeat service, stop timeout + escalation, exponential backoff cap, dependency restart refusal, operator commands all services, shutdown order | SVC-01 accepted (merged `b688f8a`, 34 profiles, version 0.2.0) |
+| [112](ADR-112-net-independent-rx-deadlines-link-rust-netsvc.md) | Independent RX ring with classed backpressure, overall ping/udp deadlines (ETIMEDOUT), virtio link state/reconnect, Rust netsvc, ABI v0.12 net_info | NET-01 candidate pending exact-commit CI |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.

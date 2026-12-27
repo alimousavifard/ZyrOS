@@ -78,11 +78,13 @@ use crate::process::{
     EAGAIN, EBUSY, ECHILD, EFAULT, EINVAL, ENOENT, ENOMEM, ENOSYS, EPERM, EPIPE, ESRCH,
     EXPECTED_BLOCKER_MASK, EXPECTED_EXIT_CODE, EXTRA_VA, GRANT_NET, GUARD_VA, IMAGE_CONSOLE,
     IMAGE_HELLO, IMAGE_NET, IMAGE_PING, IMAGE_PONG, IMAGE_SVC_OK, IMAGE_WAITER, IPC_MSG_BYTES,
-    KILL_SIGNAL, POWER_REBOOT, POWER_SHUTDOWN, PREEMPT_MIN, PROCESS_FRAME_QUOTA, QUANTUM_TICKS,
-    SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP, STORE_READ_NOTE, STORE_WRITE_NOTE, SYS_EXIT,
-    SYS_GETPID, SYS_KILL, SYS_NET_MAC, SYS_NET_RECV, SYS_NET_SEND, SYS_NET_STATUS, SYS_NODE,
-    SYS_OPCMD, SYS_POWER, SYS_RECV, SYS_SEND, SYS_SLEEP, SYS_SPAWN, SYS_STORE, SYS_SVC_CONTROL,
-    SYS_SVC_STATUS, SYS_WAIT, SYS_WRITE, SYS_YIELD, WAIT_KILL_BASE, WINDOW_BASE, WINDOW_END,
+    KILL_SIGNAL, NET_INFO_LINK, NET_INFO_LINK_TRANSITIONS, NET_INFO_RX_QUEUED,
+    NET_INFO_RX_RING_DROPS, NET_INFO_TICK, NET_INFO_TX_FULL_DROPS, POWER_REBOOT, POWER_SHUTDOWN,
+    PREEMPT_MIN, PROCESS_FRAME_QUOTA, QUANTUM_TICKS, SLEEP_MAX_TICKS, STACK_BASE, STACK_TOP,
+    STORE_READ_NOTE, STORE_WRITE_NOTE, SYS_EXIT, SYS_GETPID, SYS_KILL, SYS_NET_INFO, SYS_NET_MAC,
+    SYS_NET_RECV, SYS_NET_SEND, SYS_NET_STATUS, SYS_NODE, SYS_OPCMD, SYS_POWER, SYS_RECV, SYS_SEND,
+    SYS_SLEEP, SYS_SPAWN, SYS_STORE, SYS_SVC_CONTROL, SYS_SVC_STATUS, SYS_WAIT, SYS_WRITE,
+    SYS_YIELD, WAIT_KILL_BASE, WINDOW_BASE, WINDOW_END,
 };
 
 const PAGE_BYTES: u64 = 4096;
@@ -102,6 +104,16 @@ static HELLO_ELF: &[u8] = include_bytes!(env!("ZYROS_HELLO_ELF"));
 #[cfg(zyros_runtime)]
 static OKSVC_ELF: &[u8] = include_bytes!(env!("ZYROS_OKSVC_ELF"));
 
+/// NET-01 (ADR-112): netsvc migrated from the
+/// hand-laid NW-03/NW-04 blob to the Rust
+/// `userspace/netsvc` program. Image id 10, the
+/// supervisor entry, grants and IPC/wire formats are
+/// unchanged (plus the appended timeout/link reply
+/// bits); only the image bytes are now a compiled ELF
+/// resolved through the same loader path as hello.
+#[cfg(zyros_runtime)]
+static NETSVC_ELF: &[u8] = include_bytes!(env!("ZYROS_NETSVC_ELF"));
+
 /// ELF bytes for an image id: the built Rust program plus
 /// the process model's embedded fixtures.
 #[cfg(zyros_runtime)]
@@ -109,6 +121,7 @@ pub(super) fn image_elf_bytes(image: u64) -> Option<&'static [u8]> {
     match image {
         IMAGE_HELLO => Some(HELLO_ELF),
         IMAGE_SVC_OK => Some(OKSVC_ELF),
+        IMAGE_NET => Some(NETSVC_ELF),
         _ => elf_image_bytes(image),
     }
 }
@@ -278,10 +291,6 @@ extern "C" {
     fn zyros_waiter_blob_start();
     #[cfg(zyros_runtime)]
     fn zyros_waiter_blob_end();
-    #[cfg(zyros_runtime)]
-    fn zyros_net_blob_start();
-    #[cfg(zyros_runtime)]
-    fn zyros_net_blob_end();
     #[cfg(zyros_runtime)]
     fn zyros_init_blob_end();
     fn zyros_uproc_enter(args: *const EnterArgs) -> u64;

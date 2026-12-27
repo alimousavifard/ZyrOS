@@ -1332,6 +1332,265 @@ impl BufferPool {
     }
 }
 
+/// NET-01 (ADR-112) kernel RX ring capacity, in frames.
+/// The dispatcher harvests device completions into this
+/// ring on every pass whether or not the net service is
+/// parked in `net_recv`, so inbound frames are never
+/// stranded in DMA buffers waiting for a waiter and a
+/// burst larger than the 8 DMA buffers is absorbed up
+/// to this bound. Beyond it, frames are dropped
+/// classed (`rx-ring-full`) and counted; the DMA buffer
+/// is still reposted, so backpressure is explicit and
+/// the device queue never silently wedges.
+pub const RX_RING_FRAMES: usize = 16;
+/// NET-01 overall operator-command deadlines, in ticks
+/// (1 tick = 1 ms). A ping (ARP resolve plus four echo
+/// attempts) and a UDP echo session each carry one
+/// total bound across every frame wait, junk frame and
+/// retransmit; expiry is the classed ETIMEDOUT reply,
+/// never an indefinite wait. Per-wait caps stay the
+/// NW-03/NW-04 values (64 ping, 512 UDP).
+pub const PING_TOTAL_DEADLINE_TICKS: u64 = 512;
+pub const UDP_TOTAL_DEADLINE_TICKS: u64 = 1024;
+pub const PING_WAIT_CAP_TICKS: u64 = 64;
+pub const UDP_WAIT_CAP_TICKS: u64 = 512;
+/// Virtio-net feature bit for the config-space link
+/// status field (NET-01 negotiates it when offered;
+/// only MAC was negotiated before).
+pub const VIRTIO_NET_F_STATUS: u32 = 1 << 16;
+/// Config-space status bit: link up.
+pub const VIRTIO_NET_S_LINK_UP: u16 = 1;
+
+/// NET-01 bounded kernel RX ring: fixed slots, FIFO,
+/// exact enqueue/dequeue/drop accounting. `push`
+/// copies the frame out of its DMA buffer so the
+/// buffer can be reposted immediately; a full ring
+/// refuses with the drop counted, never overwriting
+/// the oldest frame (the service sees frames in wire
+/// order or a counted gap, never silent reordering).
+pub struct RxRing {
+    frames: [[u8; MAX_FRAME_BYTES]; RX_RING_FRAMES],
+    lens: [u16; RX_RING_FRAMES],
+    head: usize,
+    count: usize,
+    enqueued: u64,
+    dequeued: u64,
+    dropped_full: u64,
+    max_depth: u64,
+}
+
+impl Default for RxRing {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RxRing {
+    pub const fn new() -> Self {
+        Self {
+            frames: [[0; MAX_FRAME_BYTES]; RX_RING_FRAMES],
+            lens: [0; RX_RING_FRAMES],
+            head: 0,
+            count: 0,
+            enqueued: 0,
+            dequeued: 0,
+            dropped_full: 0,
+            max_depth: 0,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    pub fn is_full(&self) -> bool {
+        self.count >= RX_RING_FRAMES
+    }
+
+    /// Queue one harvested frame. `Err(())` is the
+    /// classed ring-full drop (counted here); an
+    /// oversize frame is likewise refused and counted,
+    /// never truncated into the ring.
+    pub fn push(&mut self, frame: &[u8]) -> Result<(), ()> {
+        if frame.len() > MAX_FRAME_BYTES || self.is_full() {
+            self.dropped_full += 1;
+            return Err(());
+        }
+        let tail = (self.head + self.count) % RX_RING_FRAMES;
+        self.frames[tail][..frame.len()].copy_from_slice(frame);
+        self.lens[tail] = frame.len() as u16;
+        self.count += 1;
+        self.enqueued += 1;
+        if self.count as u64 > self.max_depth {
+            self.max_depth = self.count as u64;
+        }
+        Ok(())
+    }
+
+    /// Oldest queued frame without consuming it.
+    pub fn peek(&self) -> Option<&[u8]> {
+        if self.count == 0 {
+            return None;
+        }
+        Some(&self.frames[self.head][..self.lens[self.head] as usize])
+    }
+
+    /// Consume the oldest frame after delivery (or a
+    /// classed quota drop at delivery). Returns its
+    /// length.
+    pub fn pop(&mut self) -> Option<usize> {
+        if self.count == 0 {
+            return None;
+        }
+        let len = self.lens[self.head] as usize;
+        self.lens[self.head] = 0;
+        self.head = (self.head + 1) % RX_RING_FRAMES;
+        self.count -= 1;
+        self.dequeued += 1;
+        Some(len)
+    }
+
+    pub fn enqueued(&self) -> u64 {
+        self.enqueued
+    }
+
+    pub fn dequeued(&self) -> u64 {
+        self.dequeued
+    }
+
+    pub fn dropped_full(&self) -> u64 {
+        self.dropped_full
+    }
+
+    pub fn max_depth(&self) -> u64 {
+        self.max_depth
+    }
+}
+
+/// NET-01 overall operation deadline: one total bound
+/// for an operator net command, shared by every frame
+/// wait inside it. `wait_cap` is what a single
+/// `net_recv` may block for: the per-wait cap, shrunk
+/// to the remaining total, and zero once the total has
+/// expired (the caller then replies ETIMEDOUT instead
+/// of waiting again). Junk frames and retransmits
+/// consume the same budget; nothing resets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpDeadline {
+    start_tick: u64,
+    total_ticks: u64,
+}
+
+impl OpDeadline {
+    pub const fn new(start_tick: u64, total_ticks: u64) -> Self {
+        Self {
+            start_tick,
+            total_ticks,
+        }
+    }
+
+    pub fn deadline_tick(&self) -> u64 {
+        self.start_tick.saturating_add(self.total_ticks)
+    }
+
+    pub fn remaining(&self, now: u64) -> u64 {
+        self.deadline_tick().saturating_sub(now)
+    }
+
+    pub fn expired(&self, now: u64) -> bool {
+        self.remaining(now) == 0
+    }
+
+    /// Ticks one frame wait may block at `now`: at most
+    /// `per_wait_cap`, at most the remaining total, and
+    /// never above the ABI net_recv bound.
+    pub fn wait_cap(&self, now: u64, per_wait_cap: u64) -> u64 {
+        per_wait_cap
+            .min(self.remaining(now))
+            .min(UDP_WAIT_CAP_TICKS)
+    }
+}
+
+/// NET-01 link state: tracked from the virtio config
+/// status field when F_STATUS was negotiated, else
+/// assumed up while the device is present (the honest
+/// class is recorded with the state). Transitions are
+/// counted exactly once each; re-reading the same
+/// state is not a transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkSource {
+    /// No NIC: link is down by construction.
+    Absent,
+    /// Config-space status field (F_STATUS negotiated).
+    ConfigStatus,
+    /// Device present but F_STATUS not offered:
+    /// assumed up, never observed down.
+    AssumedUp,
+}
+
+impl LinkSource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Absent => "absent",
+            Self::ConfigStatus => "config-status",
+            Self::AssumedUp => "assumed-up",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkState {
+    up: bool,
+    source: LinkSource,
+    transitions: u64,
+}
+
+impl LinkState {
+    pub const fn absent() -> Self {
+        Self {
+            up: false,
+            source: LinkSource::Absent,
+            transitions: 0,
+        }
+    }
+
+    pub const fn present(source: LinkSource, up: bool) -> Self {
+        Self {
+            up,
+            source,
+            transitions: 0,
+        }
+    }
+
+    pub fn up(&self) -> bool {
+        self.up
+    }
+
+    pub fn source(&self) -> LinkSource {
+        self.source
+    }
+
+    pub fn transitions(&self) -> u64 {
+        self.transitions
+    }
+
+    /// Observe a freshly read link state. Returns true
+    /// exactly when this observation is a transition
+    /// (the caller records it once).
+    pub fn observe(&mut self, up: bool) -> bool {
+        if up == self.up {
+            return false;
+        }
+        self.up = up;
+        self.transitions += 1;
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1975,5 +2234,99 @@ mod tests {
         assert_eq!(VIRTIO_NET_HEADER_BYTES, 10);
         assert!(BUFFER_BYTES >= VIRTIO_NET_HEADER_BYTES + MAX_FRAME_BYTES);
         assert_eq!(VIRTIO_NET_F_MAC, 1 << 5);
+    }
+
+    #[test]
+    fn rx_ring_burst_fifo_and_backpressure() {
+        // NET-01 burst: more frames arrive in one burst
+        // than the DMA pool holds, with no waiter. The
+        // ring absorbs RX_RING_FRAMES in wire order;
+        // the rest are counted ring-full drops and the
+        // queued frames are never overwritten.
+        let mut ring = RxRing::new();
+        let burst = RX_RING_FRAMES + 5;
+        for seq in 0..burst {
+            let frame = [seq as u8; 60];
+            let result = ring.push(&frame);
+            if seq < RX_RING_FRAMES {
+                assert_eq!(result, Ok(()));
+            } else {
+                assert_eq!(result, Err(()));
+            }
+        }
+        assert!(ring.is_full());
+        assert_eq!(ring.len(), RX_RING_FRAMES);
+        assert_eq!(ring.enqueued(), RX_RING_FRAMES as u64);
+        assert_eq!(ring.dropped_full(), 5);
+        assert_eq!(ring.max_depth(), RX_RING_FRAMES as u64);
+        // Delivery is exact FIFO, then the ring accepts
+        // again (backpressure releases, wrap is exact).
+        for seq in 0..RX_RING_FRAMES {
+            assert_eq!(ring.peek().unwrap()[0], seq as u8);
+            assert_eq!(ring.pop(), Some(60));
+        }
+        assert!(ring.is_empty());
+        assert_eq!(ring.peek(), None);
+        assert_eq!(ring.pop(), None);
+        assert_eq!(ring.dequeued(), RX_RING_FRAMES as u64);
+        for cycle in 0..3u8 {
+            for seq in 0..RX_RING_FRAMES {
+                assert_eq!(ring.push(&[cycle * 16 + seq as u8; 42]), Ok(()));
+            }
+            for seq in 0..RX_RING_FRAMES {
+                assert_eq!(ring.peek().unwrap()[0], cycle * 16 + seq as u8);
+                assert_eq!(ring.pop(), Some(42));
+            }
+        }
+        // Oversize is a counted refusal, never truncated.
+        assert_eq!(ring.push(&[0u8; MAX_FRAME_BYTES + 1]), Err(()));
+        assert_eq!(ring.dropped_full(), 6);
+        assert!(ring.is_empty());
+    }
+
+    #[test]
+    fn op_deadline_total_bound_never_resets() {
+        // Ping: 512 total, 64 per wait. Junk frames at
+        // ticks 100/200/300 do not move the deadline;
+        // the wait cap shrinks to the remaining total
+        // and reaches zero exactly at expiry.
+        let ping = OpDeadline::new(1000, PING_TOTAL_DEADLINE_TICKS);
+        assert_eq!(ping.deadline_tick(), 1512);
+        assert_eq!(ping.wait_cap(1000, PING_WAIT_CAP_TICKS), 64);
+        assert_eq!(ping.wait_cap(1100, PING_WAIT_CAP_TICKS), 64);
+        assert_eq!(ping.wait_cap(1470, PING_WAIT_CAP_TICKS), 42);
+        assert!(!ping.expired(1511));
+        assert_eq!(ping.wait_cap(1511, PING_WAIT_CAP_TICKS), 1);
+        assert!(ping.expired(1512));
+        assert_eq!(ping.wait_cap(1512, PING_WAIT_CAP_TICKS), 0);
+        assert_eq!(ping.wait_cap(9999, PING_WAIT_CAP_TICKS), 0);
+        // UDP: 1024 total, per-wait cap is the ABI bound.
+        let udp = OpDeadline::new(0, UDP_TOTAL_DEADLINE_TICKS);
+        assert_eq!(udp.wait_cap(0, UDP_WAIT_CAP_TICKS), 512);
+        assert_eq!(udp.wait_cap(600, UDP_WAIT_CAP_TICKS), 424);
+        assert!(udp.expired(1024));
+        // A per-wait request above the ABI bound is
+        // clamped by the model (the syscall refuses it;
+        // the service never asks).
+        assert_eq!(udp.wait_cap(0, 4096), 512);
+    }
+
+    #[test]
+    fn link_state_transitions_counted_once() {
+        let mut link = LinkState::present(LinkSource::ConfigStatus, true);
+        assert!(link.up());
+        assert!(!link.observe(true));
+        assert_eq!(link.transitions(), 0);
+        assert!(link.observe(false));
+        assert!(!link.up());
+        assert!(!link.observe(false));
+        assert!(link.observe(true));
+        assert_eq!(link.transitions(), 2);
+        assert_eq!(link.source().as_str(), "config-status");
+        let absent = LinkState::absent();
+        assert!(!absent.up());
+        assert_eq!(absent.source().as_str(), "absent");
+        assert_eq!(VIRTIO_NET_F_STATUS, 1 << 16);
+        assert_eq!(VIRTIO_NET_S_LINK_UP, 1);
     }
 }

@@ -200,16 +200,19 @@ pub const PROD_WAIT_CALLS: u64 = 32;
 /// become 17 line batches; each removed message removes
 /// the console service's write resume and recv block
 /// (2 transitions), 772 - 2*136 = 500.
-pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 496;
+/// NET-01 (ADR-112): the Rust netsvc reads the tick
+/// through net_info for its overall ping/udp deadlines
+/// (status link query 1 + ping 2x6 + udp 2x9 = 31 extra
+/// resumes with a NIC; absent makes none).
+pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 527;
 /// Same total with the NIC absent (Node v0 demo still
 /// passes; the net service reports the absent class).
 pub const PROD_RESUMES_PLUS_WAIT_BLOCKS_ABSENT: u64 = 450;
-/// Total user syscalls in the production script through
-/// AD-07 with a NIC (init 169 + children 636, including
-/// the console service's recv/write pair per output
-/// message and netsvc frame syscalls).
+/// Total user syscalls in the production script with a
+/// NIC (NET-01 adds the 31 net_info tick/link queries
+/// counted above to the SVC-01 total of 528).
 #[allow(dead_code)]
-pub const PROD_SYSCALLS_TOTAL: u64 = 528;
+pub const PROD_SYSCALLS_TOTAL: u64 = 559;
 /// Total user syscalls with the NIC absent.
 #[allow(dead_code)]
 pub const PROD_SYSCALLS_TOTAL_ABSENT: u64 = 482;
@@ -2259,6 +2262,15 @@ pub struct ProdSnapshot {
     pub quota_net_rx_drops: u64,
     pub quota_child_rejects: u64,
     pub quota_log_drops: u64,
+    /// NET-01 (ADR-112) appended telemetry: RX ring
+    /// backpressure drops + queued depth, TX full/link
+    /// classed drops, link state/transitions.
+    pub net_rx_ring_drops: u64,
+    pub net_rx_queued: u64,
+    pub net_tx_full_drops: u64,
+    pub net_tx_link_drops: u64,
+    pub net_link_up: u64,
+    pub net_link_transitions: u64,
 }
 
 // PERF-10 (ADR-105): I/O-deadline and phase trackers live
@@ -2748,7 +2760,7 @@ mod tests {
                     exited += 1;
                 }
             } else if id > PROD_WORKERS + 1 {
-                // Children share 308 resumes, 26 blocking
+                // Children share 339 resumes (NET-01 +31 net_info), 26 blocking
                 // net_recv frame waits (NW-03/NW-04, present NIC),
                 // 3 IPC blocks (the operator-killed
                 // waiters and netsvc) and one period sleep
@@ -2759,7 +2771,7 @@ mod tests {
                     child_net_blocks += 1;
                     table.net_current(id).unwrap();
                     table.wake_net(id).unwrap();
-                } else if child_resumes < 308 {
+                } else if child_resumes < 339 {
                     child_resumes += 1;
                     table.syscall_resume(id).unwrap();
                 } else if table.killed_ipc_blocked() < 3 {
@@ -2789,7 +2801,8 @@ mod tests {
                 }
             } else if init_resumes < 159 {
                 // Init resumes/blocks 159 + child transitions
-                // 337 = 496 resumes/wait/ipc/net blocks
+                // 368 = 527 resumes/wait/ipc/net blocks
+                // (NET-01 net_info tick/link queries +31)
                 // (PERF-06 echo batching removed 272 console
                 // transitions from the child total)
                 // (present NIC); init resumes create the 32

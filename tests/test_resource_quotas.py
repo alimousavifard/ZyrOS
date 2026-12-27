@@ -97,13 +97,18 @@ class ResourceQuotaAuditTests(unittest.TestCase):
         runtime = read("src/boot/orchestrator/runtime.rs")
         perf = runtime[runtime.index('"[RT-PERF] mode="'):]
         fields = re.findall(r'" ([a-z_]+)=', perf[:perf.index('"\\r\\n"')])
-        self.assertEqual(fields[-9:], [
+        # NET-01 appends six net telemetry fields after
+        # the RES-01 quota fields (append-only).
+        self.assertEqual(fields[-15:], [
             "quota_cpu_ticks", "quota_cpu_throttled_skips",
             "quota_cpu_throttle_idles", "quota_ipc_rejects",
             "quota_storage_rejects", "quota_net_tx_rejects",
             "quota_net_rx_drops", "quota_child_rejects",
-            "quota_log_drops"])
-        self.assertEqual(fields[-10], "tx_reap_skips")
+            "quota_log_drops", "net_rx_ring_drops",
+            "net_rx_queued", "net_tx_full_drops",
+            "net_tx_link_drops", "net_link_up",
+            "net_link_transitions"])
+        self.assertEqual(fields[-16], "tx_reap_skips")
 
 
 if __name__ == "__main__":
