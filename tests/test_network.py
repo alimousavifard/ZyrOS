@@ -45,12 +45,12 @@ def absent_variant(serial):
         r"\[RT-PHASE\][^\n]*",
         "[RT-PHASE] mode=validation console_tick=100 "
         "net_first_rx_tick=0 store_write_tick=400 "
-        "shutdown_tick=550 console_ticks=100 net_ticks=0 "
-        "store_ticks=300 shutdown_ticks=150 "
+        "shutdown_tick=675 console_ticks=100 net_ticks=0 "
+        "store_ticks=300 shutdown_ticks=275 "
         "console_over_budget=0 net_over_budget=0 "
-        "store_over_budget=1 shutdown_over_budget=0 "
-        "net_present=0 net_wait_ticks=0 ticks=680 "
-        "kernel_ticks=680",
+        "store_over_budget=1 shutdown_over_budget=1 "
+        "net_present=0 net_wait_ticks=0 ticks=805 "
+        "kernel_ticks=805",
         serial)
     # PERF-09 absent class: batch-RX counters stay zero
     # without a NIC.
@@ -85,8 +85,8 @@ def absent_variant(serial):
          b"ping: replies=0/4 arp=no drops=0\n"),
         (b"udp: echoes=4/4 drops=4\n",
          b"udp: echoes=0/4 drops=0\n"),
-        (msg(0xD0, 29, bytes([1])), msg(0xD0, 29, bytes([0]))),
-        (msg(0xD0, 33, bytes([1])), msg(0xD0, 33, bytes([0]))),
+        (msg(0xD0, 28, bytes([1])), msg(0xD0, 28, bytes([0]))),
+        (msg(0xD0, 32, bytes([1])), msg(0xD0, 32, bytes([0]))),
         (bytes([0xE1, 1]) + bytes([0x52, 0x54, 0, 0x12, 0x34, 0x56]),
          bytes([0xE1, 0]) + bytes(6)),
         (msg(0xE2, 4, bytes([1, 0])), msg(0xE2, 0, bytes([0, 0]))),
@@ -107,11 +107,13 @@ def absent_variant(serial):
                             "dev=blk,com1,lapic,net0")
     for old_total, new_total in [
             ("net_blocks=26", "net_blocks=0"),
-            ("resumes=358", "resumes=338"),
-            ("dispatches=640", "dispatches=594"),
-            ("switches=1280", "switches=1188"),
-            ("trans_cc=254", "trans_cc=208"),
-            ("syscalls=533", "syscalls=487")]:
+            ("resumes=357", "resumes=317"),
+            ("wait_blocks=19", "wait_blocks=20"),
+            ("ipc_blocks=94", "ipc_blocks=113"),
+            ("dispatches=635", "dispatches=589"),
+            ("switches=1270", "switches=1178"),
+            ("trans_cc=249", "trans_cc=203"),
+            ("syscalls=528", "syscalls=482")]:
         assert old_total in serial, old_total
         serial = serial.replace(old_total, new_total)
     lines = []
@@ -182,8 +184,8 @@ class NetworkCheckerTests(unittest.TestCase):
             ("net_dma_frames=16", "net_dma_frames=0"),
             ("buddy_delta=116", "buddy_delta=110"),
             ("net_mac=2", "net_mac=1"),
-            ("[RT-NET-FRAME] pid=33 dir=rx len=74",
-             "[RT-NET-FRAME] pid=33 dir=rx len=73"),
+            ("[RT-NET-FRAME] pid=32 dir=rx len=74",
+             "[RT-NET-FRAME] pid=32 dir=rx len=73"),
             ("ping: replies=4/4", "ping: replies=3/4"),
             ("udp: echoes=4/4 drops=4", "udp: echoes=4/4 drops=3"),
             ("udp: waiting port=7777", "udp: waiting port=7778"),

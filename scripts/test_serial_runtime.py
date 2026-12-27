@@ -30,9 +30,19 @@ def main():
     root = Path(__file__).resolve().parents[1]
     build = root / "build"
     idle_seconds = float(os.environ.get("ZYROS_SERIAL_IDLE_SECONDS", "3"))
+    # SVC-01 lifecycle sequence after the AD-08 net
+    # lifecycle: oksvc stop (deadline escalation), start,
+    # restart; fault stop refused (validation-only);
+    # killsvc start, net stop/restart refused while the
+    # dependent runs (dependency order), killsvc stop
+    # (escalation); status; health. Shutdown then stops
+    # net (clean) and ok (escalation) in shutdown order.
     stage1 = (b"  write note sample  \rread note\rnet status\r"
               b"ping 10.0.2.2\rsvc restart net\rping 10.0.2.2\r"
-              b"svc stop net\rsvc stop net\rsvc start net\rhealth\r")
+              b"svc stop net\rsvc stop net\rsvc start net\r"
+              b"svc stop ok\rsvc start ok\rsvc restart ok\r"
+              b"svc stop fault\rsvc start kill\rsvc stop net\r"
+              b"svc restart net\rsvc stop kill\rstatus\rhealth\r")
     late = b"health\r"
     burst = b"help\r" * HELP_BURST + b"shutdown\r"
     commands = stage1 + late + burst
@@ -107,27 +117,58 @@ def main():
                 or not expected.issubset(results[0])
                 or evidence["ticks"] <= 1024
                 or evidence["dispatches"] <= 400
-                or output.count(b"source=serial ") != 11 + HELP_BURST + 1
+                or output.count(b"source=serial ") != 20 + HELP_BURST + 1
                 or output.count(health_marker) < 2
                 or output.count(b"commands: help health status") != HELP_BURST
                 or b"net: mac=00:00:00:00:00:00 ip=10.0.2.15 gw=10.0.2.2 present=0" not in output
                 or b"ping: replies=0/4 arp=no drops=0" not in output
                 or b"[RT-NET-FRAME]" in output
                 or b"[RT-SVC-START] svc=1 " in output
-                or b"[RT-SVC-START] svc=2 " in output
                 or b"[RT-SVC-START] svc=3 " in output
+                # SVC-01: oksvc is the production
+                # heartbeat service (boot + start + restart
+                # incarnations, each beating at least once).
+                or output.count(b"[RT-SVC-START] svc=2 name=oksvc ")
+                != 3
+                or output.count(b"[RT-SVC-HEARTBEAT] svc=2 ") < 3
+                or b"status: faultsvc=idle oksvc=running "
+                   b"oncesvc=idle netsvc=running killsvc=idle"
+                not in output
                 # AD-08 lifecycle: clean restart, stop,
                 # refused second stop, manual start.
                 or output.count(b"svc restart net: running") != 1
                 or output.count(b"svc stop net: stopped") != 1
                 or output.count(b"svc start net: running") != 1
-                or output.count(b"svc: error") != 1
+                # Refusals: second net stop, fault stop
+                # (validation-only), net stop + restart
+                # while killsvc depends on it.
+                or output.count(b"svc: error") != 4
+                or output.count(b"svc: ok") != 5
                 or output.count(b"[RT-SVC-CONTROL] svc=4 name=netsvc "
                                 b"op=restart state=stopping "
                                 b"desired=running result=ok") != 1
-                or output.count(b"failure_class=operator-restart") != 1
-                or output.count(b"failure_class=operator-stop") != 1
-                or output.count(b"result=refused") != 1
+                # Operator classes: net + ok restarts;
+                # net/ok/kill stops plus shutdown net/ok.
+                or output.count(b"failure_class=operator-restart") != 2
+                or output.count(b"failure_class=operator-stop") != 5
+                or output.count(b"result=refused") != 4
+                # Stop-deadline escalations: ok stop, ok
+                # restart, kill stop, shutdown ok stop.
+                or output.count(b"[RT-SVC-STOP-TIMEOUT] ") != 4
+                or output.count(b"mode=stop-timeout") != 4
+                or output.count(b"[RT-SVC-CONTROL] svc=2 name=oksvc "
+                                b"op=stop state=stopping "
+                                b"desired=stopped result=ok") != 2
+                or output.count(b"[RT-SVC-CONTROL] svc=5 name=killsvc "
+                                b"op=start") != 1
+                # Shutdown order: dependent first, then
+                # net, once, ok, fault, console last.
+                or not (output.index(b"[RT-POWER-STOP] step=1 svc=5 ")
+                        < output.index(b"[RT-POWER-STOP] step=2 svc=4 ")
+                        < output.index(b"[RT-POWER-STOP] step=3 svc=3 ")
+                        < output.index(b"[RT-POWER-STOP] step=4 svc=2 ")
+                        < output.index(b"[RT-POWER-STOP] step=5 svc=1 ")
+                        < output.index(b"[RT-POWER-STOP] step=7 svc=0 "))
                 or b"[RT-ELF-REJECT]" in output
                 or output.count(b"[RT-PERF] mode=production ") != 1
                 or not all(any(line.startswith(prefix)
@@ -136,7 +177,8 @@ def main():
                            for prefix in (b"[RT-STORE-WRITE] ", b"[RT-STORE-READ] result=ok "))
                 or b"ZYROS_DEBUG_EXIT" not in (Path(tmp) / "debug").read_bytes()):
             raise SystemExit(f"Serial input regression (exit {code}), see {log}")
-        print("Serial production passed: write/read/net/ping/health, "
+        print("Serial production passed: write/read/net/ping, "
+              "SVC-01 ok/kill lifecycle + dependency refusals, health, "
               f"{idle_seconds:g}s idle, late health, {HELP_BURST}-help burst, "
               f"clean shutdown; ticks={evidence['ticks']} "
               f"dispatches={evidence['dispatches']} "

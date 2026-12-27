@@ -125,13 +125,16 @@ pub const PROD_WORKER_WORK_UNITS: u64 = 6_000_000;
 /// resumes, exit(0).
 pub const PROD_INIT_YIELDS: u64 = 1;
 /// Init sleeps (and wakes): GATE-02b sleep(32), the NV-05
-/// supervision backoffs (faultsvc 4+4, oksvc 2, killsvc 2)
-/// and the NW-03 netsvc restart backoff (2).
+/// supervision backoffs (faultsvc exponential 4+8,
+/// killsvc 2), the SVC-01 oksvc heartbeat settle sleep
+/// (64, so the boot heartbeat lands before the exact
+/// status words are pinned) and the NW-03 netsvc
+/// restart backoff (2).
 pub const PROD_INIT_SLEEPS: u64 = 6;
 /// Init GATE-02b sleep request in ticks.
 pub const PROD_INIT_SLEEP_TICKS: u64 = 32;
-/// Total init sleep request: 32 + backoff 4 + 4 + 2 (NV-05).
-pub const PROD_INIT_SLEEP_REQUESTED: u64 = PROD_INIT_SLEEP_TICKS + 4 + 4 + 2 + 2 + 2;
+/// Total init sleep request: 32 + 4 + 8 + 64 + 2 + 2.
+pub const PROD_INIT_SLEEP_REQUESTED: u64 = PROD_INIT_SLEEP_TICKS + 4 + 8 + 64 + 2 + 2;
 /// Resumable init syscalls: getpid, banner write, -EFAULT
 /// write probe, -ENOSYS probe.
 #[allow(dead_code)]
@@ -160,16 +163,18 @@ pub const PROD_RESUMES_TOTAL: u64 = 4;
 /// spawn (-ENOMEM), the Rust hello spawn and its wait:
 /// 169 init syscalls.
 #[allow(dead_code)]
-pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 169;
-/// Children spawned in the production script (through AD-07).
-pub const PROD_CHILDREN: u64 = 32;
-/// Spawn attempts (32 ok + unknown + at-cap + malformed ELF
+pub const PROD_INIT_SYSCALLS_TOTAL: u64 = 167;
+/// Children spawned in the production script (SVC-01:
+/// oksvc starts once and stays running, so one fewer
+/// child than the AD-07 script).
+pub const PROD_CHILDREN: u64 = 31;
+/// Spawn attempts (31 ok + unknown + at-cap + malformed ELF
 /// + over-quota ELF + 2 supervised refusals).
 #[allow(dead_code)]
-pub const PROD_SPAWN_ATTEMPTS: u64 = 38;
-/// Wait calls (32 reaping + one -ECHILD probe).
+pub const PROD_SPAWN_ATTEMPTS: u64 = 37;
+/// Wait calls (31 reaping + one -ECHILD probe).
 #[allow(dead_code)]
-pub const PROD_WAIT_CALLS: u64 = 33;
+pub const PROD_WAIT_CALLS: u64 = 32;
 /// Resumable-syscall + wait/ipc-block transitions across
 /// init and children; each blocking wait/recv/opcmd counted
 /// instead of its resume. NV-06 adds 28 (six opcmd blocks,
@@ -195,35 +200,43 @@ pub const PROD_WAIT_CALLS: u64 = 33;
 /// become 17 line batches; each removed message removes
 /// the console service's write resume and recv block
 /// (2 transitions), 772 - 2*136 = 500.
-pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 500;
+pub const PROD_RESUMES_PLUS_WAIT_BLOCKS: u64 = 496;
 /// Same total with the NIC absent (Node v0 demo still
 /// passes; the net service reports the absent class).
-pub const PROD_RESUMES_PLUS_WAIT_BLOCKS_ABSENT: u64 = 454;
+pub const PROD_RESUMES_PLUS_WAIT_BLOCKS_ABSENT: u64 = 450;
 /// Total user syscalls in the production script through
 /// AD-07 with a NIC (init 169 + children 636, including
 /// the console service's recv/write pair per output
 /// message and netsvc frame syscalls).
 #[allow(dead_code)]
-pub const PROD_SYSCALLS_TOTAL: u64 = 533;
+pub const PROD_SYSCALLS_TOTAL: u64 = 528;
 /// Total user syscalls with the NIC absent.
 #[allow(dead_code)]
-pub const PROD_SYSCALLS_TOTAL_ABSENT: u64 = 487;
-/// Entity exits: 4 workers + init + 32 children (fault kills
+pub const PROD_SYSCALLS_TOTAL_ABSENT: u64 = 482;
+/// Entity exits: 4 workers + init + 31 children (fault kills
 /// and the operator kills count as exit transitions; the
 /// operator kills terminate non-running entities, so the
 /// dispatch-end identity subtracts `killed_nonrunning`).
-pub const PROD_EXITS_TOTAL: u64 = 37;
+pub const PROD_EXITS_TOTAL: u64 = 36;
 /// Exact production yield total across all five entities.
 pub const PROD_YIELDS_TOTAL: u64 = PROD_WORKERS * PROD_WORKER_YIELDS + PROD_INIT_YIELDS;
-/// Exact production sleep/wake total across all five entities.
+/// Exact production sleep/wake total over the entities
+/// still live at the audit (workers + init; reaped
+/// children, including the heartbeat service's period
+/// sleep, are excluded from the live sums).
 pub const PROD_SLEEPS_TOTAL: u64 = PROD_WORKERS * PROD_WORKER_SLEEPS + PROD_INIT_SLEEPS;
+/// Sleep switches including oksvc's one period sleep
+/// (SVC-01): the dispatch-end identity counts every
+/// sleep switch, even a reaped child's.
+pub const PROD_SLEEP_SWITCHES_TOTAL: u64 = PROD_SLEEPS_TOTAL + 1;
 /// Production worker sleep duration: schedpol `4 * id` ticks,
 /// twice per worker (ids 1..=4).
 pub const fn prod_worker_sleep_ticks(id: u64) -> u64 {
     4 * id
 }
-/// Exact requested sleep ticks in production: workers
-/// 2*(4+8+12+16)=80 plus init 42 (32 + NV-05 backoffs).
+/// Exact requested sleep ticks in production (live
+/// entities at the audit): workers 2*(4+8+12+16)=80
+/// plus init 112.
 pub const PROD_SLEEP_REQUESTED_TOTAL: u64 = 2
     * (prod_worker_sleep_ticks(1)
         + prod_worker_sleep_ticks(2)
@@ -423,6 +436,15 @@ pub struct UnifiedTable {
     net_switches: u64,
     net_wakes: u64,
     killed_nonrunning: u64,
+    /// SVC-01: killed-nonrunning breakdown by the block
+    /// the entity was in, so each wake identity stays
+    /// exact when a stop-timeout escalation kills a
+    /// sleep-blocked heartbeat service or a net-blocked
+    /// netsvc instead of only IPC-blocked waiters.
+    killed_ipc_blocked: u64,
+    killed_net_blocked: u64,
+    killed_wait_blocked: u64,
+    killed_sleep_blocked: u64,
     // Tick classification counters.
     kernel_worker_ticks: u64,
     user_quantum_ticks: u64,
@@ -526,6 +548,10 @@ impl UnifiedTable {
             net_switches: 0,
             net_wakes: 0,
             killed_nonrunning: 0,
+            killed_ipc_blocked: 0,
+            killed_net_blocked: 0,
+            killed_wait_blocked: 0,
+            killed_sleep_blocked: 0,
             kernel_worker_ticks: 0,
             user_quantum_ticks: 0,
             user_preempt_ticks: 0,
@@ -688,6 +714,27 @@ impl UnifiedTable {
     /// their own, so the dispatch-end identity subtracts them.
     pub fn killed_nonrunning(&self) -> u64 {
         self.killed_nonrunning
+    }
+
+    /// SVC-01 killed-blocked breakdown (see field docs).
+    #[allow(dead_code)]
+    pub fn killed_ipc_blocked(&self) -> u64 {
+        self.killed_ipc_blocked
+    }
+
+    #[allow(dead_code)]
+    pub fn killed_net_blocked(&self) -> u64 {
+        self.killed_net_blocked
+    }
+
+    #[allow(dead_code)]
+    pub fn killed_wait_blocked(&self) -> u64 {
+        self.killed_wait_blocked
+    }
+
+    #[allow(dead_code)]
+    pub fn killed_sleep_blocked(&self) -> u64 {
+        self.killed_sleep_blocked
     }
 
     #[allow(dead_code)]
@@ -1567,6 +1614,19 @@ impl UnifiedTable {
             }
             _ => return Err(UnifiedError::IllegalTransition),
         }
+        // SVC-01: name the block this kill interrupted
+        // before clearing it. A Blocked entity with no
+        // wait/ipc/io/net mark is sleep-blocked.
+        let blocked = self.entity(id).ok_or(UnifiedError::UnknownEntity)?;
+        if blocked.ipc_blocked {
+            self.killed_ipc_blocked += 1;
+        } else if blocked.net_blocked {
+            self.killed_net_blocked += 1;
+        } else if blocked.wait_blocked {
+            self.killed_wait_blocked += 1;
+        } else if blocked.state == EntityState::Blocked && !blocked.io_blocked {
+            self.killed_sleep_blocked += 1;
+        }
         let entity = self.entity_mut(id).ok_or(UnifiedError::UnknownEntity)?;
         entity.state = EntityState::Exited;
         entity.wait_blocked = false;
@@ -1724,9 +1784,9 @@ impl UnifiedTable {
                     + self.net_switches
                     + self.exits
                     - self.killed_nonrunning
-            && self.net_wakes == self.net_switches
-            && self.wait_wakes == self.wait_switches
-            && self.ipc_wakes + self.killed_nonrunning == self.ipc_switches
+            && self.net_wakes + self.killed_net_blocked == self.net_switches
+            && self.wait_wakes + self.killed_wait_blocked == self.wait_switches
+            && self.ipc_wakes + self.killed_ipc_blocked == self.ipc_switches
             && self.created_total == self.exits
             && self.first_runs == self.exits
             && self.sleeps_total() == self.wakes_total()
@@ -1775,10 +1835,10 @@ impl UnifiedTable {
                     == self.entity_preemptions(id) + PROD_WORKER_YIELDS + PROD_WORKER_SLEEPS + 1
         });
         self.closed_runtime(ticks, true) && workers_exact && preempt_min>=MIN_PREEMPTIONS
-            && self.killed_nonrunning == 3
+            && self.killed_nonrunning == 4
             && self.yields == PROD_YIELDS_TOTAL
             && PROD_WORKER_HEAP_BLOCKS * PROD_WORKERS == 64
-            && self.sleep_switches == PROD_SLEEPS_TOTAL
+            && self.sleep_switches == PROD_SLEEP_SWITCHES_TOTAL
             && self.sleeps_total() == PROD_SLEEPS_TOTAL
             && self.wakes_total() == PROD_SLEEPS_TOTAL
             && self.sleep_requested_total() == PROD_SLEEP_REQUESTED_TOTAL
@@ -1790,13 +1850,16 @@ impl UnifiedTable {
                     PROD_RESUMES_PLUS_WAIT_BLOCKS_ABSENT
                 }
             && self.net_switches == if net_present { 26 } else { 0 }
-            && self.net_wakes == self.net_switches
-            && self.wait_wakes == self.wait_switches
+            && self.net_wakes + self.killed_net_blocked == self.net_switches
+            && self.wait_wakes + self.killed_wait_blocked == self.wait_switches
             // The operator-killed waiters and netsvc were
-            // IPC-blocked at delivery (immediate or deferred
-            // to their recv block), so exactly the killed
-            // count of IPC blocks never wakes.
-            && self.ipc_wakes + self.killed_nonrunning == self.ipc_switches
+            // IPC-blocked at delivery; the SVC-01 stop
+            // escalation kills the sleep-blocked oksvc.
+            // Each wake identity subtracts exactly the
+            // kills that interrupted that block.
+            && self.killed_ipc_blocked == 3
+            && self.killed_sleep_blocked == 1
+            && self.ipc_wakes + self.killed_ipc_blocked == self.ipc_switches
             && self.exits == PROD_EXITS_TOTAL
             && self.first_runs == PROD_EXITS_TOTAL
             && self.created_total == PROD_EXITS_TOTAL
@@ -1865,9 +1928,9 @@ impl UnifiedTable {
                     + self.net_switches
                     + self.exits
                     - self.killed_nonrunning,
-            self.killed_nonrunning == 3,
+            self.killed_nonrunning == 4,
             self.yields == PROD_YIELDS_TOTAL
-                && self.sleep_switches == PROD_SLEEPS_TOTAL
+                && self.sleep_switches == PROD_SLEEP_SWITCHES_TOTAL
                 && self.sleeps_total() == PROD_SLEEPS_TOTAL
                 && self.wakes_total() == PROD_SLEEPS_TOTAL
                 && self.sleep_requested_total() == PROD_SLEEP_REQUESTED_TOTAL,
@@ -1879,9 +1942,11 @@ impl UnifiedTable {
                     PROD_RESUMES_PLUS_WAIT_BLOCKS_ABSENT
                 },
             self.net_switches == if net_present { 26 } else { 0 }
-                && self.net_wakes == self.net_switches,
-            self.wait_wakes == self.wait_switches
-                && self.ipc_wakes + self.killed_nonrunning == self.ipc_switches,
+                && self.net_wakes + self.killed_net_blocked == self.net_switches,
+            self.wait_wakes + self.killed_wait_blocked == self.wait_switches
+                && self.killed_ipc_blocked == 3
+                && self.killed_sleep_blocked == 1
+                && self.ipc_wakes + self.killed_ipc_blocked == self.ipc_switches,
             self.exits == PROD_EXITS_TOTAL
                 && self.first_runs == PROD_EXITS_TOTAL
                 && self.created_total == PROD_EXITS_TOTAL,
@@ -1926,6 +1991,9 @@ pub struct UnifiedSnapshot {
     pub yields: u64,
     pub sleeps: u64,
     pub wakes: u64,
+    /// Sleep switches including reaped children
+    /// (SVC-01 heartbeat period sleeps).
+    pub sleep_switches: u64,
     pub sleep_requested: u64,
     pub sleep_observed: u64,
     pub sleep_slack_max: u64,
@@ -2019,6 +2087,7 @@ pub struct ProdSnapshot {
     pub yields: u64,
     pub sleeps: u64,
     pub wakes: u64,
+    pub sleep_switches: u64,
     pub wake_sequence: u64,
     pub sleep_requested: u64,
     pub sleep_observed: u64,
@@ -2679,23 +2748,35 @@ mod tests {
                     exited += 1;
                 }
             } else if id > PROD_WORKERS + 1 {
-                // Children share 582 resumes, 26 blocking
-                // net_recv frame waits (NW-03/NW-04, present NIC)
-                // and 3 IPC blocks (the operator-killed
-                // waiters and netsvc), then exit; slot is
+                // Children share 308 resumes, 26 blocking
+                // net_recv frame waits (NW-03/NW-04, present NIC),
+                // 3 IPC blocks (the operator-killed
+                // waiters and netsvc) and one period sleep
+                // (SVC-01 oksvc, killed sleep-blocked by
+                // the stop escalation), then exit; slot is
                 // reaped (removed) for reuse.
                 if child_net_blocks < 26 {
                     child_net_blocks += 1;
                     table.net_current(id).unwrap();
                     table.wake_net(id).unwrap();
-                } else if child_resumes < 310 {
+                } else if child_resumes < 308 {
                     child_resumes += 1;
                     table.syscall_resume(id).unwrap();
-                } else if table.killed_nonrunning() < 3 {
+                } else if table.killed_ipc_blocked() < 3 {
                     // Waiter blocks in recv; operator kill
                     // terminates it non-running.
                     child_resumes += 1;
                     table.ipc_current(id).unwrap();
+                    table.kill_entity(id).unwrap();
+                    table.remove_exited(id).unwrap();
+                    children_live -= 1;
+                    exited += 1;
+                } else if table.killed_sleep_blocked() < 1 {
+                    // Heartbeat service sleeps its period;
+                    // the stop-timeout escalation kills it
+                    // sleep-blocked (no wake, reaped slot
+                    // leaves the live sleep sums exact).
+                    table.sleep_current(id, now, 1024).unwrap();
                     table.kill_entity(id).unwrap();
                     table.remove_exited(id).unwrap();
                     children_live -= 1;
@@ -2706,9 +2787,9 @@ mod tests {
                     children_live -= 1;
                     exited += 1;
                 }
-            } else if init_resumes < 161 {
-                // Init resumes/blocks 161 + child transitions
-                // 339 = 500 resumes/wait/ipc/net blocks
+            } else if init_resumes < 159 {
+                // Init resumes/blocks 159 + child transitions
+                // 337 = 496 resumes/wait/ipc/net blocks
                 // (PERF-06 echo batching removed 272 console
                 // transitions from the child total)
                 // (present NIC); init resumes create the 32
@@ -2723,8 +2804,9 @@ mod tests {
             } else if table.entity_yields(id) < PROD_INIT_YIELDS {
                 table.yield_current(id).unwrap();
             } else if table.entity_sleeps(id) < PROD_INIT_SLEEPS {
-                // GATE-02b sleep(32), then backoffs 4/4/2/2/2.
-                let duration = [32, 4, 4, 2, 2, 2][table.entity_sleeps(id) as usize];
+                // GATE-02b sleep(32), faultsvc backoffs
+                // 4/8, oksvc settle 64, killsvc/netsvc 2/2.
+                let duration = [32, 4, 8, 64, 2, 2][table.entity_sleeps(id) as usize];
                 table.sleep_current(id, now, duration).unwrap();
             } else {
                 table.exit_current(id, 0).unwrap();
@@ -2920,6 +3002,8 @@ mod tests {
         table.ipc_current(7).unwrap();
         table.kill_entity(7).unwrap();
         assert_eq!(table.killed_nonrunning(), 2);
+        assert_eq!(table.killed_ipc_blocked(), 1);
+        assert_eq!(table.killed_sleep_blocked(), 0);
         assert_eq!(table.exits(), 6);
         assert!(table.validate());
         table.remove_exited(7).unwrap();

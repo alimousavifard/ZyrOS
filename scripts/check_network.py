@@ -181,14 +181,15 @@ def check_network(serial, buddy_free_before=None):
         require(tx == 21 and rx == 27 and dma_frames == expected_frames
                 and buddy_delta == (disk_delta + expected_frames),
                 "present-NIC result counters/delta wrong")
-        # Exact netsvc frame sequence per run (pid 29,
-        # then pid 33 after kill/restart): gratuitous
+        # Exact netsvc frame sequence per run (pid 28,
+        # then pid 32 after kill/restart; SVC-01 oksvc
+        # runs once, shifting later pids by one): gratuitous
         # ARP, ARP resolve, 4 ICMP echoes, then 4 UDP
         # sessions steps of malformed rx, valid rx,
         # echo tx (all 74 B). ARP replies are the
         # bounded padded class.
         expected = []
-        for pid in (29, 33):
+        for pid in (28, 32):
             expected += [(pid, "tx", 60), (pid, "tx", 60),
                          (pid, "rx", None)]
             expected += [(pid, "tx", 74), (pid, "rx", 74)] * 4

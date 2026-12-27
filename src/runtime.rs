@@ -528,9 +528,11 @@ impl PhaseTracker {
 pub const INIT_PID: u64 = 1;
 /// Init GATE-02b sleep request in ticks.
 pub const INIT_SLEEP_TICKS: u64 = 32;
-/// Total init sleep request: 32 + backoffs 4+4+2+2+2;
+/// Total init sleep request (SVC-01): 32 + faultsvc
+/// exponential backoffs 4+8 + 64 heartbeat settle +
+/// kill/restart backoffs 2+2;
 /// observed total must be >= this.
-pub const INIT_SLEEP_REQUESTED: u64 = INIT_SLEEP_TICKS + 4 + 4 + 2 + 2 + 2;
+pub const INIT_SLEEP_REQUESTED: u64 = INIT_SLEEP_TICKS + 4 + 8 + 64 + 2 + 2;
 /// Init sleeps: GATE-02b sleep + 5 supervision backoffs.
 pub const INIT_SLEEPS: u64 = 6;
 /// Init yields in the production script.
@@ -612,25 +614,29 @@ pub const fn expected_buddy_delta(
 pub const GUARD_PAGES: u64 = WORKERS + 1;
 /// Exact script totals (schedpol workers + GATE-02b init).
 pub const YIELDS_TOTAL: u64 = 33;
-/// Exact sleep/wake total: workers 8 + init 6.
+/// Exact live-entity sleep/wake total: workers 8 +
+/// init 6 (oksvc's period sleep is a reaped child's,
+/// counted in sleep switches, not the live sums).
 pub const SLEEPS_TOTAL: u64 = 14;
-/// Exact requested sleep ticks: workers 2*(4+8+12+16) + init 46.
-pub const SLEEP_REQUESTED_TOTAL: u64 = 126;
+/// Exact requested sleep ticks (live entities):
+/// workers 2*(4+8+12+16)=80 + init 112.
+pub const SLEEP_REQUESTED_TOTAL: u64 = 192;
 /// Resumable syscalls plus blocking waits/ipc/opcmd/net
 /// blocks across init and children through AD-07 with a
 /// NIC; each blocking wait/recv/opcmd/net_recv replaces
 /// its immediate resume.
-pub const RESUMES_PLUS_WAIT_BLOCKS: u64 = 500;
+pub const RESUMES_PLUS_WAIT_BLOCKS: u64 = 496;
 /// Same total with the NIC absent.
-pub const RESUMES_PLUS_WAIT_BLOCKS_ABSENT: u64 = 454;
-/// Entity exits: workers + init + 32 children.
-pub const EXITS_TOTAL: u64 = 37;
+pub const RESUMES_PLUS_WAIT_BLOCKS_ABSENT: u64 = 450;
+/// Entity exits: workers + init + 31 children (SVC-01:
+/// oksvc runs once and is stopped at shutdown).
+pub const EXITS_TOTAL: u64 = 36;
 /// Total init syscalls including supervision, the operator
 /// phase, the NW-02 net probes, NW-03/NW-04 net
 /// commands and exit.
-pub const INIT_SYSCALLS_TOTAL: u64 = 169;
+pub const INIT_SYSCALLS_TOTAL: u64 = 167;
 /// Children spawned/reaped in the production script.
-pub const CHILDREN_TOTAL: u64 = 32;
+pub const CHILDREN_TOTAL: u64 = 31;
 /// Locked heap blocks per worker (schedpol script).
 pub const HEAP_BLOCKS_PER_WORKER: u64 = 16;
 
@@ -730,6 +736,10 @@ pub struct RuntimeEvidence {
     pub yields: u64,
     pub sleeps: u64,
     pub wakes: u64,
+    /// Sleep switches including reaped children
+    /// (SVC-01 heartbeat period sleeps); the dispatch
+    /// identity counts switches, not live sleeps.
+    pub sleep_switches: u64,
     pub sleep_requested: u64,
     pub sleep_observed: u64,
     pub exits: u64,
@@ -849,10 +859,11 @@ impl RuntimeEvidence {
             && (!self.validation
                 || self.preempt_min >= MIN_PREEMPTIONS_PER_ENTITY)
             && self.op_kills <= self.exits
+            && self.sleep_switches >= self.sleeps
             && self.dispatches
                 == self.preemptions
                     + self.yields
-                    + self.sleeps
+                    + self.sleep_switches
                     + self.resumes
                     + self.wait_blocks
                     + self.ipc_blocks
@@ -929,35 +940,35 @@ impl RuntimeEvidence {
             && self.wait_ok == CHILDREN_TOTAL
             && self.wait_echild == 1
             && self.reaps == CHILDREN_TOTAL
-            && self.child_exits == 25
-            && self.child_kills == 7
-            && self.ipc_send_ok == 95
-            && self.ipc_recv_ok == 135
+            && self.child_exits == 23
+            && self.child_kills == 8
+            && self.ipc_send_ok == 93
+            && self.ipc_recv_ok == 133
             && self.ipc_kernel_sends == 18
             && self.ipc_send_eagain == 1
             && self.ipc_send_epipe == 1
             && self.console_out_msgs == 39
-            && ((self.store_note_at_boot == 0 && self.console_out_bytes == 887)
-                || (self.store_note_at_boot == 1 && self.console_out_bytes == 893))
+            && ((self.store_note_at_boot == 0 && self.console_out_bytes == 890)
+                || (self.store_note_at_boot == 1 && self.console_out_bytes == 896))
             && self.console_line_len == 8
             && self.console_lines == 17
             && self.console_injected_bytes == 153
             && self.console_serial_bytes == 0
             && self.op_cmds == 16
             && self.op_unknown == 1
-            && self.op_kills == 3
+            && self.op_kills == 4
             && self.kill_esrch == 1
             && self.kill_eperm == 1
             && self.power_shutdown == 1
             && self.power_reboot == 0
             && self.init_write_epipe == 1
-            && self.elf_loads == 5
+            && self.elf_loads == 4
             && self.elf_rejects == 2
-            && self.svc_starts == 10
-            && self.svc_restarts == 5
+            && self.svc_starts == 9
+            && self.svc_restarts == 4
             && self.svc_failed == 2
             && self.svc_stopped == 3
-            && self.svc_heartbeats == 2
+            && self.svc_heartbeats == 1
             && self.svc_rejects == 2
             && self.svc_status_queries == 8
             && self.store_boot_count >= 1
@@ -1247,11 +1258,16 @@ mod tests {
             preemptions: 40,
             deferred_preemptions: 0,
             preempt_min: 4,
-            dispatches: 40 + YIELDS_TOTAL + SLEEPS_TOTAL + RESUMES_PLUS_WAIT_BLOCKS + EXITS_TOTAL
-                - 3,
+            dispatches: 40
+                + YIELDS_TOTAL
+                + (SLEEPS_TOTAL + 1)
+                + RESUMES_PLUS_WAIT_BLOCKS
+                + EXITS_TOTAL
+                - 4,
             yields: YIELDS_TOTAL,
             sleeps: SLEEPS_TOTAL,
             wakes: SLEEPS_TOTAL,
+            sleep_switches: SLEEPS_TOTAL + 1,
             sleep_requested: SLEEP_REQUESTED_TOTAL,
             sleep_observed: SLEEP_REQUESTED_TOTAL,
             exits: EXITS_TOTAL,
@@ -1263,37 +1279,37 @@ mod tests {
             wait_ok: CHILDREN_TOTAL,
             wait_echild: 1,
             reaps: CHILDREN_TOTAL,
-            child_exits: 25,
-            child_kills: 7,
+            child_exits: 23,
+            child_kills: 8,
             child_preemptions: 0,
             ipc_blocks: 0,
             net_blocks: 26,
-            ipc_send_ok: 95,
-            ipc_recv_ok: 135,
+            ipc_send_ok: 93,
+            ipc_recv_ok: 133,
             ipc_kernel_sends: 18,
             ipc_send_eagain: 1,
             ipc_send_epipe: 1,
             console_out_msgs: 39,
-            console_out_bytes: 893,
+            console_out_bytes: 896,
             console_line_len: 8,
             console_lines: 17,
             console_injected_bytes: 153,
             console_serial_bytes: 0,
             op_cmds: 16,
             op_unknown: 1,
-            op_kills: 3,
+            op_kills: 4,
             kill_esrch: 1,
             kill_eperm: 1,
             power_shutdown: 1,
             power_reboot: 0,
             init_write_epipe: 1,
-            elf_loads: 5,
+            elf_loads: 4,
             elf_rejects: 2,
-            svc_starts: 10,
-            svc_restarts: 5,
+            svc_starts: 9,
+            svc_restarts: 4,
             svc_failed: 2,
             svc_stopped: 3,
-            svc_heartbeats: 2,
+            svc_heartbeats: 1,
             svc_rejects: 2,
             svc_status_queries: 8,
             store_boot_count: 2,
@@ -1692,6 +1708,9 @@ mod tests {
         evidence.yields = INIT_YIELDS;
         evidence.sleeps = INIT_SLEEPS;
         evidence.wakes = INIT_SLEEPS;
+        // SVC-01: oksvc's period sleep is one extra
+        // switch beyond the live-entity sleep sum.
+        evidence.sleep_switches = INIT_SLEEPS + 1;
         evidence.sleep_requested = INIT_SLEEP_REQUESTED;
         evidence.sleep_observed = INIT_SLEEP_REQUESTED;
         evidence.exits = EXITS_TOTAL - WORKERS;

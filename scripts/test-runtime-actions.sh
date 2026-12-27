@@ -42,7 +42,9 @@ for action in shutdown reboot; do
   grep -Fq '[RT-STORE-FLUSH]' "$log"
   grep -Fq '[RT-RESULT] terminal=clean ' "$log"
   grep -Fq '[RT-PERF] mode=diagnostic ' "$log"
-  if grep -Fq -e '[RT-SVC-START] svc=1 ' -e '[RT-SVC-START] svc=2 ' -e '[RT-SVC-START] svc=3 ' -e '[RT-ELF-REJECT]' "$log"; then
+  # SVC-01: oksvc (svc=2) is production; fault/once stay
+  # validation-only.
+  if grep -Fq -e '[RT-SVC-START] svc=1 ' -e '[RT-SVC-START] svc=3 ' -e '[RT-ELF-REJECT]' "$log"; then
     echo "diagnostic $action leaked validation services" >&2
     exit 1
   fi

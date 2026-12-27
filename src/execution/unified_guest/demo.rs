@@ -4,7 +4,7 @@ use super::*;
 pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
     let table = &context.table;
     let clean = table.is_clean_production(ticks, context.net_dev.present())
-        && context.getpid == 33
+        && context.getpid == 32
         && context.init_syscalls == um::PROD_INIT_SYSCALLS_TOTAL
         && context.syscalls
             == if context.net_dev.present() {
@@ -12,14 +12,14 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
             } else {
                 um::PROD_SYSCALLS_TOTAL_ABSENT
             }
-        && context.spawn_ok == 32
+        && context.spawn_ok == 31
         && context.spawn_enoent == 1
         && context.spawn_eagain == 2
-        && context.wait_ok == 32
+        && context.wait_ok == 31
         && context.wait_echild == 1
-        && context.reaps == 32
-        && context.child_exits == 25
-        && context.child_kills == 7
+        && context.reaps == 31
+        && context.child_exits == 23
+        && context.child_kills == 8
         && context.enosys == 1
         && context.write_ok == 19
         && context.write_efault == 1
@@ -27,8 +27,8 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
         && context.write_epipe == 1
         && context.sleep_einval == 0
         && context.init_faults == 0
-        && context.ipc.send_ok() == 95
-        && context.ipc.recv_ok() == 135
+        && context.ipc.send_ok() == 93
+        && context.ipc.recv_ok() == 133
         && context.ipc.kernel_sends() == 18
         && context.ipc.send_eagain() == 1
         && context.ipc.send_epipe() == 1
@@ -39,8 +39,8 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
         && context.ipc_recv_einval == 1
         && context.ipc.all_queues_empty()
         && context.console_out_msgs == 39
-        && ((context.store.note_at_boot && context.console_out_bytes == 893)
-            || (!context.store.note_at_boot && context.console_out_bytes == 887))
+        && ((context.store.note_at_boot && context.console_out_bytes == 896)
+            || (!context.store.note_at_boot && context.console_out_bytes == 890))
         && context.console_line_len == 8
         && context.console_lines == 17
         && context.echo_batch.batches() == 17
@@ -50,19 +50,19 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
         && context.console_polls > 0
         && context.operator.commands() == 16
         && context.operator.unknown() == 1
-        && context.operator.kills() == 3
+        && context.operator.kills() == 4
         && context.operator.power() == Some(POWER_SHUTDOWN)
         && context.kill_esrch == 1
         && context.kill_eperm == 1
         && context.kill_pending == 0
         && context.opcmd_ptr == 0
-        && context.elf_loads == 5
+        && context.elf_loads == 4
         && context.elf_rejects == 2
-        && context.supervisor.starts() == 10
-        && context.supervisor.restarts() == 5
+        && context.supervisor.starts() == 9
+        && context.supervisor.restarts() == 4
         && context.supervisor.failed() == 2
         && context.supervisor.stopped() == 3
-        && context.supervisor.heartbeats() == 2
+        && context.supervisor.heartbeats() == 1
         && context.supervisor.rejects() == 2
         && context.supervisor.status_queries() == 8
         && context.supervisor.all_terminal()
@@ -108,7 +108,7 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
                 25,
             ),
             (table.net_wakes() == table.net_switches(), 26),
-            (table.killed_nonrunning() == 3, 27),
+            (table.killed_nonrunning() == 4, 27),
             (
                 table.resumes()
                     + table.wait_switches()
@@ -122,7 +122,7 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
                 28,
             ),
             (table.exits() == um::PROD_EXITS_TOTAL, 29),
-            (context.getpid == 33, 2),
+            (context.getpid == 32, 2),
             (context.init_syscalls == um::PROD_INIT_SYSCALLS_TOTAL, 3),
             (
                 context.syscalls
@@ -134,19 +134,20 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
                 4,
             ),
             (
-                context.spawn_ok == 32 && context.wait_ok == 32 && context.reaps == 32,
+                context.spawn_ok == 31 && context.wait_ok == 31 && context.reaps == 31,
                 5,
             ),
-            (context.child_exits == 25 && context.child_kills == 7, 6),
+            (context.child_exits == 23 && context.child_kills == 8, 6),
             (context.write_ok == 19, 7),
             (
-                context.ipc.send_ok() == 95 && context.ipc.recv_ok() == 135,
+                context.ipc.send_ok() == 93 && context.ipc.recv_ok() == 133,
                 8,
             ),
             (context.ipc.kernel_sends() == 18, 9),
             (
                 context.console_out_msgs == 39
-                    && (context.console_out_bytes == 887 || context.console_out_bytes == 893),
+                    && ((context.store.note_at_boot && context.console_out_bytes == 896)
+                        || (!context.store.note_at_boot && context.console_out_bytes == 890)),
                 10,
             ),
             (
@@ -154,10 +155,10 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
                 11,
             ),
             (
-                context.operator.commands() == 16 && context.operator.kills() == 3,
+                context.operator.commands() == 16 && context.operator.kills() == 4,
                 12,
             ),
-            (context.elf_loads == 5 && context.elf_rejects == 2, 13),
+            (context.elf_loads == 4 && context.elf_rejects == 2, 13),
             (context.supervisor.status_queries() == 8, 14),
             (context.spawn_enoent == 1 && context.spawn_eagain == 2, 15),
             (context.wait_echild == 1 && context.enosys == 1, 16),
@@ -219,11 +220,33 @@ pub(super) fn verify(context: &UnifiedContext, ticks: u64) {
                 24,
             ),
             (
-                context.supervisor.starts() == 10
-                    && context.supervisor.restarts() == 5
+                context.echo_batch.batches() == 17 && context.echo_batch.bytes() == 172,
+                30,
+            ),
+            (
+                context.store_queue.completed() == 21
+                    && context.store_queue.refused() == 0
+                    && context.store_queue.is_empty()
+                    && context.store_dev.present()
+                    && context.store.record.note_len == 11
+                    && context.store.record.seq > context.store.record.boot_count
+                    && context.store.record.seq <= 2 * context.store.record.boot_count,
+                31,
+            ),
+            (
+                context.node_health_queries == 1
+                    && context.net_recv_pid == 0
+                    && context.ram_frames > 0
+                    && context.store.record.node_id != 0
+                    && context.store.record.boot_count >= 1,
+                32,
+            ),
+            (
+                context.supervisor.starts() == 9
+                    && context.supervisor.restarts() == 4
                     && context.supervisor.failed() == 2
                     && context.supervisor.stopped() == 3
-                    && context.supervisor.heartbeats() == 2
+                    && context.supervisor.heartbeats() == 1
                     && context.supervisor.rejects() == 2
                     && context.supervisor.all_terminal(),
                 22,

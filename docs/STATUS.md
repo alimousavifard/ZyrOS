@@ -1,4 +1,40 @@
-## RES-01 — complete resource quotas (candidate)
+## SVC-01 — complete service lifecycle (candidate)
+
+RES-01 accepted: merged to `main` as `36098f6`,
+version `0.2.0`.
+
+[ADR-111](decisions/ADR-111-service-lifecycle-complete.md)
+documents SVC-01. oksvc is the production heartbeat
+service (on-failure, max 3 restarts, 1024-tick period,
+4096-tick stall window, kernel-consumed heartbeats,
+starts before netsvc in every scenario). Every
+service carries a 64-tick graceful-stop deadline;
+expiry records `[RT-SVC-STOP-TIMEOUT]` and escalates
+to a kill through the operator-kill machinery, with
+the termination class staying operator-stop/restart
+(oksvc/killsvc have no clean-stop channel, so
+deadline-then-kill is their designed stop). Restart
+backoff is exponential with a per-service cap
+(faultsvc 4/8/16/32, others 2/4/8/16). Restart is
+refused `dependency` while a dependent runs, like
+stop. Operator commands cover all services
+(`svc start|stop|restart <fault|ok|once|net|kill>`,
+net codes/replies unchanged; fault/once execution
+validation-only, production classed-refused).
+Shutdown order is generic reverse-dependency
+(`Supervisor::shutdown_order()`, `[5,4,3,2,1]`);
+init stops tracked running services in that order
+before `SYS_POWER`, whose power-stop steps use the
+same order. Demo accounting moves by the derived
+deltas in ADR-111 (children 31, heartbeats 1,
+IPC 93/133, records 575/529); init blob 4,071 B demo
+(25 B spare) / 2,845 B production, still one code
+page. Context 9,856 -> 9,928 B registered in the
+inventory manifest. Exact-commit CI is the
+acceptance gate. No ABI or `ci.yml` change; 34
+profiles; version stays `0.2.0`.
+
+## RES-01 — complete resource quotas (accepted)
 
 STB-01+02 accepted: merged to `main` as `ac7f0bd`,
 version `0.2.0`.

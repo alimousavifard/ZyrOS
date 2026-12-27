@@ -374,6 +374,25 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     .send(pid, quota_key(context, pid, slot), grants, channel, b"");
                 frame.rax = (-EINVAL) as u64;
             } else if let Some(buffer) = copyin128(context, root, frame.rsi, len) {
+                if channel == CHAN_CONSOLE_IN
+                    && buffer[0] == 0xb0
+                    && is_heartbeat_service(context, pid)
+                {
+                    // SVC-01: kernel-consumed heartbeat.
+                    // Record it and report the full length
+                    // without queueing to init's inbox, so
+                    // the periodic beat can neither fill
+                    // the queue nor be read as operator
+                    // input. Not queued means no IPC quota
+                    // charge either. A heartbeat byte from
+                    // a non-heartbeat service falls through
+                    // to the ordinary send below and keeps
+                    // the STB-02 contained+delivered path.
+                    record_svc_heartbeat(context, pid);
+                    frame.rax = len;
+                    resume(context, id, slot, frame);
+                    return;
+                }
                 // PERF-11 (ADR-105): a supervised service
                 // sends under its per-service IPC quota;
                 // unsupervised processes keep the channel
@@ -518,7 +537,10 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 frame.rax = (-EPERM) as u64;
             } else if let Some(op) = ServiceControlOp::from_code(frame.rdi) {
                 let svc = frame.rsi;
-                match context.supervisor.control(svc, op) {
+                match context
+                    .supervisor
+                    .control(svc, op, exceptions::userpreempt::tick_cell())
+                {
                     Ok(state) => {
                         serial::write_str("[RT-SVC-CONTROL] svc=");
                         serial::write_dec_u64(svc);
@@ -670,11 +692,16 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     "reboot mechanism=keyboard-reset port=0x64"
                 });
                 serial::write_str(" deferred=finalize\r\n");
-                // Stop services in reverse start order:
-                // supervised services are already terminal
-                // (checked above); the console service is
-                // stopped next by init over IPC.
-                for (step, svc) in [(1u64, 5u64), (2, 4), (3, 3), (4, 2), (5, 1)] {
+                // SVC-01: record the generic shutdown
+                // order (dependents before dependencies,
+                // reverse table order on ties) instead of
+                // a hardcoded list. Supervised services
+                // are already terminal (checked above;
+                // init stopped the running ones in this
+                // order); the console service is stopped
+                // next by init over IPC.
+                for (index, svc) in Supervisor::shutdown_order().into_iter().enumerate() {
+                    let step = index as u64 + 1;
                     let def = Supervisor::def(svc).unwrap_or_else(|| fail("power", svc));
                     serial::write_str("[RT-POWER-STOP] step=");
                     serial::write_dec_u64(step);

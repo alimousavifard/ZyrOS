@@ -12,8 +12,21 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- SVC-01 complete service lifecycle (ADR-111,
+  candidate): oksvc becomes the production heartbeat
+  service (1024-tick period, 4096-tick stall window,
+  kernel-consumed heartbeats, on-failure restarts);
+  per-service 64-tick graceful-stop deadline with
+  `[RT-SVC-STOP-TIMEOUT]` escalation to kill;
+  exponential restart backoff with per-service cap;
+  dependency refusal extended to restart; operator
+  `svc start|stop|restart` for all five services
+  (net codes/replies unchanged, fault/once
+  validation-only); generic reverse-dependency
+  shutdown order in init and `SYS_POWER`.
+
 - RES-01 complete resource quotas (ADR-110,
-  candidate): fixed-epoch-window quota model keyed by
+  accepted `36098f6`): fixed-epoch-window quota model keyed by
   stable service identity + generation (never pid);
   per-service CPU budget with throttle-not-kill
   dispatch (init/console critical-exempt), IPC queued
