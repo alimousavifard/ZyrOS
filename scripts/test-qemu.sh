@@ -1729,7 +1729,7 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
   fi
   # NV-03..NV-07/AD-07: IPC + console + ELF + supervision +
   # operator command + storage counts.
-  for RT_COUNT in '[RT-INIT-WRITE] 19' '[RT-IPC-SEND] 135' '[RT-IPC-RECV] 135' '[RT-CONSOLE-OUT] 39' '[RT-CONSOLE-LINE] 17' '[RT-SPAWN] 32' '[RT-REAP] 32' '[RT-ELF-LOAD] 3' '[RT-ELF-REJECT] 2' '[RT-SVC-START] 10' '[RT-SVC-EXIT] 10' '[RT-SVC-HEARTBEAT] 2' '[RT-SVC-FAILED] 2' '[RT-SVC-REJECT] 2' '[RT-SVC-STATUS] 8' '[RT-OP-CMD] 16' '[RT-POWER-STOP] 6' '[RT-STORE-READ] 2' '[RT-KILL] 3'; do
+  for RT_COUNT in '[RT-INIT-WRITE] 19' '[RT-IPC-SEND] 135' '[RT-IPC-RECV] 135' '[RT-CONSOLE-OUT] 39' '[RT-CONSOLE-LINE] 17' '[RT-SPAWN] 32' '[RT-REAP] 32' '[RT-ELF-LOAD] 5' '[RT-ELF-REJECT] 2' '[RT-SVC-START] 10' '[RT-SVC-EXIT] 10' '[RT-SVC-HEARTBEAT] 2' '[RT-SVC-FAILED] 2' '[RT-SVC-REJECT] 2' '[RT-SVC-STATUS] 8' '[RT-OP-CMD] 16' '[RT-POWER-STOP] 6' '[RT-STORE-READ] 2' '[RT-KILL] 3'; do
     RT_RECORD="${RT_COUNT% *}"
     RT_EXPECTED="${RT_COUNT##* }"
     if [[ "$(grep -Fc "$RT_RECORD" "$SERIAL_LOG" 2>/dev/null || true)" -ne "$RT_EXPECTED" ]]; then

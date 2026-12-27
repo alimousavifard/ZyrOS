@@ -457,7 +457,7 @@ def check_runtime(serial):
     require(serial.count("[RT-SPAWN]") == CHILDREN, "wrong spawn count")
     require(serial.count("[RT-REAP]") == CHILDREN, "wrong reap count")
     require(serial.count("[RT-CHILD-EXIT]") == 25, "wrong child exit count")
-    require(serial.count("[RT-ELF-LOAD]") == 3, "wrong elf load count")
+    require(serial.count("[RT-ELF-LOAD]") == 5, "wrong elf load count")
     require(serial.count("[RT-ELF-REJECT]") == 2, "wrong elf reject count")
     require(serial.count("[RT-CHILD-KILL]") == 4, "wrong child kill count")
     require(serial.count("[RT-SVC-START]") == 10, "wrong svc start count")
@@ -470,7 +470,7 @@ def check_runtime(serial):
     require(serial.count("[RT-STORE-READ]") == 2,
             "wrong store-read count")
     require(serial.count("[RT-KILL]") == 3, "wrong kill count")
-    require(serial.count("[RT-") in (534, 580),
+    require(serial.count("[RT-") in (536, 582),
             "unexpected extra [RT- records")
 
     base = BASE.search(serial)
@@ -663,7 +663,7 @@ def check_runtime(serial):
                 else RESUMES_PLUS_WAIT_BLOCKS_ABSENT)
             and v["net_blocks"] == (26 if v["net_present"] else 0)
             and serial.count("[RT-")
-            == (580 if v["net_present"] else 534)
+            == (582 if v["net_present"] else 536)
             and v["first_runs"] == EXITS_TOTAL
             and ENTITIES <= v["queue_max_len"] <= 12,
             "exit/resume/first-run/queue totals wrong")
@@ -796,7 +796,8 @@ def check_runtime(serial):
         reap = reap_by_pid[pid]
         require(int(spawn.group(3)) == int(reap.group(3)),
                 "reap slot differs from spawn slot")
-        expected_frames = HELLO_FRAMES if pid == HELLO_PID else 10
+        expected_frames = (HELLO_FRAMES if pid == HELLO_PID
+                           else 11 if pid in (26, 27) else 10)
         require(int(spawn.group(5)) == expected_frames
                 and int(reap.group(4)) == expected_frames
                 and int(spawn.group(6)) - int(spawn.group(7))
@@ -924,8 +925,16 @@ def check_runtime(serial):
             in serial, "elf reject record wrong")
     require("[RT-ELF-REJECT] image=12 class=quota errno=12 frames=0"
             in serial, "elf quota reject record wrong")
-    require(v["elf_loads"] == 3 and v["elf_rejects"] == 2,
+    require(v["elf_loads"] == 5 and v["elf_rejects"] == 2,
             "elf totals wrong")
+    # PERF-10: oksvc is a Rust ELF (image 8), loaded on both
+    # supervisor starts; compiler-built, so only entry,
+    # segments, pages and frame claim are pinned.
+    require(len(re.findall(
+        r"\[RT-ELF-LOAD\] pid=2[67] image=8 "
+        r"entry=0x0000000000410000 segments=2 filesz=\d+ "
+        r"memsz=\d+ checksum=0x[0-9a-f]{16} pages=2 frames=11",
+        serial)) == 2, "oksvc elf load records wrong")
     require(int(spawn_by_pid[ELF_PID].group(6)) == baseline_free - 10
             and int(reap_by_pid[ELF_PID].group(6))
             == baseline_free - 10,
