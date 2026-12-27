@@ -237,6 +237,8 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     ServiceError::Budget
                     | ServiceError::Backoff
                     | ServiceError::Busy
+                    | ServiceError::Dependency
+                    | ServiceError::NotRunning
                     | ServiceError::Order => EAGAIN,
                 };
                 if errno == EAGAIN {
@@ -442,6 +444,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                             1 => "running",
                             2 => "backoff",
                             3 => "stopped",
+                            5 => "stopping",
                             _ => "failed",
                         });
                         for (key, value) in [
@@ -458,6 +461,64 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     }
                     None => frame.rax = (-ENOENT) as u64,
                 }
+            }
+            resume(context, id, slot, frame);
+        }
+        SYS_SVC_CONTROL if context.production => {
+            // AD-08 operator lifecycle control: init
+            // only. The supervisor model validates and
+            // records the intent; init executes it with
+            // spawn/wait/clean-stop. Classed record for
+            // both outcomes; a refused control changes
+            // nothing.
+            if pid != 1 {
+                frame.rax = (-EPERM) as u64;
+            } else if let Some(op) = ServiceControlOp::from_code(frame.rdi) {
+                let svc = frame.rsi;
+                match context.supervisor.control(svc, op) {
+                    Ok(state) => {
+                        serial::write_str("[RT-SVC-CONTROL] svc=");
+                        serial::write_dec_u64(svc);
+                        serial::write_str(" name=");
+                        serial::write_str(Supervisor::def(svc).map_or("unknown", |def| def.name));
+                        serial::write_str(" op=");
+                        serial::write_str(op.as_str());
+                        serial::write_str(" state=");
+                        serial::write_str(state.as_str());
+                        serial::write_str(" desired=");
+                        serial::write_str(
+                            if context.supervisor.desired_running(svc) == Some(true) {
+                                "running"
+                            } else {
+                                "stopped"
+                            },
+                        );
+                        serial::write_str(" result=ok\r\n");
+                        frame.rax = 0;
+                    }
+                    Err(error) => {
+                        let errno = match error {
+                            ServiceError::NoEnt => ENOENT,
+                            ServiceError::Policy => EPERM,
+                            ServiceError::Busy | ServiceError::Dependency => EBUSY,
+                            _ => EAGAIN,
+                        };
+                        serial::write_str("[RT-SVC-CONTROL] svc=");
+                        serial::write_dec_u64(svc);
+                        serial::write_str(" name=");
+                        serial::write_str(Supervisor::def(svc).map_or("unknown", |def| def.name));
+                        serial::write_str(" op=");
+                        serial::write_str(op.as_str());
+                        serial::write_str(" class=");
+                        serial::write_str(error.as_str());
+                        serial::write_str(" errno=");
+                        serial::write_dec_u64(errno as u64);
+                        serial::write_str(" result=refused\r\n");
+                        frame.rax = (-errno) as u64;
+                    }
+                }
+            } else {
+                frame.rax = (-EINVAL) as u64;
             }
             resume(context, id, slot, frame);
         }

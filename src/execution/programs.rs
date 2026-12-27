@@ -47,11 +47,8 @@ zyros_init_blob_start:
         call zyros_init_blob_compute
         // sleep 32 ticks, expect 0 on wake.
         mov qword ptr [r12 + 40], 32
-        mov eax, {SYS_SLEEP}
         mov edi, 32
-        int 0x80
-        test rax, rax
-        jne zyros_init_blob_bad
+        call zyros_init_blob_sleep
         cmp qword ptr [r12], rbx
         jne zyros_init_blob_bad
         // yield once, verified resume.
@@ -397,11 +394,8 @@ zyros_init_blob_faultsvc:
         jne zyros_init_blob_bad
         dec qword ptr [r12 + 56]
         je zyros_init_blob_faultsvc_done
-        mov eax, {SYS_SLEEP}
         mov edi, 4
-        int 0x80
-        test rax, rax
-        jne zyros_init_blob_bad
+        call zyros_init_blob_sleep
         jmp zyros_init_blob_faultsvc
 zyros_init_blob_faultsvc_done:
         mov eax, {SYS_SPAWN}
@@ -435,11 +429,8 @@ zyros_init_blob_oksvc:
         jne zyros_init_blob_bad
         dec qword ptr [r12 + 56]
         je zyros_init_blob_oksvc_done
-        mov eax, {SYS_SLEEP}
         mov edi, 2
-        int 0x80
-        test rax, rax
-        jne zyros_init_blob_bad
+        call zyros_init_blob_sleep
         jmp zyros_init_blob_oksvc
 zyros_init_blob_oksvc_done:
         // oncesvc (svc 3, never): one run exits 7, restart
@@ -469,19 +460,7 @@ zyros_init_blob_oksvc_done:
         // GRANT_NET), on-failure max 1 backoff 2. It acks
         // [0xd0, pid, present] and stays running for the
         // operator net commands; pid at +184.
-        mov eax, {SYS_SPAWN}
-        mov edi, 10
-        mov esi, 386
-        mov edx, 4
-        int 0x80
-        cmp rax, 2
-        jb zyros_init_blob_bad
-        mov qword ptr [r12 + 184], rax
-        mov al, 0xd0
-        call zyros_init_blob_recv8
-        mov rax, qword ptr [r12 + 184]
-        cmp byte ptr [r12 + 513], al
-        jne zyros_init_blob_bad
+        call zyros_init_blob_spawn_net
         cmp byte ptr [r12 + 514], 1
         ja zyros_init_blob_bad
         // Status data source: exact packed words (state |
@@ -535,6 +514,12 @@ zyros_init_blob_op_loop:
         je zyros_init_blob_op_kill_net
         cmp rax, 13
         je zyros_init_blob_op_udp
+        cmp rax, 14
+        je zyros_init_blob_op_svc_start_net
+        cmp rax, 15
+        je zyros_init_blob_op_svc_stop_net
+        cmp rax, 16
+        je zyros_init_blob_op_svc_restart_net
         jmp zyros_init_blob_bad
 zyros_init_blob_op_unknown:
         lea rdi, [r12 + 1024]
@@ -640,11 +625,8 @@ zyros_init_blob_op_kill_now:
         inc qword ptr [r12 + 176]
         cmp qword ptr [r12 + 176], 2
         je zyros_init_blob_op_kill_done
-        mov eax, {SYS_SLEEP}
         mov edi, 2
-        int 0x80
-        test rax, rax
-        jne zyros_init_blob_bad
+        call zyros_init_blob_sleep
         jmp zyros_init_blob_op_kill_cycle
 zyros_init_blob_op_kill_done:
         lea rdi, [r12 + 1536]
@@ -773,28 +755,55 @@ zyros_init_blob_op_kill_net:
         int 0x80
         cmp rax, 265
         jne zyros_init_blob_bad
-        mov eax, {SYS_SLEEP}
         mov edi, 2
-        int 0x80
-        test rax, rax
-        jne zyros_init_blob_bad
-        mov eax, {SYS_SPAWN}
-        mov edi, 10
-        mov esi, 386
-        mov edx, 4
-        int 0x80
-        cmp rax, 2
-        jb zyros_init_blob_bad
-        mov qword ptr [r12 + 184], rax
-        mov al, 0xd0
-        call zyros_init_blob_recv8
-        mov rax, qword ptr [r12 + 184]
-        cmp byte ptr [r12 + 513], al
-        jne zyros_init_blob_bad
+        call zyros_init_blob_sleep
+        call zyros_init_blob_spawn_net
         lea rdi, [r12 + 2304]
         mov esi, 33
         call zyros_init_blob_write_exact
         jmp zyros_init_blob_op_loop
+zyros_init_blob_op_svc_stop_net:
+        // AD-08 clean operator stop of netsvc: record
+        // intent (svc_control stop), then the clean IPC
+        // stop; supervisor lands in stopped, no restart.
+        mov edi, 1
+        call zyros_init_blob_svc_control
+        test rax, rax
+        jne zyros_init_blob_op_svc_error
+        call zyros_init_blob_stop_net
+        mov qword ptr [r12 + 216], 0
+        lea rdi, [r12 + 2688]
+        mov esi, 22
+        jmp zyros_init_blob_op_reply_loop
+zyros_init_blob_op_svc_start_net:
+        // AD-08 manual start: svc_control start resets
+        // the budget and re-arms the spawn gate.
+        xor edi, edi
+        call zyros_init_blob_svc_control
+        test rax, rax
+        jne zyros_init_blob_op_svc_error
+        call zyros_init_blob_spawn_net
+        lea rdi, [r12 + 2816]
+        mov esi, 23
+        jmp zyros_init_blob_op_reply_loop
+zyros_init_blob_op_svc_restart_net:
+        // AD-08 clean restart: intent, clean stop,
+        // backoff, respawn with a clean ARP cache.
+        mov edi, 2
+        call zyros_init_blob_svc_control
+        test rax, rax
+        jne zyros_init_blob_op_svc_error
+        call zyros_init_blob_stop_net
+        mov edi, 2
+        call zyros_init_blob_sleep
+        call zyros_init_blob_spawn_net
+        lea rdi, [r12 + 2944]
+        mov esi, 25
+        jmp zyros_init_blob_op_reply_loop
+zyros_init_blob_op_svc_error:
+        lea rdi, [r12 + 3072]
+        mov esi, 11
+        jmp zyros_init_blob_op_reply_loop
 zyros_init_blob_op_udp:
         // UDP echo (NW-04): announce readiness first so
         // a host peer knows the service is about to
@@ -838,6 +847,41 @@ zyros_init_blob_udp_drops:
         mov esi, 24
         call zyros_init_blob_write_exact
         jmp zyros_init_blob_op_loop
+zyros_init_blob_sleep:
+        // sleep(edi ticks), fail closed on error.
+        mov eax, {SYS_SLEEP}
+        int 0x80
+        test rax, rax
+        jne zyros_init_blob_bad
+        ret
+zyros_init_blob_svc_control:
+        // svc_control(op=edi, svc=4) -> rax.
+        mov eax, {SYS_SVC_CONTROL}
+        mov esi, 4
+        int 0x80
+        ret
+zyros_init_blob_op_reply_loop:
+        call zyros_init_blob_write_exact
+        jmp zyros_init_blob_op_loop
+zyros_init_blob_spawn_net:
+        // Spawn netsvc (svc 4, image 10, mask 386), store
+        // pid at +184, verify the [0xd0, pid, present]
+        // ack, mark running at +216.
+        mov eax, {SYS_SPAWN}
+        mov edi, 10
+        mov esi, 386
+        mov edx, 4
+        int 0x80
+        cmp rax, 2
+        jb zyros_init_blob_bad
+        mov qword ptr [r12 + 184], rax
+        mov al, 0xd0
+        call zyros_init_blob_recv8
+        mov rax, qword ptr [r12 + 184]
+        cmp byte ptr [r12 + 513], al
+        jne zyros_init_blob_bad
+        mov qword ptr [r12 + 216], 1
+        ret
 zyros_init_blob_stop_net:
         // Clean netsvc stop before power: request op 3 on
         // channel 3, reap exit 0 (supervisor: stopped).
@@ -908,7 +952,10 @@ zyros_init_blob_note_empty:
         call zyros_init_blob_write_exact
         jmp zyros_init_blob_op_loop
 zyros_init_blob_op_reboot:
+        cmp qword ptr [r12 + 216], 0
+        je zyros_init_blob_op_reboot_power
         call zyros_init_blob_stop_net
+zyros_init_blob_op_reboot_power:
         mov eax, {SYS_POWER}
         mov edi, 1
         int 0x80
@@ -916,7 +963,10 @@ zyros_init_blob_op_reboot:
         jne zyros_init_blob_bad
         jmp zyros_init_blob_op_stop
 zyros_init_blob_op_shutdown:
+        cmp qword ptr [r12 + 216], 0
+        je zyros_init_blob_op_shutdown_power
         call zyros_init_blob_stop_net
+zyros_init_blob_op_shutdown_power:
         mov eax, {SYS_POWER}
         xor edi, edi
         int 0x80
@@ -1066,6 +1116,7 @@ zyros_init_blob_end:
     SYS_SPAWN = const zyros_abi::SYS_SPAWN,
     SYS_STORE = const zyros_abi::SYS_STORE,
     SYS_SVC_STATUS = const zyros_abi::SYS_SVC_STATUS,
+    SYS_SVC_CONTROL = const zyros_abi::SYS_SVC_CONTROL,
     SYS_WAIT = const zyros_abi::SYS_WAIT,
     SYS_WRITE = const zyros_abi::SYS_WRITE,
     SYS_YIELD = const zyros_abi::SYS_YIELD,

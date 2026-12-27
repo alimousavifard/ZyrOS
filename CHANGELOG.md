@@ -12,8 +12,18 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- AD-08 service lifecycle (ADR-106, candidate):
+  explicit `stopping` state with desired state,
+  init-only `svc_control` syscall (ABI v0.11) and
+  operator commands `svc start/stop/restart net` over
+  the clean IPC stop; explicit service dependencies
+  with reverse-order stop; named failure classes in
+  `[RT-SVC-EXIT]`; per-run heartbeat obligation and
+  per-service heartbeat deadline; shutdown stops
+  netsvc only when running.
+
 - PERF-10+11 runtime split, service migration, quotas
-  and stability (ADR-105, candidate): I/O/phase
+  and stability (ADR-105, accepted `4ac936f`): I/O/phase
   trackers move to `src/trackers.rs`; oksvc migrates
   to the Rust `userspace/oksvc` program (image 8
   unchanged); per-service frame and IPC quotas are

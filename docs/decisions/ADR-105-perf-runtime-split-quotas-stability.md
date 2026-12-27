@@ -1,10 +1,8 @@
 # ADR-105: Runtime split, service migration, resource quotas, stability (PERF-10+11)
 
-Status: PERF-10+11 candidate pending exact-commit CI
-(34 profiles, version stays `0.2.0`). PERF-08+09 is
-accepted: merged to `main` as `3ff2c5f`. This package
-is based on `3ff2c5f` and bundles that acceptance
-record (decisions index, STATUS, CHANGELOG).
+Status: PERF-10+11 accepted: merged to `main` as
+`4ac936f` after exact-commit CI (34 profiles, version
+`0.2.0`). PERF-08+09 was accepted at `3ff2c5f`.
 
 ## Context
 

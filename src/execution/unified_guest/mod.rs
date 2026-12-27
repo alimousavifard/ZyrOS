@@ -853,7 +853,13 @@ fn record_svc_exit(context: &mut UnifiedContext, pid: u64, status: u64, killed: 
     serial::write_dec_u64(pid);
     serial::write_str(" status=");
     serial::write_dec_u64(status);
-    serial::write_str(if killed || status != 0 {
+    // AD-08: class from the recorded failure class, so
+    // heartbeat-missing and operator intent are exact.
+    let failure_class = context
+        .supervisor
+        .last_failure(def.id)
+        .unwrap_or(crate::process::FailureClass::None);
+    serial::write_str(if failure_class.is_failure() {
         " class=failure"
     } else {
         " class=success"
@@ -864,6 +870,8 @@ fn record_svc_exit(context: &mut UnifiedContext, pid: u64, status: u64, killed: 
     serial::write_dec_u64(restarts);
     serial::write_str(" ready_tick=");
     serial::write_dec_u64(ready_tick);
+    serial::write_str(" failure_class=");
+    serial::write_str(failure_class.as_str());
     serial::write_str("\r\n");
     if action == ServiceAction::Failed {
         serial::write_str("[RT-SVC-FAILED] svc=");
@@ -2786,6 +2794,11 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             (2304, b"kill net: status=265 restarted=1\n".as_slice()),
             (2432, b"udp: waiting port=7777 echoes=4\n".as_slice()),
             (2560, b"udp: echoes=0/4 drops=0\n".as_slice()),
+            // AD-08 svc net lifecycle replies.
+            (2688, b"svc stop net: stopped\n".as_slice()),
+            (2816, b"svc start net: running\n".as_slice()),
+            (2944, b"svc restart net: running\n".as_slice()),
+            (3072, b"svc: error\n".as_slice()),
         ] {
             core::ptr::copy_nonoverlapping(
                 text.as_ptr(),

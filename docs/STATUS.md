@@ -1,3 +1,28 @@
+## AD-08 — service lifecycle (candidate)
+
+PERF-10+11 accepted: merged to `main` as `4ac936f`,
+version `0.2.0`.
+
+[ADR-106](decisions/ADR-106-service-lifecycle.md)
+documents AD-08. Services gain an explicit `stopping`
+state with recorded desired state; ABI v0.11 appends
+init-only `svc_control` (start/stop/restart, manual
+start resets the restart budget, classed refusals);
+operator commands `svc start net` / `svc stop net` /
+`svc restart net` control netsvc over the clean IPC
+stop. Dependencies are explicit (`depends_on` mask;
+killsvc depends on netsvc; stop refuses under a
+running dependent). Every termination records a
+failure class (`clean-exit`, `nonzero-exit`, `killed`,
+`heartbeat-missing`, `operator-stop`,
+`operator-restart`) in `[RT-SVC-EXIT]`; a heartbeat
+service must beat once per run and oksvc carries a
+512-tick heartbeat deadline. Shutdown stops netsvc
+only when it is running. The serial production test
+exercises restart/stop/refused-stop/start live.
+Exact-commit CI is the acceptance gate. No `ci.yml`
+change; 34 profiles; version stays `0.2.0`.
+
 ## PERF-08+09 — memory/ELF efficiency, batch RX (accepted)
 
 PERF-06+07 accepted: merged to `main` as `1266df5`,
@@ -31,7 +56,7 @@ the net phase as on the base. Inventory context
 gate. No `ci.yml` change; 34 profiles; version
 stays `0.2.0`.
 
-## PERF-10+11 — runtime split, quotas, stability (candidate)
+## PERF-10+11 — runtime split, quotas, stability (accepted)
 
 PERF-08+09 accepted: merged to `main` as `3ff2c5f`,
 version `0.2.0`.
