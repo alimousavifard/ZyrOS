@@ -969,11 +969,11 @@ impl RuntimeEvidence {
             && self.ipc_send_eagain == 1
             && self.ipc_send_epipe == 1
             && self.console_out_msgs == 39
-            && ((self.store_note_at_boot == 0 && self.console_out_bytes == 967)
-                || (self.store_note_at_boot == 1 && self.console_out_bytes == 973)
+            && ((self.store_note_at_boot == 0 && self.console_out_bytes == 970)
+                || (self.store_note_at_boot == 1 && self.console_out_bytes == 976)
                 // REC-01 degraded demo: note error/empty
                 // replies are shorter than stored/hello.
-                || (self.store_io_failures == 1 && self.console_out_bytes < 967))
+                || (self.store_io_failures == 1 && self.console_out_bytes < 970))
             && self.console_line_len == 8
             && self.console_lines == 17
             && self.console_injected_bytes == 153
@@ -1322,7 +1322,7 @@ mod tests {
             ipc_send_eagain: 1,
             ipc_send_epipe: 1,
             console_out_msgs: 39,
-            console_out_bytes: 973,
+            console_out_bytes: 976,
             console_line_len: 8,
             console_lines: 17,
             console_injected_bytes: 153,

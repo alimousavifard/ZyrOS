@@ -127,7 +127,7 @@ class KernelInitContractTests(unittest.TestCase):
         probed = set(re.findall(r"-zyros_abi::([A-Z]+)", init))
         self.assertEqual(probed, {"EFAULT", "ENOSYS", "EPERM"})
         expected = {"EPERM", "ENOENT", "ECHILD", "EAGAIN",
-                    "ENOMEM", "EINVAL", "EPIPE"}
+                    "ENOMEM", "EINVAL", "EPIPE", "ENOSPC"}
         self.assertEqual(distinguished, expected)
         for name in distinguished | probed:
             self.assertIn(name, abi)
@@ -149,8 +149,9 @@ class KernelInitContractTests(unittest.TestCase):
         self.assertLessEqual(
             {"spawn", "wait", "svc_status", "opcmd", "kill",
              "power", "store_write_note", "store_read_note",
-             "node_line", "svc_control", "net_status",
-             "init_boot_flags"}, called)
+             "store_fs_put", "store_fs_get", "store_fs_list",
+             "store_fs_delete", "node_line", "svc_control",
+             "net_status", "init_boot_flags"}, called)
         # Raw gates are only the two deliberate probes
         # (bad-pointer write, unknown number) and the
         # net-recv grant probe, each naming its number
@@ -304,7 +305,7 @@ class SupervisorInitContractTests(unittest.TestCase):
         self.assertEqual(texts, {
             "REPLY_UNKNOWN": "unknown command\n",
             "REPLY_HELP": "commands: help health status spawn kill "
-                          "svc net ping udp read write reboot "
+                          "svc net ping udp read write fs reboot "
                           "shutdown\n",
             "REPLY_SPAWN_ERROR": "spawn: error\n",
             "REPLY_SPAWN_EXIT": "spawn: exit=42\n",
@@ -322,6 +323,14 @@ class SupervisorInitContractTests(unittest.TestCase):
             "REPLY_NOTE_BUSY": "note: busy\n",
             "REPLY_NOTE_ERROR": "note: error\n",
             "REPLY_NET_STOPPED": "net: stopped\n",
+            "REPLY_FS_STORED": "fs: stored\n",
+            "REPLY_FS_REMOVED": "fs: removed\n",
+            "REPLY_FS_EMPTY": "fs: empty\n",
+            "REPLY_FS_MISSING": "fs: missing\n",
+            "REPLY_FS_REFUSED": "fs: refused\n",
+            "REPLY_FS_BUSY": "fs: busy\n",
+            "REPLY_FS_FULL": "fs: full\n",
+            "REPLY_FS_ERROR": "fs: error\n",
             "BANNER": "ZYROS-INIT\n",
             "CONSOLE_OK": "ZYROS-CONSOLE-OK\n",
             "TEMPLATE_NET": "net: mac=00:00:00:00:00:00 "
@@ -460,6 +469,45 @@ class StorageNodeContractTests(unittest.TestCase):
         self.assertIn("result=refused mount=", recovery)
         self.assertIn("frame.rax = (-EPERM) as u64;", recovery)
         self.assertNotIn("EAGAIN", recovery)
+
+
+class FsContractTests(unittest.TestCase):
+    def test_fs_bounds_single_source_across_layers(self):
+        # FS-01: object bounds live in the ABI numbers,
+        # the storage model and (duplicated, standalone)
+        # the operator parser; all three must agree, and
+        # the packed region must fit the record tail.
+        abi = abi_consts()
+        storage = read("src/storage.rs")
+        consts = {name: int(value) for name, value in re.findall(
+            r"pub const (\w+): usize = (\d+);", storage)}
+        self.assertEqual(consts["MAX_OBJECTS"], abi["MAX_OBJECTS"])
+        self.assertEqual(consts["OBJECT_NAME_MAX_BYTES"],
+                         abi["OBJECT_NAME_MAX_BYTES"])
+        self.assertEqual(consts["OBJECT_DATA_MAX_BYTES"],
+                         abi["OBJECT_DATA_MAX_BYTES"])
+        self.assertEqual(consts["OBJECTS_OFFSET"], 108)
+        self.assertIn(
+            "pub const OBJECT_REGION_BYTES: usize = "
+            "SECTOR_BYTES - OBJECTS_OFFSET;", storage)
+        # Worst-case list reply fits the fs buffer.
+        worst_list = abi["MAX_OBJECTS"] * (
+            abi["OBJECT_NAME_MAX_BYTES"] + 1 + 3) + abi["MAX_OBJECTS"] - 1
+        self.assertLessEqual(worst_list, abi["FS_BUFFER_BYTES"])
+        operator = read("src/process/operator.rs")
+        self.assertIn("name.len() <= 16", operator)
+        self.assertIn("text.len() > 192", operator)
+        # Init accepts exactly the kernel fs codes 30..=33
+        # and the operator model assigns them in order.
+        init = init_source()
+        for code, handler in ((30, "fs_put_command"),
+                              (31, "fs_get_command"),
+                              (32, "fs_list_command"),
+                              (33, "fs_delete_command")):
+            self.assertIn(f"{code} => {handler}(),", init)
+        for variant, code in (("FsPut", 30), ("FsGet", 31),
+                              ("FsList", 32), ("FsDelete", 33)):
+            self.assertIn(f"Self::{variant} => {code},", operator)
 
 
 class SdkAbiContractTests(unittest.TestCase):

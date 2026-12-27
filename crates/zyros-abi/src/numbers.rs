@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.15. USR-01 appends
-//! the init boot-flags slot (below); REC-01 appends
+//! Append-only user/kernel ABI v0.16. FS-01 appends
+//! the named-object `store` ops and `ENOSPC` (below);
+//! USR-01 appends the init boot-flags slot; REC-01 appends
 //! EIO for contained storage/device I/O failure;
 //! FIX-05..08 append
 //! the `node` line selector and 256-byte line cap;
@@ -22,7 +23,7 @@
 #[allow(dead_code)]
 pub const ABI_VERSION_MAJOR: u64 = 0;
 #[allow(dead_code)]
-pub const ABI_VERSION_MINOR: u64 = 15;
+pub const ABI_VERSION_MINOR: u64 = 16;
 /// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
 /// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
 /// publishes magic at `DATA_VA` and pid at
@@ -66,6 +67,36 @@ pub const SYS_POWER: u64 = 12;
 pub const SYS_STORE: u64 = 13;
 pub const STORE_WRITE_NOTE: u64 = 0;
 pub const STORE_READ_NOTE: u64 = 1;
+/// FS-01 (ADR-118): named objects (small files) over
+/// the same `store` syscall, init-only like the note.
+/// Every fs op takes rsi = ptr to a writable
+/// `FS_BUFFER_BYTES` buffer; rdx is the input length:
+/// PUT buffer is `[name_len u8][name][data]` and
+/// returns the data length, GET/DELETE buffer is the
+/// name (GET copies the data back to the buffer start
+/// and returns its length, DELETE returns 0), LIST
+/// takes rdx = 0 and copies `name:len` entries joined
+/// by single spaces, returning that length (0 when no
+/// objects). Names are 1..=16 bytes `[a-z0-9]` then
+/// `[a-z0-9._-]`; data is 0..=192 arbitrary bytes.
+/// Refusals: `-EPERM` non-init or recovery/read-only
+/// mount, `-EINVAL` bad name/length/buffer shape,
+/// `-EFAULT` bad buffer, `-ENOENT` missing object,
+/// `-ENOSPC` object-count/packed-region capacity,
+/// `-EAGAIN` storage quota, `-EIO`/`-ETIMEDOUT`
+/// contained device failure. Put/delete append and
+/// flush before returning, like the note write.
+pub const STORE_FS_PUT: u64 = 2;
+pub const STORE_FS_GET: u64 = 3;
+pub const STORE_FS_LIST: u64 = 4;
+pub const STORE_FS_DELETE: u64 = 5;
+pub const FS_BUFFER_BYTES: usize = 256;
+#[allow(dead_code)]
+pub const OBJECT_NAME_MAX_BYTES: usize = 16;
+#[allow(dead_code)]
+pub const OBJECT_DATA_MAX_BYTES: usize = 192;
+#[allow(dead_code)]
+pub const MAX_OBJECTS: usize = 8;
 pub const SYS_NODE: u64 = 14;
 /// FIX-05/FIX-08 (ADR-113): node(rdi = ptr, rsi = cap,
 /// rdx = selector) -> line length. Selector 0 is the
@@ -137,3 +168,9 @@ pub const ETIMEDOUT: i64 = 110;
 /// distinct from -EPERM (mount refused the write
 /// before any I/O) and -ETIMEDOUT (deadline expired).
 pub const EIO: i64 = 5;
+
+/// FS-01 (ADR-118): named-object capacity reached
+/// (object count or the packed record region). The
+/// mutation appended nothing; deleting or shrinking
+/// an object makes room.
+pub const ENOSPC: i64 = 28;

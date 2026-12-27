@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! AD-09 (ADR-107) ABI compatibility gate: the frozen
-//! v0.15 contract (USR-01 append: init boot-flags slot,
+//! v0.16 contract (FS-01 append: named-object store
+//! ops and ENOSPC; USR-01 append: init boot-flags slot,
 //! no renumbering), pinned from outside the crate the
 //! way a third-party program would depend on it. Any
 //! renumbering, errno drift or entry-ABI change fails
@@ -11,8 +12,8 @@
 use zyros_abi::*;
 
 #[test]
-fn frozen_v015_syscall_table() {
-    assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 15));
+fn frozen_v016_syscall_table() {
+    assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 16));
     assert_eq!(SYSCALL_VECTOR, 0x80);
     let table = [
         ("exit", SYS_EXIT, 0),
@@ -43,13 +44,13 @@ fn frozen_v015_syscall_table() {
 }
 
 #[test]
-fn frozen_v015_errno_and_constants() {
+fn frozen_v016_errno_and_constants() {
     assert_eq!(
         [
             EPERM, ENOENT, ECHILD, EAGAIN, ENOMEM, EFAULT, EBUSY, EINVAL, EPIPE, ENOSYS, ESRCH,
-            ETIMEDOUT, EIO
+            ETIMEDOUT, EIO, ENOSPC
         ],
-        [1, 2, 10, 11, 12, 14, 16, 22, 32, 38, 3, 110, 5]
+        [1, 2, 10, 11, 12, 14, 16, 22, 32, 38, 3, 110, 5, 28]
     );
     assert_eq!(IPC_MSG_BYTES, 128);
     assert_eq!(
@@ -58,6 +59,19 @@ fn frozen_v015_errno_and_constants() {
     );
     assert_eq!(GRANT_NET, 256);
     assert_eq!((STORE_WRITE_NOTE, STORE_READ_NOTE), (0, 1));
+    assert_eq!(
+        (STORE_FS_PUT, STORE_FS_GET, STORE_FS_LIST, STORE_FS_DELETE),
+        (2, 3, 4, 5)
+    );
+    assert_eq!(
+        (
+            FS_BUFFER_BYTES,
+            OBJECT_NAME_MAX_BYTES,
+            OBJECT_DATA_MAX_BYTES,
+            MAX_OBJECTS
+        ),
+        (256, 16, 192, 8)
+    );
     assert_eq!((POWER_SHUTDOWN, POWER_REBOOT), (0, 1));
     assert_eq!(
         (SVC_CONTROL_START, SVC_CONTROL_STOP, SVC_CONTROL_RESTART),

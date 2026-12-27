@@ -195,6 +195,23 @@ pub const STORE_WRITE_NOTE: u64 = abi::STORE_WRITE_NOTE;
 /// Store operation: read the note.
 #[allow(dead_code)]
 pub const STORE_READ_NOTE: u64 = abi::STORE_READ_NOTE;
+/// FS-01 (ADR-118, ABI v0.16 append): named-object
+/// store ops (put/get/list/delete) over the same
+/// init-only `store` syscall; see the ABI numbers
+/// module for the buffer contract. `ENOSPC` is the
+/// capacity refusal.
+#[allow(dead_code)]
+pub const STORE_FS_PUT: u64 = abi::STORE_FS_PUT;
+#[allow(dead_code)]
+pub const STORE_FS_GET: u64 = abi::STORE_FS_GET;
+#[allow(dead_code)]
+pub const STORE_FS_LIST: u64 = abi::STORE_FS_LIST;
+#[allow(dead_code)]
+pub const STORE_FS_DELETE: u64 = abi::STORE_FS_DELETE;
+#[allow(dead_code)]
+pub const FS_BUFFER_BYTES: usize = abi::FS_BUFFER_BYTES;
+#[allow(dead_code)]
+pub const ENOSPC: i64 = abi::ENOSPC;
 /// Syscall number (ABI v0.7 append, NV-08; v0.13
 /// selector, FIX-05/FIX-08): node(rdi = ptr, rsi = cap,
 /// rdx = selector) -> line length. Init-only; cap must
@@ -2283,6 +2300,28 @@ mod tests {
             (b"write note".as_slice(), OperatorCommand::Unknown, 0),
             (b"write note ".as_slice(), OperatorCommand::Unknown, 0),
             (b"read notes".as_slice(), OperatorCommand::Unknown, 0),
+            (b"fs put alpha one".as_slice(), OperatorCommand::FsPut, 30),
+            (
+                b"fs put beta.txt two two".as_slice(),
+                OperatorCommand::FsPut,
+                30,
+            ),
+            (b"fs get alpha".as_slice(), OperatorCommand::FsGet, 31),
+            (b"fs ls".as_slice(), OperatorCommand::FsList, 32),
+            (b"fs rm alpha".as_slice(), OperatorCommand::FsDelete, 33),
+            (b"fs put alpha".as_slice(), OperatorCommand::Unknown, 0),
+            (b"fs put Alpha one".as_slice(), OperatorCommand::Unknown, 0),
+            (b"fs put a/b one".as_slice(), OperatorCommand::Unknown, 0),
+            (
+                b"fs put alpha  padded".as_slice(),
+                OperatorCommand::Unknown,
+                0,
+            ),
+            (b"fs get".as_slice(), OperatorCommand::Unknown, 0),
+            (b"fs get a b".as_slice(), OperatorCommand::Unknown, 0),
+            (b"fs ls x".as_slice(), OperatorCommand::Unknown, 0),
+            (b"fs rm .hidden".as_slice(), OperatorCommand::Unknown, 0),
+            (b"fs".as_slice(), OperatorCommand::Unknown, 0),
             (b"net status".as_slice(), OperatorCommand::NetStatus, 10),
             (b"ping 10.0.2.2".as_slice(), OperatorCommand::Ping, 11),
             (b"ping 192.168.0.1".as_slice(), OperatorCommand::Ping, 11),
@@ -2326,7 +2365,24 @@ mod tests {
             Some(b"hello-zyros".as_slice())
         );
         assert_eq!(note_text(b"write note  padded"), None);
+        assert_eq!(
+            fs_put_parts(b"fs put beta.txt two two"),
+            Some((b"beta.txt".as_slice(), b"two two".as_slice()))
+        );
+        assert_eq!(fs_put_parts(b"fs put alpha "), None);
+        assert_eq!(
+            fs_name_arg(b"fs get alpha", b"fs get "),
+            Some(b"alpha".as_slice())
+        );
+        assert_eq!(fs_name_arg(b"fs rm alpha", b"fs get "), None);
+        assert_eq!(OperatorCommand::FsPut.as_str(), "fs-put");
+        assert_eq!(OperatorCommand::FsList.as_str(), "fs-list");
         assert_eq!((SYS_STORE, STORE_WRITE_NOTE, STORE_READ_NOTE), (13, 0, 1));
+        assert_eq!(
+            (STORE_FS_PUT, STORE_FS_GET, STORE_FS_LIST, STORE_FS_DELETE),
+            (2, 3, 4, 5)
+        );
+        assert_eq!((FS_BUFFER_BYTES, ENOSPC), (256, 28));
         assert_eq!(SYS_NODE, 14);
         // Health line: exact fixed-width demo shape.
         let (line, len) = format_health_line(

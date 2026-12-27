@@ -3,7 +3,8 @@
 //! Stable numeric contract for freestanding callers and the kernel.
 //! AD-09 (ADR-107) freezes ABI v0.11; NET-01 appends v0.12,
 //! FIX-05..08 append v0.13, REC-01 appends v0.14 (EIO), USR-01 appends v0.15
-//! (init boot-flags slot), and AD-09 adds the typed
+//! (init boot-flags slot), FS-01 appends v0.16 (named-object
+//! store ops, ENOSPC), and AD-09 adds the typed
 //! userspace SDK behind the `sdk` feature; the kernel
 //! builds without it and sees only the numbers.
 mod numbers;
@@ -44,9 +45,9 @@ mod tests {
         assert_eq!(
             [
                 EPERM, ENOENT, ESRCH, ECHILD, EAGAIN, ENOMEM, EFAULT, EBUSY, EINVAL, EPIPE, ENOSYS,
-                ETIMEDOUT, EIO
+                ETIMEDOUT, EIO, ENOSPC
             ],
-            [1, 2, 3, 10, 11, 12, 14, 16, 22, 32, 38, 110, 5]
+            [1, 2, 3, 10, 11, 12, 14, 16, 22, 32, 38, 110, 5, 28]
         );
         assert_eq!((SYSCALL_VECTOR, GRANT_NET, IPC_MSG_BYTES), (128, 256, 128));
         assert_eq!(
@@ -54,7 +55,7 @@ mod tests {
             (0, 1, 2)
         );
         // AD-09 freeze pins: version, entry ABI, window.
-        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 15));
+        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 16));
         assert_eq!(
             (NODE_LINE_BYTES, NODE_OP_HEALTH, NODE_OP_STATUS),
             (256, 0, 1)
@@ -63,5 +64,19 @@ mod tests {
         assert_eq!(DATA_VA, 0x401000);
         assert_eq!((CHAN_CONSOLE_OUT, CHAN_CONSOLE_IN), (0, 1));
         assert_eq!((INIT_BOOT_FLAGS_OFFSET, INIT_BOOT_FLAG_DEMO), (48, 1));
+        // FS-01 append pins: store fs ops and bounds.
+        assert_eq!(
+            (STORE_FS_PUT, STORE_FS_GET, STORE_FS_LIST, STORE_FS_DELETE),
+            (2, 3, 4, 5)
+        );
+        assert_eq!(
+            (
+                FS_BUFFER_BYTES,
+                OBJECT_NAME_MAX_BYTES,
+                OBJECT_DATA_MAX_BYTES,
+                MAX_OBJECTS
+            ),
+            (256, 16, 192, 8)
+        );
     }
 }

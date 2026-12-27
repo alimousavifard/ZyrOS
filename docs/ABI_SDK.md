@@ -1,8 +1,11 @@
 # ZyrOS ABI & SDK (AD-09)
 
-The user/kernel contract is **frozen at ABI v0.15**
-(ADR-107, appended by ADR-112, ADR-113, ADR-115 and
-ADR-116). USR-01 appends no syscall number: it adds
+The user/kernel contract is **frozen at ABI v0.16**
+(ADR-107, appended by ADR-112, ADR-113, ADR-115,
+ADR-116 and ADR-118). FS-01 appends no syscall
+number: it adds named-object ops to `store` and the
+`ENOSPC` errno (below). USR-01 appends no syscall
+number either: it adds
 the init boot-flags slot (below) and typed SDK
 wrappers for the existing init-only numbers, so the
 Rust init (`userspace/init`) runs entirely on the SDK. The single source of truth is the
@@ -46,7 +49,7 @@ return `-errno` with the frozen errno values
 (`EPERM` 1, `ENOENT` 2, `ESRCH` 3, `ECHILD` 10,
 `EAGAIN` 11, `ENOMEM` 12, `EFAULT` 14, `EBUSY` 16,
 `EINVAL` 22, `EPIPE` 32, `ENOSYS` 38,
-`ETIMEDOUT` 110, `EIO` 5). Pointer
+`ETIMEDOUT` 110, `EIO` 5, `ENOSPC` 28). Pointer
 arguments are copy-in/out through writable NX leaves
 only: a message in rodata is rejected, so copy
 constants into a RW buffer first. IPC messages are at
@@ -69,7 +72,7 @@ by per-process grants (`CHAN_CONSOLE_OUT` 0,
 | 10 | `opcmd` | operator command path (init) |
 | 11 | `kill` | rdi = pid (init) |
 | 12 | `power` | rdi = shutdown/reboot (init) |
-| 13 | `store` | rdi = op, note write/read (init) |
+| 13 | `store` | rdi = op, note write/read + FS-01 named objects (init) |
 | 14 | `node` | rdi = ptr, rsi = cap 256, rdx = selector 0 health / 1 status (init) |
 | 15 | `net_send` | frame pipe, grant-gated |
 | 16 | `net_recv` | rdx = deadline ticks |
@@ -82,6 +85,23 @@ Init-only syscalls refuse other callers with
 `-EPERM`; grants refuse ungranted channels and the
 network pipe the same way. The kernel never trusts a
 pointer: every copy validates the caller's leaves.
+
+FS-01 `store` ops (ABI v0.16, ADR-118): `STORE_FS_PUT`
+2, `STORE_FS_GET` 3, `STORE_FS_LIST` 4,
+`STORE_FS_DELETE` 5 over a writable 256-byte
+(`FS_BUFFER_BYTES`) buffer at rsi, rdx = input
+length. Put input is `[name_len u8][name][data]`
+(name 1..=16 bytes, first `[a-z0-9]`, rest
+`[a-z0-9._-]`; data 0..=192 arbitrary bytes) and
+returns the data length; get/delete input is the
+name (get copies data to the buffer start and
+returns its length, delete returns 0); list takes
+rdx = 0 and copies `name:len` entries joined by
+single spaces. At most 8 objects share the packed
+record region; capacity refusal is `-ENOSPC`,
+recovery/read-only mount `-EPERM`, missing object
+`-ENOENT`, storage quota `-EAGAIN`. Put/delete
+append and flush before returning, like the note.
 
 ## SDK
 
@@ -127,7 +147,10 @@ convention. USR-01 adds the init-only wrappers
 `spawn`, `wait`, `svc_status`, `opcmd`, `kill`,
 `power`, `store_write_note`, `store_read_note`,
 `node_line`, `svc_control`, `net_status` and
-`init_boot_flags` over the existing frozen numbers
+`init_boot_flags` over the existing frozen numbers.
+FS-01 adds `store_fs_put`, `store_fs_get`,
+`store_fs_list` and `store_fs_delete` over the
+caller-supplied 256-byte buffer
 (the kernel still refuses non-init callers with
 `-EPERM`); negative results decode to `Error`, so a
 refused spawn can never be mistaken for a pid.

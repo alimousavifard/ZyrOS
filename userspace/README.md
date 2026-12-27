@@ -2,7 +2,7 @@
 
 AD-07 (ADR-099): the independent Rust userspace workspace.
 Programs here are freestanding ring-3 ELF64 images, not
-kernel code. They build against the frozen ABI v0.15
+kernel code. They build against the frozen ABI v0.16
 in `crates/zyros-abi` through its typed `sdk` feature
 (AD-09; see `docs/ABI_SDK.md`) and enter through entry
 ABI v1 (`rdi = pid`, `rsi = process magic`,
@@ -43,7 +43,9 @@ operational operator loop), and enters it through
 entry ABI v1. Image 13 is not spawnable. It replaced
 the hand-written assembly init blob with the same
 syscall sequence, operator replies and lifecycle
-behavior; the remaining assembly blobs are the
+behavior; FS-01 (ADR-118) adds its `fs put/get/ls/rm`
+operator commands over the SDK named-object wrappers.
+The remaining assembly blobs are the
 kernel-adjacent child/service programs (console,
 ping/pong, waiter, exit/fault children).
 
