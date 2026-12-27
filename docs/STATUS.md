@@ -1,4 +1,27 @@
-## AD-08 — service lifecycle (candidate)
+## AD-09 — ABI freeze and SDK (candidate)
+
+AD-08 accepted: merged to `main` as `c3e8767`,
+version `0.2.0`.
+
+[ADR-107](decisions/ADR-107-abi-sdk.md) documents
+AD-09. The user/kernel contract is frozen at
+ABI v0.11 (append-only; breaking change needs a new
+major version and ADR), `zyros-abi` aligns to
+`0.11.0` and owns `DATA_VA` and the well-known
+channels. The `sdk` feature adds typed wrappers
+(`exit`, `getpid`, `write_console`, `yield_now`,
+`sleep`, `send`, `recv`, `verify_entry`), each
+exactly one gate; `hello` and `oksvc` run entirely
+on the SDK with unchanged syscall totals. The
+compatibility gate
+(`crates/zyros-abi/tests/abi_compat.rs`) pins the
+frozen table from a consumer's view, and
+[ABI_SDK.md](ABI_SDK.md) documents the contract
+with a complete example. Exact-commit CI is the
+acceptance gate. No `ci.yml` change; 34 profiles;
+version stays `0.2.0`.
+
+## AD-08 — service lifecycle (accepted)
 
 PERF-10+11 accepted: merged to `main` as `4ac936f`,
 version `0.2.0`.

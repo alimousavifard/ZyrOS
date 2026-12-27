@@ -7,6 +7,29 @@
 //! returns full 64-bit counters) and gives blocking
 //! `net_recv` a bounded deadline argument in rdx
 //! (0 = 64-tick default, 1..=512 explicit).
+/// AD-09 (ADR-107): the ABI is frozen at v0.11. The
+/// contract is append-only: numbers, errno values and
+/// argument conventions below never change meaning;
+/// new capability appends a number or versions its
+/// arguments (as `net_status` did). A breaking change
+/// requires a new major version and a new ADR.
+#[allow(dead_code)]
+pub const ABI_VERSION_MAJOR: u64 = 0;
+#[allow(dead_code)]
+pub const ABI_VERSION_MINOR: u64 = 11;
+/// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
+/// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
+/// publishes magic at `DATA_VA` and pid at
+/// `DATA_VA + 8` in every process window.
+#[allow(dead_code)]
+pub const ENTRY_ABI_VERSION: u64 = 1;
+#[allow(dead_code)]
+pub const DATA_VA: u64 = 0x401000;
+/// Well-known IPC channels (grants still gate access).
+#[allow(dead_code)]
+pub const CHAN_CONSOLE_OUT: u64 = 0;
+#[allow(dead_code)]
+pub const CHAN_CONSOLE_IN: u64 = 1;
 pub const SYSCALL_VECTOR: u64 = 0x80;
 pub const SYS_EXIT: u64 = 0;
 pub const SYS_WRITE: u64 = 1;

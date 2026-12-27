@@ -101,6 +101,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [103](ADR-103-perf-console-ipc-scheduler.md) | Console/IPC batching and scheduler efficiency | PERF-06+07 accepted (merged `1266df5`, 34 profiles, version 0.2.0) |
 | [104](ADR-104-perf-memory-elf-network-rx.md) | Memory/ELF efficiency and batch network RX | PERF-08+09 accepted (merged `3ff2c5f`, 34 profiles, version 0.2.0) |
 | [105](ADR-105-perf-runtime-split-quotas-stability.md) | Runtime split, oksvc Rust migration, per-service quotas, stability | PERF-10+11 accepted (merged `4ac936f`, 34 profiles, version 0.2.0) |
-| [106](ADR-106-service-lifecycle.md) | Service lifecycle: explicit states, operator control, dependencies, failure classes | AD-08 candidate pending exact-commit CI |
+| [106](ADR-106-service-lifecycle.md) | Service lifecycle: explicit states, operator control, dependencies, failure classes | AD-08 accepted (merged `c3e8767`, 34 profiles, version 0.2.0) |
+| [107](ADR-107-abi-sdk.md) | ABI v0.11 freeze and typed userspace SDK | AD-09 candidate pending exact-commit CI |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.

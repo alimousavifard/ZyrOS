@@ -8,4 +8,4 @@ description = "First independent Rust userspace program for ZyrOS (AD-07)"
 publish = false
 
 [dependencies]
-zyros-abi = { path = "../../crates/zyros-abi" }
+zyros-abi = { path = "../../crates/zyros-abi", features = ["sdk"] }
