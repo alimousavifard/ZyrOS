@@ -104,6 +104,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [106](ADR-106-service-lifecycle.md) | Service lifecycle: explicit states, operator control, dependencies, failure classes | AD-08 accepted (merged `c3e8767`, 34 profiles, version 0.2.0) |
 | [107](ADR-107-abi-sdk.md) | ABI v0.11 freeze and typed userspace SDK | AD-09 accepted (merged `803516b`, 34 profiles, version 0.2.0) |
 | [108](ADR-108-fix-stability-storage-spawn-health.md) | Stability verdict, storage mount states, transactional spawn, health width | FIX-01..04 accepted (merged `bc04e35`, 34 profiles, version 0.2.0) |
-| [109](ADR-109-stability-suites-error-classification.md) | Stability suites (boot-loop/idle/mixed/churn) and error classification with contained blast radius | STB-01+02 candidate pending exact-commit CI |
+| [109](ADR-109-stability-suites-error-classification.md) | Stability suites (boot-loop/idle/mixed/churn) and error classification with contained blast radius | STB-01+02 accepted (merged `ac7f0bd`, 34 profiles, version 0.2.0) |
+| [110](ADR-110-resource-quotas.md) | Complete resource quotas: CPU budget throttle, IPC service+generation accounting, storage/net/child/log quotas | RES-01 candidate pending exact-commit CI |
 
 **WP06 next review** covers hardware evidence for delivery closure after the host model passes CI. Live routing remains blocked.

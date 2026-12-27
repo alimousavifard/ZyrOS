@@ -1,11 +1,9 @@
 # ADR-109: Stability suites and error classification (STB-01+02)
 
-Status: STB-01+02 candidate pending exact-commit CI
-(34 profiles, version stays `0.2.0`). FIX-01..04 is
-accepted: merged to `main` as `bc04e35`. This package
-is based on `bc04e35` and bundles that acceptance
-record (decisions index, STATUS, CHANGELOG, ADR-108
-status line).
+Status: STB-01+02 accepted: merged to `main` as
+`ac7f0bd` after exact-commit CI (34 profiles, version
+`0.2.0`). FIX-01..04 was accepted at `bc04e35`; this
+package bundled that acceptance record.
 
 ## Context
 

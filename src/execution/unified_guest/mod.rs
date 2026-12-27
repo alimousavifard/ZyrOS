@@ -225,6 +225,12 @@ struct UnifiedContext {
     /// spurious heartbeat) that continued the node
     /// instead of halting; each emits `[RT-CONTAINED]`.
     contained_events: u64,
+    /// RES-01 (ADR-110): resource-quota state (CPU
+    /// budgets, storage/net/log window counters, child
+    /// rejects). IPC quota accounting lives in `ipc`
+    /// keyed by service identity; the overall log quota
+    /// lives in the serial layer beside the ring.
+    quotas: QuotaTable,
     /// PERF-01 (ADR-100) baseline snapshot at the first
     /// operator prompt: tick, dispatches and serial trace
     /// bytes when init first parks in `opcmd`
@@ -970,6 +976,62 @@ fn record_contained(
     serial::write_dec_u64(context.contained_events);
     serial::write_str("\r\n");
 }
+/// RES-01 (ADR-110): stable quota principal for a user
+/// process. Supervised services key on (service id,
+/// generation); init and the console service are the
+/// critical principals; unsupervised children key on
+/// their entity slot so a respawn inherits at most one
+/// short window of usage.
+fn quota_key(context: &UnifiedContext, pid: u64, slot: usize) -> ServiceKey {
+    if pid == 1 {
+        ServiceKey::INIT
+    } else if let Some(key) = context.supervisor.service_key_of_pid(pid) {
+        key
+    } else if context.ipc.receiver_live(CHAN_CONSOLE_OUT)
+        && context.ipc.receiver(CHAN_CONSOLE_OUT) == pid
+    {
+        ServiceKey::CONSOLE
+    } else {
+        ServiceKey::unsupervised(slot as u64)
+    }
+}
+
+/// RES-01: CPU window budget for a user process: the
+/// service table value for supervised services, the
+/// default for unsupervised children. Critical
+/// principals ignore the budget (`cpu_eligible`).
+fn quota_cpu_budget(context: &UnifiedContext, pid: u64) -> u64 {
+    context
+        .supervisor
+        .service_of_pid(pid)
+        .and_then(Supervisor::def)
+        .map_or(crate::process::quotas::CPU_BUDGET_DEFAULT_TICKS, |def| {
+            def.cpu_budget_ticks
+        })
+}
+
+/// RES-01: whether a queued entity may dispatch at
+/// `now`. Kernel workers, the isolated profile and
+/// critical principals always dispatch; a supervised or
+/// unsupervised user process whose CPU budget is
+/// exhausted in this window is skipped (throttled),
+/// never killed, until the window resets.
+fn quota_eligible(context: &UnifiedContext, entity: u64, now: u64) -> bool {
+    if !context.production || context.table.kind(entity) != Some(um::EntityKind::UserProcess) {
+        return true;
+    }
+    let slot = (entity - context.table.workers() - 1) as usize;
+    let pid = context.slot_pid[slot];
+    if pid == 0 {
+        return true;
+    }
+    context.quotas.cpu_eligible(
+        quota_key(context, pid, slot),
+        now,
+        quota_cpu_budget(context, pid),
+    )
+}
+
 fn record_ipc_send(pid: u64, channel: u64, bytes: &[u8], via: &str) {
     serial::write_str("[RT-IPC-SEND] pid=");
     serial::write_dec_u64(pid);
@@ -1187,19 +1249,36 @@ fn poll_net_input(context: &mut UnifiedContext) {
     };
     match held {
         Some((physical, len)) => {
-            // SAFETY: held DMA frame via HHDM, length
-            // class-checked at harvest; consumed (and
-            // reposted) only after the copy completes.
-            let bytes = unsafe {
-                core::slice::from_raw_parts((context.hhdm_offset + physical) as *const u8, len)
-            };
-            copyout(context, context.user_roots[slot], ptr, bytes);
+            // RES-01 (ADR-110): RX packet quota. Exhaustion
+            // drops the frame classed and wakes the service
+            // with -EAGAIN, exactly the deadline outcome it
+            // already handles; the held buffer is still
+            // consumed/reposted below so DMA pool accounting
+            // stays exact, and the drop joins the device
+            // drop counter as well as the quota counter.
+            if context.quotas.admit_net_rx(now) {
+                // SAFETY: held DMA frame via HHDM, length
+                // class-checked at harvest; consumed (and
+                // reposted) only after the copy completes.
+                let bytes = unsafe {
+                    core::slice::from_raw_parts((context.hhdm_offset + physical) as *const u8, len)
+                };
+                copyout(context, context.user_roots[slot], ptr, bytes);
+                context.phase.mark(crate::unified::Phase::NetFirstRx, now);
+                record_net_frame(pid, "rx", len as u64);
+                context.user_frames[slot].rax = len as u64;
+            } else {
+                context.net_dev.drops += 1;
+                serial::write_str("[RT-NET-QUOTA] dir=rx class=quota-net errno=");
+                serial::write_dec_u64(EAGAIN as u64);
+                serial::write_str(" drops=");
+                serial::write_dec_u64(context.quotas.net_rx_drops());
+                serial::write_str("\r\n");
+                context.user_frames[slot].rax = (-EAGAIN) as u64;
+            }
             if net_rx_consume_held(&mut context.net_dev) != Some(len) {
                 fail("net-deliver", pid);
             }
-            context.phase.mark(crate::unified::Phase::NetFirstRx, now);
-            record_net_frame(pid, "rx", len as u64);
-            context.user_frames[slot].rax = len as u64;
         }
         None => {
             context.user_frames[slot].rax = (-EAGAIN) as u64;
@@ -1245,6 +1324,10 @@ pub(super) use syscall::on_user_event;
 /// handler resumes only when the entity is redispatched.
 pub(super) fn on_timer(event: UserEvent, now: u64, stop: bool) -> bool {
     exceptions::userpreempt::clear_need_resched();
+    // RES-01: the serial overall log quota windows on
+    // this tick; updating it here keeps the serial layer
+    // free of a tick-source dependency across profiles.
+    serial::note_tick(now);
     if stop {
         ABORT.store(1, Ordering::SeqCst);
         if with_context(|c| c.production && c.validation) {
@@ -1293,6 +1376,17 @@ pub(super) fn on_timer(event: UserEvent, now: u64, stop: bool) -> bool {
                 let root = context.user_roots[slot];
                 if event.cs & 0x3 != 0x3 || !authorize_event(&event, &context.expect, root) {
                     fail("tick-auth", event.vector);
+                }
+                // RES-01 (ADR-110): charge this tick to the
+                // interrupted service principal. Kernel
+                // workers and idle charge nobody; critical
+                // principals are accounted, never throttled.
+                if context.production {
+                    let pid = context.slot_pid[slot];
+                    if pid != 0 {
+                        let key = quota_key(context, pid, slot);
+                        context.quotas.charge_cpu_tick(key, now);
+                    }
                 }
             }
             Some(id) => {
@@ -1395,14 +1489,53 @@ fn dispatch_loop(
         if with_context(|c| c.table.all_exited()) {
             break;
         }
-        let dispatch = match with_context(|c| c.table.dispatch_next()) {
+        // RES-01 (ADR-110): dispatch the first queued
+        // entity whose CPU budget admits it at this tick.
+        // Throttled entities stay Ready in place (counted
+        // skips); when every queued entity is throttled
+        // the dispatcher throttle-idles until the window
+        // resets instead of spinning with IF clear.
+        let now = exceptions::userpreempt::tick_cell();
+        serial::note_tick(now);
+        let (dispatch, throttle_idle) = with_context(|c| {
+            let (ids, len) = c.table.ready_queue();
+            let mut chosen = None;
+            let mut skipped = 0u64;
+            for id in ids[..len].iter().copied() {
+                if quota_eligible(c, id, now) {
+                    chosen = Some(id);
+                    break;
+                }
+                skipped += 1;
+            }
+            match chosen {
+                Some(id) => {
+                    for _ in 0..skipped {
+                        c.quotas.note_cpu_throttled_skip();
+                    }
+                    (c.table.dispatch_entity(id).map(Some), false)
+                }
+                None if len > 0 => {
+                    c.quotas.note_cpu_throttle_idle();
+                    (Ok(None), true)
+                }
+                None => (Ok(None), false),
+            }
+        });
+        let dispatch = match dispatch {
             Ok(dispatch) => dispatch,
             Err(_) => fail("state", 1),
         };
         match dispatch {
             None => {
                 // All live entities blocked: idle on kernel root.
-                let cr3_load = match with_context(|c| c.table.begin_idle()) {
+                let cr3_load = match with_context(|c| {
+                    if throttle_idle {
+                        c.table.begin_throttle_idle()
+                    } else {
+                        c.table.begin_idle()
+                    }
+                }) {
                     Ok(load) => load,
                     Err(_) => fail("idle", 0),
                 };
@@ -2131,6 +2264,7 @@ pub(super) fn run_unified<S: MemoryRegionSource>(
             operator: OperatorState::new(),
             opcmd_ptr: 0,
             contained_events: 0,
+            quotas: QuotaTable::new(),
             perf_console_tick: 0,
             perf_console_dispatches: 0,
             perf_console_trace_bytes: 0,
@@ -3270,6 +3404,7 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             operator: OperatorState::new(),
             opcmd_ptr: 0,
             contained_events: 0,
+            quotas: QuotaTable::new(),
             perf_console_tick: 0,
             perf_console_dispatches: 0,
             perf_console_trace_bytes: 0,
@@ -4326,6 +4461,15 @@ pub(super) fn run_production<S: MemoryRegionSource>(
             perf_net_rx_isr_reads: context.net_dev.rx_isr_reads,
             perf_net_rx_notifies: context.net_dev.rx_notifies,
             perf_tx_reap_skips: context.net_dev.tx_reap_skips,
+            quota_cpu_ticks: context.quotas.cpu_ticks_total(),
+            quota_cpu_throttled_skips: context.quotas.cpu_throttled_skips(),
+            quota_cpu_throttle_idles: context.quotas.cpu_throttle_idles(),
+            quota_ipc_rejects: context.ipc.quota_rejects(),
+            quota_storage_rejects: context.quotas.storage_rejects(),
+            quota_net_tx_rejects: context.quotas.net_tx_rejects(),
+            quota_net_rx_drops: context.quotas.net_rx_drops(),
+            quota_child_rejects: context.quotas.child_rejects(),
+            quota_log_drops: context.quotas.console_log_drops() + serial::log_quota_drops(),
             io_timeouts: context.io_tracker.timeouts(),
             io_last_success_tick: context.io_tracker.last_success_any_tick(),
             phase_tick: [

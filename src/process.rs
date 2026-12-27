@@ -23,6 +23,16 @@ mod abi;
 #[cfg(not(test))]
 use zyros_abi as abi;
 
+// RES-01 (ADR-110): complete resource quotas live in
+// `quotas.rs`, declared here with `#[path]` and
+// re-exported (the PERF-10 trackers pattern) so the
+// existing MODEL host steps cover it with no `ci.yml`
+// change.
+#[path = "quotas.rs"]
+pub mod quotas;
+#[allow(unused_imports)]
+pub use quotas::{QuotaClass, QuotaTable, ServiceKey, WindowCounter};
+
 /// Expected readiness blocker mask: exactly the production NO-GO
 /// blocker (bit 19), as audited by UM-01.
 pub const EXPECTED_BLOCKER_MASK: u32 = 1 << 19;
@@ -2276,6 +2286,12 @@ pub static ELF_QUOTA_IMAGE: [u8; 192] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IpcMessage {
     pub sender: u64,
+    /// RES-01 (ADR-110): stable service identity of the
+    /// sender (never the pid, which changes on restart)
+    /// and its supervisor generation. Quota accounting
+    /// sums over generations; attribution keeps both.
+    pub service: u64,
+    pub generation: u64,
     pub len: usize,
     pub bytes: [u8; IPC_MSG_BYTES],
 }
@@ -2283,6 +2299,8 @@ pub struct IpcMessage {
 impl IpcMessage {
     pub const EMPTY: Self = Self {
         sender: 0,
+        service: 0,
+        generation: 0,
         len: 0,
         bytes: [0; IPC_MSG_BYTES],
     };
@@ -2432,6 +2450,39 @@ impl IpcTable {
             .count() as u64
     }
 
+    /// RES-01 (ADR-110): messages attributed to service
+    /// `service` currently queued across every channel,
+    /// summed over all generations. A restart therefore
+    /// inherits the previous generation's queued messages
+    /// against its IPC quota until they drain or are
+    /// discarded on receiver claim: restart is not a
+    /// quota evasion path.
+    pub fn queued_by_service(&self, service: u64) -> u64 {
+        self.channels
+            .iter()
+            .flat_map(|chan| {
+                (0..chan.len)
+                    .map(move |index| chan.queue[(chan.head + index) % IPC_QUEUE_DEPTH].service)
+            })
+            .filter(|queued_service| *queued_service == service)
+            .count() as u64
+    }
+
+    /// RES-01: messages attributed to exactly one
+    /// (service, generation) pair currently queued.
+    pub fn queued_by_key(&self, key: ServiceKey) -> u64 {
+        self.channels
+            .iter()
+            .flat_map(|chan| {
+                (0..chan.len).map(move |index| {
+                    let message = chan.queue[(chan.head + index) % IPC_QUEUE_DEPTH];
+                    (message.service, message.generation)
+                })
+            })
+            .filter(|queued| *queued == (key.service, key.generation))
+            .count() as u64
+    }
+
     pub fn receiver(&self, channel: u64) -> u64 {
         if channel as usize >= IPC_CHANNELS {
             return 0;
@@ -2519,6 +2570,7 @@ impl IpcTable {
     pub fn send(
         &mut self,
         sender: u64,
+        key: ServiceKey,
         grants: u64,
         channel: u64,
         bytes: &[u8],
@@ -2533,6 +2585,8 @@ impl IpcTable {
         }
         let mut message = IpcMessage::EMPTY;
         message.sender = sender;
+        message.service = key.service;
+        message.generation = key.generation;
         message.len = bytes.len();
         message.bytes[..bytes.len()].copy_from_slice(bytes);
         match self.enqueue(channel as usize, message) {
@@ -2551,26 +2605,29 @@ impl IpcTable {
         }
     }
 
-    /// PERF-11 (ADR-105): granted send under a per-service
-    /// IPC quota. When `sender` already holds `quota`
-    /// messages queued across all channels the send is
-    /// refused `-EAGAIN` and counted as a quota reject,
-    /// even if the target channel still has room; the
-    /// table is otherwise unchanged.
+    /// PERF-11 (ADR-105) granted send under a per-service
+    /// IPC quota; RES-01 (ADR-110) keys the accounting by
+    /// stable service identity instead of pid. When the
+    /// service already holds `quota` messages queued
+    /// across all channels and all generations the send
+    /// is refused `-EAGAIN` and counted as a quota
+    /// reject, even if the target channel still has
+    /// room; the table is otherwise unchanged.
     pub fn send_with_quota(
         &mut self,
         sender: u64,
+        key: ServiceKey,
         grants: u64,
         channel: u64,
         bytes: &[u8],
         quota: u64,
     ) -> Result<u64, IpcError> {
-        if self.queued_by_sender(sender) >= quota {
+        if self.queued_by_service(key.service) >= quota {
             self.quota_rejects += 1;
             self.send_eagain += 1;
             return Err(IpcError::Again);
         }
-        self.send(sender, grants, channel, bytes)
+        self.send(sender, key, grants, channel, bytes)
     }
 
     /// Kernel-originated send (console echo, completed input
@@ -2581,6 +2638,8 @@ impl IpcTable {
         }
         let mut message = IpcMessage::EMPTY;
         message.sender = 0;
+        message.service = ServiceKey::KERNEL.service;
+        message.generation = ServiceKey::KERNEL.generation;
         message.len = bytes.len();
         message.bytes[..bytes.len()].copy_from_slice(bytes);
         let wake = self.enqueue(channel as usize, message)?;
@@ -2596,6 +2655,7 @@ impl IpcTable {
     pub fn console_write(
         &mut self,
         sender: u64,
+        key: ServiceKey,
         grants: u64,
         bytes: &[u8],
     ) -> Result<u64, IpcError> {
@@ -2610,6 +2670,8 @@ impl IpcTable {
         }
         let mut message = IpcMessage::EMPTY;
         message.sender = sender;
+        message.service = key.service;
+        message.generation = key.generation;
         message.len = bytes.len();
         message.bytes[..bytes.len()].copy_from_slice(bytes);
         self.enqueue(CHAN_CONSOLE_OUT as usize, message)
@@ -3025,6 +3087,13 @@ pub struct ServiceDef {
     /// running heartbeat service silent for this long is
     /// stalled, however busy the rest of the node is.
     pub heartbeat_window_ticks: u64,
+    /// RES-01 (ADR-110): CPU budget in ticks per
+    /// `quotas::CPU_WINDOW_TICKS` window. Exhaustion
+    /// throttles dispatch until the window resets; it
+    /// never kills the service. Init and the console
+    /// service are not in this table and are critical
+    /// (exempt) by `ServiceKey::is_critical`.
+    pub cpu_budget_ticks: u64,
 }
 
 /// The static service table, in start order. First starts must
@@ -3062,6 +3131,7 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         ipc_quota: 0,
         depends_on: 0,
         heartbeat_window_ticks: 0,
+        cpu_budget_ticks: 128,
     },
     ServiceDef {
         id: 2,
@@ -3077,6 +3147,7 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         ipc_quota: 1,
         depends_on: 0,
         heartbeat_window_ticks: 512,
+        cpu_budget_ticks: 128,
     },
     ServiceDef {
         id: 3,
@@ -3092,6 +3163,7 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         ipc_quota: 0,
         depends_on: 0,
         heartbeat_window_ticks: 0,
+        cpu_budget_ticks: 128,
     },
     ServiceDef {
         id: 4,
@@ -3107,6 +3179,7 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         ipc_quota: 4,
         depends_on: 0,
         heartbeat_window_ticks: 0,
+        cpu_budget_ticks: 192,
     },
     ServiceDef {
         id: 5,
@@ -3124,6 +3197,7 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         // service up: killsvc depends on netsvc (id 4).
         depends_on: 1 << 4,
         heartbeat_window_ticks: 0,
+        cpu_budget_ticks: 128,
     },
 ];
 
@@ -3432,6 +3506,21 @@ impl Supervisor {
                     && svc.pid == pid
             })
             .map(|(def, _)| def.id)
+    }
+
+    /// RES-01 (ADR-110): current generation of a service
+    /// (its start count; 0 before the first start, 1 for
+    /// the first run, incremented by every restart).
+    pub fn generation(&self, id: u64) -> u64 {
+        Self::slot(id).map_or(0, |slot| self.services[slot].starts)
+    }
+
+    /// RES-01: stable (service, generation) identity of
+    /// the service currently running as `pid`, if any.
+    /// IPC and CPU accounting key on this, never the pid.
+    pub fn service_key_of_pid(&self, pid: u64) -> Option<ServiceKey> {
+        let id = self.service_of_pid(pid)?;
+        Some(ServiceKey::new(id, self.generation(id)))
     }
 
     /// One heartbeat message from the running service pid.
@@ -4513,24 +4602,33 @@ mod tests {
     fn ipc_grants_queue_full_and_fifo() {
         let mut ipc = IpcTable::new();
         // No grant: -EPERM class, queue unchanged.
-        assert_eq!(ipc.send(9, 0, CHAN_PING, b"x"), Err(IpcError::Perm));
+        assert_eq!(
+            ipc.send(9, ServiceKey::unsupervised(9), 0, CHAN_PING, b"x"),
+            Err(IpcError::Perm)
+        );
         assert_eq!(ipc.recv(9, 0, CHAN_PING), Err(IpcError::Perm));
         // Unknown channel / bad lengths: -EINVAL class.
-        assert_eq!(ipc.send(1, INIT_GRANTS, 99, b"x"), Err(IpcError::Inval));
         assert_eq!(
-            ipc.send(1, INIT_GRANTS, CHAN_PING, b""),
+            ipc.send(1, ServiceKey::INIT, INIT_GRANTS, 99, b"x"),
             Err(IpcError::Inval)
         );
         assert_eq!(
-            ipc.send(1, INIT_GRANTS, CHAN_PING, &[0u8; 129]),
+            ipc.send(1, ServiceKey::INIT, INIT_GRANTS, CHAN_PING, b""),
+            Err(IpcError::Inval)
+        );
+        assert_eq!(
+            ipc.send(1, ServiceKey::INIT, INIT_GRANTS, CHAN_PING, &[0u8; 129]),
             Err(IpcError::Inval)
         );
         // Fill before the receiver spawns: depth exactly 4.
         for seq in 0..4u8 {
-            assert_eq!(ipc.send(1, INIT_GRANTS, CHAN_PING, &[0xf0, seq]), Ok(0));
+            assert_eq!(
+                ipc.send(1, ServiceKey::INIT, INIT_GRANTS, CHAN_PING, &[0xf0, seq]),
+                Ok(0)
+            );
         }
         assert_eq!(
-            ipc.send(1, INIT_GRANTS, CHAN_PING, b"full"),
+            ipc.send(1, ServiceKey::INIT, INIT_GRANTS, CHAN_PING, b"full"),
             Err(IpcError::Again)
         );
         assert_eq!(ipc.queue_len(CHAN_PING), IPC_QUEUE_DEPTH);
@@ -4545,7 +4643,10 @@ mod tests {
         assert_eq!(ipc.recv(20, pong_grants, CHAN_PING), Err(IpcError::Block));
         // Blocked delivery exactly once.
         ipc.note_blocked(20, CHAN_PING);
-        assert_eq!(ipc.send(1, INIT_GRANTS, CHAN_PING, b"wake"), Ok(20));
+        assert_eq!(
+            ipc.send(1, ServiceKey::INIT, INIT_GRANTS, CHAN_PING, b"wake"),
+            Ok(20)
+        );
         let (pid, msg) = ipc.deliver_blocked(CHAN_PING).unwrap();
         assert_eq!((pid, &msg.bytes[..msg.len]), (20, b"wake".as_slice()));
         assert_eq!(ipc.deliver_blocked(CHAN_PING), None);
@@ -4563,9 +4664,15 @@ mod tests {
         let grants = grant_recv(CHAN_PONG);
         ipc.claim_receivers(19, grants);
         let sender = grant_send(CHAN_PONG);
-        assert_eq!(ipc.send(20, sender, CHAN_PONG, b"hi"), Ok(0));
+        assert_eq!(
+            ipc.send(20, ServiceKey::unsupervised(20), sender, CHAN_PONG, b"hi"),
+            Ok(0)
+        );
         ipc.terminate(19);
-        assert_eq!(ipc.send(20, sender, CHAN_PONG, b"hi"), Err(IpcError::Pipe));
+        assert_eq!(
+            ipc.send(20, ServiceKey::unsupervised(20), sender, CHAN_PONG, b"hi"),
+            Err(IpcError::Pipe)
+        );
         assert_eq!(ipc.send_epipe(), 1);
         assert!(!ipc.receiver_live(CHAN_PONG));
         // A new receiver reclaims the slot; the stale queued
@@ -4573,7 +4680,10 @@ mod tests {
         ipc.claim_receivers(21, grants);
         assert_eq!(ipc.discarded(), 1);
         assert_eq!(ipc.recv(21, grants, CHAN_PONG), Err(IpcError::Block));
-        assert_eq!(ipc.send(20, sender, CHAN_PONG, b"yo"), Ok(0));
+        assert_eq!(
+            ipc.send(20, ServiceKey::unsupervised(20), sender, CHAN_PONG, b"yo"),
+            Ok(0)
+        );
         assert_eq!(ipc.recv(21, grants, CHAN_PONG).unwrap().len, 2);
     }
 
@@ -4581,13 +4691,19 @@ mod tests {
     fn ipc_console_write_requires_live_console() {
         let mut ipc = IpcTable::new();
         assert_eq!(
-            ipc.console_write(1, INIT_GRANTS, b"ZYROS-INIT\n"),
+            ipc.console_write(1, ServiceKey::INIT, INIT_GRANTS, b"ZYROS-INIT\n"),
             Err(IpcError::Pipe)
         );
-        assert_eq!(ipc.console_write(9, 0, b"x"), Err(IpcError::Perm));
+        assert_eq!(
+            ipc.console_write(9, ServiceKey::unsupervised(9), 0, b"x"),
+            Err(IpcError::Perm)
+        );
         ipc.claim_receivers(18, grant_recv(CHAN_CONSOLE_OUT));
         ipc.note_blocked(18, CHAN_CONSOLE_OUT);
-        assert_eq!(ipc.console_write(1, INIT_GRANTS, b"ZYROS-INIT\n"), Ok(18));
+        assert_eq!(
+            ipc.console_write(1, ServiceKey::INIT, INIT_GRANTS, b"ZYROS-INIT\n"),
+            Ok(18)
+        );
         let (pid, msg) = ipc.deliver_blocked(CHAN_CONSOLE_OUT).unwrap();
         assert_eq!(pid, 18);
         assert_eq!(&msg.bytes[..msg.len], b"ZYROS-INIT\n");
@@ -4599,15 +4715,24 @@ mod tests {
         ipc.claim_receivers(18, grant_recv(CHAN_CONSOLE_OUT));
         // First send to a blocked console wakes it once.
         ipc.note_blocked(18, CHAN_CONSOLE_OUT);
-        assert_eq!(ipc.console_write(1, INIT_GRANTS, b"a"), Ok(18));
+        assert_eq!(
+            ipc.console_write(1, ServiceKey::INIT, INIT_GRANTS, b"a"),
+            Ok(18)
+        );
         assert_eq!(ipc.wake_coalesced(), 0);
         let (pid, _) = ipc.deliver_blocked(CHAN_CONSOLE_OUT).unwrap();
         assert_eq!(pid, 18);
         // Receiver runnable with the wake outstanding:
         // further sends queue without another wake and
         // count as coalesced notifications.
-        assert_eq!(ipc.console_write(1, INIT_GRANTS, b"b"), Ok(0));
-        assert_eq!(ipc.console_write(1, INIT_GRANTS, b"c"), Ok(0));
+        assert_eq!(
+            ipc.console_write(1, ServiceKey::INIT, INIT_GRANTS, b"b"),
+            Ok(0)
+        );
+        assert_eq!(
+            ipc.console_write(1, ServiceKey::INIT, INIT_GRANTS, b"c"),
+            Ok(0)
+        );
         assert_eq!(ipc.wake_coalesced(), 2);
         // FIFO order is unchanged by coalescing.
         let grants = grant_recv(CHAN_CONSOLE_OUT);
@@ -4621,7 +4746,10 @@ mod tests {
         );
         // Re-blocking re-arms the wake: next send wakes.
         ipc.note_blocked(18, CHAN_CONSOLE_OUT);
-        assert_eq!(ipc.console_write(1, INIT_GRANTS, b"d"), Ok(18));
+        assert_eq!(
+            ipc.console_write(1, ServiceKey::INIT, INIT_GRANTS, b"d"),
+            Ok(18)
+        );
         assert_eq!(ipc.wake_coalesced(), 2);
     }
 
@@ -5567,26 +5695,54 @@ dev=blk,com1,lapic,net1\n"
         let mut ipc = IpcTable::new();
         let grants = grant_send(CHAN_CONSOLE_IN);
         assert_eq!(
-            ipc.send_with_quota(7, grants, CHAN_CONSOLE_IN, &[0xb0, 7], oksvc.ipc_quota),
+            ipc.send_with_quota(
+                7,
+                ServiceKey::new(2, 1),
+                grants,
+                CHAN_CONSOLE_IN,
+                &[0xb0, 7],
+                oksvc.ipc_quota
+            ),
             Ok(0)
         );
         assert_eq!(ipc.queued_by_sender(7), 1);
         assert_eq!(
-            ipc.send_with_quota(7, grants, CHAN_CONSOLE_IN, &[0xb0, 7], oksvc.ipc_quota),
+            ipc.send_with_quota(
+                7,
+                ServiceKey::new(2, 1),
+                grants,
+                CHAN_CONSOLE_IN,
+                &[0xb0, 7],
+                oksvc.ipc_quota
+            ),
             Err(IpcError::Again)
         );
         assert_eq!(ipc.quota_rejects(), 1);
         assert_eq!(ipc.queue_len(CHAN_CONSOLE_IN), 1);
         // Another sender is not charged for oksvc's queue.
         assert_eq!(
-            ipc.send_with_quota(8, grants, CHAN_CONSOLE_IN, b"x", 1),
+            ipc.send_with_quota(
+                8,
+                ServiceKey::unsupervised(8),
+                grants,
+                CHAN_CONSOLE_IN,
+                b"x",
+                1
+            ),
             Ok(0)
         );
         let msg = ipc.recv(1, INIT_GRANTS, CHAN_CONSOLE_IN).unwrap();
         assert_eq!(msg.sender, 7);
         assert_eq!(ipc.queued_by_sender(7), 0);
         assert_eq!(
-            ipc.send_with_quota(7, grants, CHAN_CONSOLE_IN, &[0xb0, 7], oksvc.ipc_quota),
+            ipc.send_with_quota(
+                7,
+                ServiceKey::new(2, 1),
+                grants,
+                CHAN_CONSOLE_IN,
+                &[0xb0, 7],
+                oksvc.ipc_quota
+            ),
             Ok(0)
         );
     }
@@ -5638,5 +5794,108 @@ dev=blk,com1,lapic,net1\n"
         }
         assert_eq!(table.spawned(), 1000);
         assert_eq!(table.reaped(), 1000);
+    }
+
+    #[test]
+    fn res01_ipc_quota_counts_across_restart_generations() {
+        // RES-01: queued messages are attributed to
+        // (service, generation); the quota sums over
+        // generations, so a restarted service inherits
+        // the previous generation's queued message and
+        // cannot evade the quota by restarting (new pid,
+        // new generation, same service).
+        let netsvc = Supervisor::def(4).unwrap();
+        let mut ipc = IpcTable::new();
+        let grants = grant_send(CHAN_CONSOLE_IN);
+        let gen1 = ServiceKey::new(4, 1);
+        let gen2 = ServiceKey::new(4, 2);
+        for index in 0..netsvc.ipc_quota {
+            assert_eq!(
+                ipc.send_with_quota(
+                    20,
+                    gen1,
+                    grants,
+                    CHAN_CONSOLE_IN,
+                    &[index as u8],
+                    netsvc.ipc_quota
+                ),
+                Ok(0)
+            );
+        }
+        assert_eq!(ipc.queued_by_service(4), netsvc.ipc_quota);
+        assert_eq!(ipc.queued_by_key(gen1), netsvc.ipc_quota);
+        assert_eq!(ipc.queued_by_key(gen2), 0);
+        // Restarted as a new pid/generation: still full.
+        assert_eq!(
+            ipc.send_with_quota(31, gen2, grants, CHAN_CONSOLE_IN, b"x", netsvc.ipc_quota),
+            Err(IpcError::Again)
+        );
+        assert_eq!(ipc.quota_rejects(), 1);
+        // Draining one old-generation message frees
+        // exactly one slot for the new generation, and
+        // the delivered message keeps its attribution.
+        let msg = ipc.recv(1, INIT_GRANTS, CHAN_CONSOLE_IN).unwrap();
+        assert_eq!((msg.sender, msg.service, msg.generation), (20, 4, 1));
+        assert_eq!(
+            ipc.send_with_quota(31, gen2, grants, CHAN_CONSOLE_IN, b"x", netsvc.ipc_quota),
+            Ok(0)
+        );
+        assert_eq!(ipc.queued_by_key(gen1), netsvc.ipc_quota - 1);
+        assert_eq!(ipc.queued_by_key(gen2), 1);
+        // Another service is not charged for netsvc's queue.
+        assert_eq!(ipc.queued_by_service(2), 0);
+    }
+
+    #[test]
+    fn res01_supervisor_generation_increments_on_restart() {
+        let mut sup = Supervisor::new();
+        assert_eq!(sup.generation(1), 0);
+        assert_eq!(sup.service_key_of_pid(9), None);
+        let def = Supervisor::def(1).unwrap();
+        sup.check_start(1, def.image, def.grants, 0).unwrap();
+        sup.commit_start(1, 9, 0).unwrap();
+        assert_eq!(sup.generation(1), 1);
+        assert_eq!(sup.service_key_of_pid(9), Some(ServiceKey::new(1, 1)));
+        // Fault exit -> backoff -> restart as a new pid.
+        let (_, action, _, ready) = sup.terminate(9, 270, false, 10).unwrap();
+        assert_eq!(action, ServiceAction::Restart);
+        assert_eq!(sup.service_key_of_pid(9), None);
+        sup.check_start(1, def.image, def.grants, ready).unwrap();
+        sup.commit_start(1, 12, ready).unwrap();
+        assert_eq!(sup.generation(1), 2);
+        assert_eq!(sup.service_key_of_pid(12), Some(ServiceKey::new(1, 2)));
+    }
+
+    #[test]
+    fn res01_child_quota_and_cpu_budgets() {
+        // Child quota: seven concurrent unreaped children
+        // admissible (the demo cap proof), the eighth
+        // refused before any claim; reaping one frees
+        // exactly one slot. The bound is the geometry
+        // maximum: MAX_PROCESSES minus init.
+        assert_eq!(quotas::CHILD_QUOTA_PER_PARENT, MAX_PROCESSES as u64 - 1);
+        let mut table = SpawnTable::new();
+        let mut pids = [0u64; 7];
+        for pid in pids.iter_mut() {
+            assert!(QuotaTable::child_admissible(table.unreaped_children(1)));
+            *pid = table.commit_spawn(1, IMAGE_EXIT7, 0).unwrap().0;
+        }
+        assert_eq!(table.unreaped_children(1), quotas::CHILD_QUOTA_PER_PARENT);
+        assert!(!QuotaTable::child_admissible(table.unreaped_children(1)));
+        table.terminate(pids[0], 7, false).unwrap();
+        // A zombie still counts until reaped.
+        assert!(!QuotaTable::child_admissible(table.unreaped_children(1)));
+        table.reap(1, pids[0]).unwrap();
+        assert!(QuotaTable::child_admissible(table.unreaped_children(1)));
+        // CPU budgets: every service bounded, netsvc the
+        // widest, none above the documented ceiling and
+        // none covering the whole window (throttling
+        // must be reachable in principle).
+        for def in SERVICE_TABLE {
+            assert!(def.cpu_budget_ticks > 0);
+            assert!(def.cpu_budget_ticks <= quotas::CPU_BUDGET_MAX_TICKS);
+            assert!(def.cpu_budget_ticks < quotas::CPU_WINDOW_TICKS);
+        }
+        assert_eq!(Supervisor::def(4).unwrap().cpu_budget_ticks, 192);
     }
 }

@@ -12,8 +12,22 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- RES-01 complete resource quotas (ADR-110,
+  candidate): fixed-epoch-window quota model keyed by
+  stable service identity + generation (never pid);
+  per-service CPU budget with throttle-not-kill
+  dispatch (init/console critical-exempt), IPC queued
+  accounting summed over restart generations, storage
+  note request/byte quotas, net packet quotas per
+  direction (netsvc and operator ping/UDP), concurrent
+  child quota checked before any frame claim, and
+  logging rate quotas overall (Error never dropped)
+  plus per-service console output; classed `quota-*`
+  refusals with existing errnos and nine appended
+  `[RT-PERF]` quota counters.
+
 - STB-01+02 stability suites and error classification
-  (ADR-109, candidate): separate boot-loop/idle/mixed/
+  (ADR-109, accepted `ac7f0bd`): separate boot-loop/idle/mixed/
   churn suites under the strict FIX-01 verdict with
   exact marker counts and preserved failed logs
   (long-run delegates to boot-loop budget mode);

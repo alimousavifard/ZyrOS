@@ -590,18 +590,6 @@ impl UnifiedTable {
         Ok(())
     }
 
-    fn dequeue_head(&mut self) -> Option<u64> {
-        if self.queue_len == 0 {
-            return None;
-        }
-        let id = self.queue[self.queue_head];
-        self.queue[self.queue_head] = 0;
-        self.queue_head = (self.queue_head + 1) % MAX_ENTITIES;
-        self.queue_len -= 1;
-        self.ready_bitmap &= !(1u16 << (id - 1));
-        Some(id)
-    }
-
     /// Queue entry at FIFO position `index` (0 = head).
     fn queue_at(&self, index: usize) -> u64 {
         self.queue[(self.queue_head + index) % MAX_ENTITIES]
@@ -1033,9 +1021,63 @@ impl UnifiedTable {
         if self.current.is_some() || self.idle_waiting {
             return Err(UnifiedError::IllegalTransition);
         }
-        let Some(id) = self.dequeue_head() else {
+        if self.queue_len == 0 {
             return Ok(None);
+        }
+        let head = self.queue_at(0);
+        self.dispatch_entity(head).map(Some)
+    }
+
+    /// RES-01 (ADR-110): the ready queue in FIFO order,
+    /// for the dispatcher's CPU-quota eligibility scan.
+    /// Returns the ids and their count; ids past the
+    /// count are zero.
+    pub fn ready_queue(&self) -> ([u64; MAX_ENTITIES], usize) {
+        let mut ids = [0u64; MAX_ENTITIES];
+        for (index, id) in ids.iter_mut().enumerate().take(self.queue_len) {
+            *id = self.queue_at(index);
+        }
+        (ids, self.queue_len)
+    }
+
+    /// RES-01 (ADR-110): dispatch one named queued entity
+    /// instead of the FIFO head, preserving the relative
+    /// order of every other queued entity. This is how a
+    /// CPU-throttled service is skipped without being
+    /// killed, requeued or reordered: it stays Ready at
+    /// its queue position until its budget window resets,
+    /// and eligible entities behind it dispatch first.
+    /// All dispatch accounting (quantum, root transition,
+    /// CR3 load, idle-dispatch) is identical to
+    /// `dispatch_next`, which is this function at the head.
+    pub fn dispatch_entity(&mut self, id: u64) -> Result<Dispatch, UnifiedError> {
+        if self.current.is_some() || self.idle_waiting {
+            return Err(UnifiedError::IllegalTransition);
+        }
+        // Remove `id` from the ring, shifting the entries
+        // behind it one position towards the head.
+        let mut position = None;
+        for index in 0..self.queue_len {
+            if self.queue_at(index) == id {
+                position = Some(index);
+                break;
+            }
+        }
+        let Some(position) = position else {
+            return Err(UnifiedError::IllegalTransition);
         };
+        if self.state(id) != Some(EntityState::Ready) {
+            return Err(UnifiedError::IllegalTransition);
+        }
+        for index in position..self.queue_len - 1 {
+            let next = self.queue_at(index + 1);
+            let slot = (self.queue_head + index) % MAX_ENTITIES;
+            self.queue[slot] = next;
+        }
+        let tail = (self.queue_head + self.queue_len - 1) % MAX_ENTITIES;
+        self.queue[tail] = 0;
+        self.queue_len -= 1;
+        self.ready_bitmap &= !(1u16 << (id - 1));
         let workers = self.workers;
         let entity = self.entity_mut(id).ok_or(UnifiedError::UnknownEntity)?;
         if entity.state != EntityState::Ready {
@@ -1078,13 +1120,13 @@ impl UnifiedTable {
             self.idle_pending_dispatch = false;
             self.idle_dispatches += 1;
         }
-        Ok(Some(Dispatch {
+        Ok(Dispatch {
             id,
             kind,
             root,
             cr3_load,
             first_run,
-        }))
+        })
     }
 
     /// Enter the boot idle wait: queue empty, at least one live
@@ -1096,6 +1138,32 @@ impl UnifiedTable {
             || self.queue_len != 0
             || self.blocked_count() == 0
         {
+            return Err(UnifiedError::IllegalTransition);
+        }
+        self.idle_waiting = true;
+        self.idle_pending_dispatch = true;
+        self.idle_entries += 1;
+        let cr3_load = self.last_root_id != 0;
+        if cr3_load {
+            self.idle_cr3_loads += 1;
+        }
+        self.last_root = RootClass::Kernel;
+        self.last_root_id = 0;
+        Ok(cr3_load)
+    }
+
+    /// RES-01 (ADR-110): enter the throttle idle wait:
+    /// every queued entity is CPU-throttled, so the
+    /// dispatcher idles on the kernel root until the
+    /// budget window resets (at most one window) instead
+    /// of busy-spinning with interrupts clear, which
+    /// would freeze the tick the window depends on. Tick
+    /// classification is the ordinary idle class; the
+    /// guest counts throttle-idle entries separately.
+    /// `end_idle` leaves this wait exactly like the
+    /// blocked idle wait.
+    pub fn begin_throttle_idle(&mut self) -> Result<bool, UnifiedError> {
+        if self.current.is_some() || self.idle_waiting || self.queue_len == 0 {
             return Err(UnifiedError::IllegalTransition);
         }
         self.idle_waiting = true;
@@ -2109,6 +2177,19 @@ pub struct ProdSnapshot {
     pub perf_net_rx_isr_reads: u64,
     pub perf_net_rx_notifies: u64,
     pub perf_tx_reap_skips: u64,
+    /// RES-01 (ADR-110): resource-quota accounting,
+    /// appended to `[RT-PERF]`. Every reject/drop counter
+    /// is zero in a clean demo/serial boot (quotas are
+    /// generous); `quota_cpu_ticks` is the charged total.
+    pub quota_cpu_ticks: u64,
+    pub quota_cpu_throttled_skips: u64,
+    pub quota_cpu_throttle_idles: u64,
+    pub quota_ipc_rejects: u64,
+    pub quota_storage_rejects: u64,
+    pub quota_net_tx_rejects: u64,
+    pub quota_net_rx_drops: u64,
+    pub quota_child_rejects: u64,
+    pub quota_log_drops: u64,
 }
 
 // PERF-10 (ADR-105): I/O-deadline and phase trackers live
@@ -3039,6 +3120,72 @@ mod tests {
         let skips = table.wake_scan_skips();
         table.on_tick(111);
         assert_eq!(table.wake_scan_skips(), skips + 1);
+        assert!(table.validate());
+    }
+
+    #[test]
+    fn res01_dispatch_entity_skips_throttled_preserving_order() {
+        // Queue [1,2,3,4]; entity 1 is CPU-throttled, so
+        // the dispatcher picks 2 first. Entity 1 stays
+        // Ready at the head, 3/4 keep their order, and
+        // dispatch accounting matches dispatch_next.
+        let mut table = table_with_entities();
+        let (ids, len) = table.ready_queue();
+        assert_eq!(&ids[..len], &[1, 2, 3, 4]);
+        let dispatch = table.dispatch_entity(2).unwrap();
+        assert_eq!(dispatch.id, 2);
+        assert!(dispatch.first_run);
+        assert_eq!(table.dispatches(), 1);
+        let (ids, len) = table.ready_queue();
+        assert_eq!(&ids[..len], &[1, 3, 4]);
+        assert_eq!(table.state(1), Some(EntityState::Ready));
+        assert!(table.validate());
+        // Dispatching a running or unknown entity refuses
+        // and changes nothing.
+        assert_eq!(
+            table.dispatch_entity(2),
+            Err(UnifiedError::IllegalTransition)
+        );
+        table.yield_current(2).unwrap();
+        assert_eq!(
+            table.dispatch_entity(99),
+            Err(UnifiedError::IllegalTransition)
+        );
+        let (ids, len) = table.ready_queue();
+        assert_eq!(&ids[..len], &[1, 3, 4, 2]);
+        // Head dispatch through dispatch_next is unchanged.
+        let dispatch = table.dispatch_next().unwrap().unwrap();
+        assert_eq!(dispatch.id, 1);
+        assert!(table.validate());
+    }
+
+    #[test]
+    fn res01_throttle_idle_requires_queued_entities() {
+        let mut table = table_with_entities();
+        // All queued entities throttled: throttle idle is
+        // legal with a non-empty queue, ticks classify as
+        // idle, and end_idle returns to dispatch.
+        assert_eq!(table.begin_throttle_idle(), Ok(false));
+        assert_eq!(table.on_tick(1), TickAction::Idle { woke: 0 });
+        assert_eq!(table.idle_ticks(), 1);
+        assert_eq!(table.dispatch_next(), Err(UnifiedError::IllegalTransition));
+        table.end_idle().unwrap();
+        let dispatch = table.dispatch_next().unwrap().unwrap();
+        assert_eq!(dispatch.id, 1);
+        assert_eq!(table.idle_dispatches(), 1);
+        table.exit_current(1, 0).unwrap();
+        // Empty queue: throttle idle refuses (blocked idle
+        // is begin_idle's contract, not this one).
+        for id in [2, 3, 4] {
+            let dispatch = table.dispatch_next().unwrap().unwrap();
+            assert_eq!(dispatch.id, id);
+            table.exit_current(id, 0).unwrap();
+        }
+        assert_eq!(table.queue_len(), 0);
+        assert_eq!(
+            table.begin_throttle_idle(),
+            Err(UnifiedError::IllegalTransition)
+        );
         assert!(table.validate());
     }
 }
