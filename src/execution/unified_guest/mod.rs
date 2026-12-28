@@ -938,6 +938,9 @@ fn record_svc_heartbeat(context: &mut UnifiedContext, pid: u64) {
         return;
     };
     let def = Supervisor::def(id).unwrap_or_else(|| fail("svc-heartbeat", id));
+    // FIX-AGT-03: a first heartbeat confirms an
+    // agent-restarted heartbeat service's pending task.
+    agent_note_heartbeat(id, pid);
     serial::write_str("[RT-SVC-HEARTBEAT] svc=");
     serial::write_dec_u64(id);
     serial::write_str(" name=");

@@ -1,4 +1,23 @@
-## STO-01 — disk recovery (implemented locally)
+## FIX-AGT-01..04 — agent reliability (implemented locally)
+
+[ADR-125](decisions/ADR-125-agent-reliability-fixes.md)
+documents the fixes for the external-review agent
+defects on 0.4.0: `diagnose_cycle` skips
+policy-denied candidates and recovers the first
+allowed service (skipped denials audited once per
+structured `DiagnosisKey`, which now covers cause,
+health, generation and denial provenance); a restart
+is `Completed` only after the spawned incarnation's
+start ack (net/kill) or first heartbeat (ok) inside
+512 ticks, with timeout/exit failing closed and late
+acks consumed as dropped; evidence manifests seal
+the real task/service/generation/pid/state/cause/
+decision/ticks/policy/counters. Agent static state
+1920 -> 3112 bytes, registry updated. Device-model
+host tests and the agent guest proof cover the new
+behavior; exact-commit CI is the acceptance gate.
+
+## STO-01 — disk recovery (accepted `5ebd780`)
 
 [ADR-124](decisions/ADR-124-disk-recovery-format.md)
 documents STO-01: operator `format` only prompts;
@@ -14,8 +33,9 @@ of the old `store-absent` halt. Guest proof
 locally (corrupt format + reboot persistence +
 healthy refusal + no-disk degraded); dispatcher
 context 10848 -> 10856 bytes (completed-format
-counter), inventory registry updated; exact-commit
-CI is the acceptance gate.
+counter), inventory registry updated; accepted on
+main `5ebd780` after exact-commit CI green
+(PR #68).
 
 ## Release 0.4.0 — first agent, first Fabric link, memory ceiling fixed
 

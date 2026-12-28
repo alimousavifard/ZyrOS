@@ -503,6 +503,7 @@ pub struct NativeFacts {
 /// fixed order (cpu, ram, blk, com1, lapic, net) so two
 /// boots of the same machine inventory identically apart
 /// from health/detail.
+#[inline(never)]
 pub fn native_inventory(facts: &NativeFacts) -> Inventory {
     let identity = Identity {
         id: facts.node_id,
@@ -866,6 +867,15 @@ pub enum TaskState {
     Completed,
     Failed,
     Denied,
+    /// FIX-AGT-03 (ADR-125): the work was spawned but
+    /// its health confirmation (start ack or heartbeat)
+    /// has not arrived yet. Spawn success alone is
+    /// never `Completed`.
+    AwaitingConfirmation,
+    /// FIX-AGT-03: confirmation did not arrive inside
+    /// the bounded window; the task failed closed even
+    /// if the spawned process is still running.
+    TimedOut,
 }
 
 impl TaskState {
@@ -876,18 +886,41 @@ impl TaskState {
             Self::Completed => "completed",
             Self::Failed => "failed",
             Self::Denied => "denied",
+            Self::AwaitingConfirmation => "awaiting-confirmation",
+            Self::TimedOut => "timed-out",
         }
     }
 }
 
-/// Per-run evidence manifest (design): what ran, under
-/// which policy, and the accepted/rejected/dropped/error
-/// counts, tied to a run id and a content hash so a run
-/// can be replayed or audited later. D-01 defines the
-/// shape only; no manifest is produced by the kernel yet.
+/// Per-run evidence manifest: what ran, against which
+/// service incarnation, under which policy, how it was
+/// decided and how it ended, plus the real
+/// accepted/rejected/dropped/error counters at
+/// finalization. FIX-AGT-04 (ADR-125): `manifest_hash`
+/// is `content_hash` over the canonical encoding of
+/// every other field (see `sealed`), so two different
+/// operations never share a manifest identity merely
+/// because they share an outcome class. It is content
+/// naming, not a signature.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EvidenceManifest {
     pub run_id: u64,
+    pub task_id: u64,
+    pub service_id: u64,
+    /// Generation of the diagnosed incarnation.
+    pub generation: u64,
+    /// Pid of the spawned incarnation, 0 when none ran.
+    pub pid: u64,
+    pub previous_state: WorkloadState,
+    pub final_state: WorkloadState,
+    /// Diagnosed failure class (`none` when not a failure).
+    pub cause: &'static str,
+    /// Decision/outcome class, e.g. `denied`,
+    /// `restart-confirmed`, `restart-timed-out`.
+    pub decision: &'static str,
+    pub denial_reason: Option<DenialReason>,
+    pub started_tick: u64,
+    pub completed_tick: u64,
     pub policy_epoch: u64,
     pub policy_hash: [u8; 32],
     pub accepted: u64,
@@ -895,6 +928,73 @@ pub struct EvidenceManifest {
     pub dropped: u64,
     pub errors: u64,
     pub manifest_hash: [u8; 32],
+}
+
+impl EvidenceManifest {
+    /// Canonical encoding of every field except
+    /// `manifest_hash` itself: fixed-width little-endian
+    /// integers, length-prefixed strings, explicit
+    /// discriminants. Bounded; the static cause/decision
+    /// vocabularies fit with wide margin.
+    #[inline(never)]
+    fn encode(&self, out: &mut [u8; 384]) -> usize {
+        struct Writer<'a> {
+            out: &'a mut [u8; 384],
+            len: usize,
+        }
+        impl Writer<'_> {
+            fn bytes(&mut self, bytes: &[u8]) {
+                for &byte in bytes {
+                    if self.len < self.out.len() {
+                        self.out[self.len] = byte;
+                        self.len += 1;
+                    }
+                }
+            }
+            fn u64(&mut self, value: u64) {
+                self.bytes(&value.to_le_bytes());
+            }
+            fn text(&mut self, text: &str) {
+                self.u64(text.len() as u64);
+                self.bytes(text.as_bytes());
+            }
+        }
+        let mut writer = Writer { out, len: 0 };
+        writer.bytes(b"zyros-evidence-v2");
+        writer.u64(self.run_id);
+        writer.u64(self.task_id);
+        writer.u64(self.service_id);
+        writer.u64(self.generation);
+        writer.u64(self.pid);
+        writer.u64(self.previous_state as u64);
+        writer.u64(self.final_state as u64);
+        writer.text(self.cause);
+        writer.text(self.decision);
+        writer.u64(match self.denial_reason {
+            None => u64::MAX,
+            Some(reason) => reason as u64,
+        });
+        writer.u64(self.started_tick);
+        writer.u64(self.completed_tick);
+        writer.u64(self.policy_epoch);
+        writer.bytes(&self.policy_hash);
+        writer.u64(self.accepted);
+        writer.u64(self.rejected);
+        writer.u64(self.dropped);
+        writer.u64(self.errors);
+        writer.len
+    }
+
+    /// The manifest with `manifest_hash` computed over
+    /// its real contents. Callers build the manifest
+    /// with a zero hash and seal it at finalization.
+    #[inline(never)]
+    pub fn sealed(mut self) -> Self {
+        let mut buffer = [0u8; 384];
+        let len = self.encode(&mut buffer);
+        self.manifest_hash = content_hash(&buffer[..len]);
+        self
+    }
 }
 
 /// The recorded outcome of one task, with its evidence.
@@ -1045,6 +1145,7 @@ pub const fn content_hash(bytes: &[u8]) -> [u8; 32] {
 /// write, network and power are denied (no rule, fail
 /// closed). The agent has no ambient authority beyond
 /// restarting a supervised service it diagnosed.
+#[inline(never)]
 pub fn agent_policy() -> Policy {
     let mut policy = Policy::empty(
         AGENT_POLICY_EPOCH,
@@ -1108,10 +1209,10 @@ impl AgentAction {
     }
 }
 
-/// The agent's diagnosis for one cycle: the most
-/// important unhealthy service (table order within a
-/// priority class), or `service_id == 0` when every
-/// operational service is healthy/recovering.
+/// The agent's diagnosis for one service: identity,
+/// state, failure cause, health and the policy-gated
+/// action, or `service_id == 0` when every operational
+/// service is healthy/recovering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Diagnosis {
     pub service_id: u64,
@@ -1119,6 +1220,26 @@ pub struct Diagnosis {
     pub state: WorkloadState,
     pub cause: &'static str,
     pub health: HealthState,
+    pub generation: u64,
+    pub action: AgentAction,
+}
+
+/// FIX-AGT-02 (ADR-125): structured dedup key. The
+/// kernel records/audits a diagnosis only when this
+/// changes, so a steady state never spams the log or
+/// the audit ring -- but a changed failure cause,
+/// health, generation or deciding policy (the full
+/// denial provenance, epoch and hash included) is a
+/// new diagnosis and is recorded. The previous packed
+/// `u64` key omitted cause and health, so a cause
+/// change at the same generation was silently deduped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiagnosisKey {
+    pub service_id: u64,
+    pub generation: u64,
+    pub state: WorkloadState,
+    pub health: HealthState,
+    pub cause: &'static str,
     pub action: AgentAction,
 }
 
@@ -1130,22 +1251,19 @@ impl Diagnosis {
             state: WorkloadState::Running,
             cause: "none",
             health: HealthState::Healthy,
+            generation: 0,
             action: AgentAction::None,
         }
     }
-    /// Dedup key: the kernel records/audits a diagnosis
-    /// only when this changes, so a steady state never
-    /// spams the log or the audit ring.
-    pub const fn key(self, generation: u64) -> u64 {
-        let action = match self.action {
-            AgentAction::None => 0u64,
-            AgentAction::Restart => 1,
-            AgentAction::Denied(denial) => 2 + denial.reason as u64,
-        };
-        (self.service_id << 48)
-            | ((self.state as u64) << 40)
-            | (action << 32)
-            | (generation & 0xffff_ffff)
+    pub const fn key(self) -> DiagnosisKey {
+        DiagnosisKey {
+            service_id: self.service_id,
+            generation: self.generation,
+            state: self.state,
+            health: self.health,
+            cause: self.cause,
+            action: self.action,
+        }
     }
 }
 
@@ -1159,25 +1277,72 @@ fn denial(policy: &Policy, reason: DenialReason) -> AgentAction {
     })
 }
 
-/// Diagnose one agent cycle. Priority: (1) a desired-
-/// running service that is Failed, or Stopped after a
-/// failure -- restart candidate, policy-gated by
+/// FIX-AGT-01 (ADR-125): one cycle's full diagnosis.
+/// `primary` is the diagnosis the agent acts on;
+/// `skipped` holds every other denied diagnosis found
+/// in the same cycle, in table order, so the kernel
+/// can audit each refusal once instead of a denied
+/// service silently blocking recovery of the rest.
+pub const MAX_SKIPPED_DIAGNOSES: usize = MAX_WORKLOADS;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CycleDiagnosis {
+    pub primary: Diagnosis,
+    pub skipped: [Option<Diagnosis>; MAX_SKIPPED_DIAGNOSES],
+    pub skipped_count: usize,
+}
+
+impl CycleDiagnosis {
+    const fn new(primary: Diagnosis) -> Self {
+        Self {
+            primary,
+            skipped: [None; MAX_SKIPPED_DIAGNOSES],
+            skipped_count: 0,
+        }
+    }
+    fn skip(&mut self, diagnosis: Diagnosis) {
+        if self.skipped_count < MAX_SKIPPED_DIAGNOSES {
+            self.skipped[self.skipped_count] = Some(diagnosis);
+            self.skipped_count += 1;
+        }
+    }
+}
+
+/// Diagnose one agent cycle. Priority: (1) desired-
+/// running services that are Failed, or Stopped after
+/// a failure -- restart candidates, policy-gated by
 /// budget/cooldown/dependency and `evaluate_policy`;
-/// (2) a started service the operator stopped --
+/// (2) started services the operator stopped --
 /// diagnosed, restart denied by operator intent;
 /// (3) a degraded service (backoff/stopping) -- the
 /// supervisor already owns recovery, agent waits;
 /// (4) healthy. Validation-only and never-started
 /// services are never diagnosed operationally.
-pub fn diagnose(
+///
+/// FIX-AGT-01: every candidate is evaluated. The
+/// primary is the first candidate policy *allows*
+/// (at most one restart per cycle; the next allowed
+/// candidate is primary next cycle, and a repeatedly
+/// failing service exhausts its budget/cooldown and
+/// stops blocking the table). Denied candidates and
+/// operator-stopped services are returned as
+/// `skipped` for audit; only when nothing is allowed
+/// does the first denied diagnosis become primary.
+// #[inline(never)]: keep diagnosis/evidence frames
+// out of the kernel dispatcher/boot call chain
+// (32 KiB bootstrap-stack headroom gate).
+#[inline(never)]
+pub fn diagnose_cycle(
     observations: &[ServiceObservation],
     policy: &Policy,
     agent_restarts: &[u64],
     last_agent_restart_tick: &[u64],
     now: u64,
-) -> Diagnosis {
+) -> CycleDiagnosis {
     let operational = |obs: &ServiceObservation| !obs.validation_only && obs.generation > 0;
-    // (1) Restart candidates.
+    let mut allowed: Option<Diagnosis> = None;
+    let mut denied = CycleDiagnosis::new(Diagnosis::healthy());
+    // (1) Restart candidates: evaluate all, skip denied.
     for obs in observations.iter().filter(|obs| operational(obs)) {
         let candidate = obs.desired_running
             && (obs.state == WorkloadState::Failed
@@ -1210,42 +1375,190 @@ pub fn diagnose(
                 PolicyDecision::Deny(provenance) => AgentAction::Denied(provenance),
             }
         };
-        return Diagnosis {
+        let diagnosis = Diagnosis {
             service_id: obs.id,
             name: obs.name,
             state: obs.state,
             cause: obs.last_failure,
             health: obs.state.health(),
+            generation: obs.generation,
             action,
         };
+        if action == AgentAction::Restart {
+            if allowed.is_none() {
+                allowed = Some(diagnosis);
+            }
+            // A second allowed candidate is not skipped:
+            // it stays a candidate and is primary next
+            // cycle, after this cycle's one restart.
+        } else {
+            denied.skip(diagnosis);
+        }
     }
     // (2) Operator-stopped: diagnose, never override.
+    let mut operator_stopped = CycleDiagnosis::new(Diagnosis::healthy());
     for obs in observations.iter().filter(|obs| operational(obs)) {
         if !obs.desired_running && obs.state == WorkloadState::Stopped {
-            return Diagnosis {
+            operator_stopped.skip(Diagnosis {
                 service_id: obs.id,
                 name: obs.name,
                 state: obs.state,
                 cause: obs.last_failure,
                 health: HealthState::Stopped,
+                generation: obs.generation,
                 action: denial(policy, DenialReason::OperatorIntent),
-            };
+            });
         }
+    }
+    if let Some(primary) = allowed {
+        let mut cycle = CycleDiagnosis::new(primary);
+        for skipped in denied.skipped[..denied.skipped_count].iter().flatten() {
+            cycle.skip(*skipped);
+        }
+        for skipped in operator_stopped.skipped[..operator_stopped.skipped_count]
+            .iter()
+            .flatten()
+        {
+            cycle.skip(*skipped);
+        }
+        return cycle;
+    }
+    if denied.skipped_count > 0 {
+        let mut cycle = CycleDiagnosis::new(denied.skipped[0].unwrap());
+        for skipped in denied.skipped[1..denied.skipped_count].iter().flatten() {
+            cycle.skip(*skipped);
+        }
+        for skipped in operator_stopped.skipped[..operator_stopped.skipped_count]
+            .iter()
+            .flatten()
+        {
+            cycle.skip(*skipped);
+        }
+        return cycle;
+    }
+    if operator_stopped.skipped_count > 0 {
+        let mut cycle = CycleDiagnosis::new(operator_stopped.skipped[0].unwrap());
+        for skipped in operator_stopped.skipped[1..operator_stopped.skipped_count]
+            .iter()
+            .flatten()
+        {
+            cycle.skip(*skipped);
+        }
+        return cycle;
     }
     // (3) Degraded but supervisor-owned recovery.
     for obs in observations.iter().filter(|obs| operational(obs)) {
         if matches!(obs.state, WorkloadState::Backoff | WorkloadState::Stopping) {
-            return Diagnosis {
+            return CycleDiagnosis::new(Diagnosis {
                 service_id: obs.id,
                 name: obs.name,
                 state: obs.state,
                 cause: obs.last_failure,
                 health: HealthState::Degraded,
+                generation: obs.generation,
                 action: AgentAction::None,
-            };
+            });
         }
     }
-    Diagnosis::healthy()
+    CycleDiagnosis::new(Diagnosis::healthy())
+}
+
+/// Primary diagnosis of one cycle; see
+/// `diagnose_cycle` for the skipped denials.
+#[inline(never)]
+pub fn diagnose(
+    observations: &[ServiceObservation],
+    policy: &Policy,
+    agent_restarts: &[u64],
+    last_agent_restart_tick: &[u64],
+    now: u64,
+) -> Diagnosis {
+    diagnose_cycle(
+        observations,
+        policy,
+        agent_restarts,
+        last_agent_restart_tick,
+        now,
+    )
+    .primary
+}
+
+/// FIX-AGT-03 (ADR-125): bounded health-confirmation
+/// window for an agent restart. The start ack (net/
+/// kill) or first heartbeat (ok) normally lands within
+/// a few ticks of spawn; 512 ticks is the same bound
+/// as the restart cooldown and far above observed ack
+/// latency, while still failing closed promptly.
+pub const AGENT_CONFIRM_TIMEOUT_TICKS: u64 = 512;
+
+/// A spawned agent restart awaiting health
+/// confirmation. Pure state machine, host-tested; the
+/// kernel owns the ack/heartbeat hooks and the audit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingConfirmation {
+    pub task_id: u64,
+    pub service_id: u64,
+    pub pid: u64,
+    /// Generation of the diagnosed (failed) incarnation.
+    pub generation: u64,
+    pub previous_state: WorkloadState,
+    pub cause: &'static str,
+    /// Tick the restart was queued (diagnosis tick).
+    pub queued_tick: u64,
+    /// Tick the spawn committed; the window runs
+    /// from here, not from queueing.
+    pub started_tick: u64,
+    pub deadline_tick: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmationOutcome {
+    /// Ack/heartbeat from the spawned pid in window.
+    Confirmed,
+    /// Window elapsed with no confirmation.
+    TimedOut,
+    /// The spawned incarnation exited/was stopped
+    /// before confirming.
+    Failed,
+}
+
+impl PendingConfirmation {
+    pub fn new(
+        task_id: u64,
+        diagnosis: &Diagnosis,
+        pid: u64,
+        queued_tick: u64,
+        started_tick: u64,
+    ) -> Self {
+        Self {
+            task_id,
+            service_id: diagnosis.service_id,
+            pid,
+            generation: diagnosis.generation,
+            previous_state: diagnosis.state,
+            cause: diagnosis.cause,
+            queued_tick,
+            started_tick,
+            deadline_tick: started_tick.saturating_add(AGENT_CONFIRM_TIMEOUT_TICKS),
+        }
+    }
+    pub const fn expired(&self, now: u64) -> bool {
+        now >= self.deadline_tick
+    }
+    /// A confirmation signal from `pid` at `now`:
+    /// `Some(Confirmed)` only for the spawned pid
+    /// inside the window; a late signal is
+    /// `Some(TimedOut)` (the task already failed
+    /// closed), a foreign pid is `None` (not ours).
+    pub const fn confirm(&self, pid: u64, now: u64) -> Option<ConfirmationOutcome> {
+        if pid != self.pid {
+            None
+        } else if self.expired(now) {
+            Some(ConfirmationOutcome::TimedOut)
+        } else {
+            Some(ConfirmationOutcome::Confirmed)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1427,6 +1740,17 @@ mod tests {
             }),
             evidence: EvidenceManifest {
                 run_id: 1,
+                task_id: 1,
+                service_id: 4,
+                generation: 3,
+                pid: 0,
+                previous_state: WorkloadState::Failed,
+                final_state: WorkloadState::Failed,
+                cause: "killed",
+                decision: "denied",
+                denial_reason: Some(DenialReason::StaleEpoch),
+                started_tick: 100,
+                completed_tick: 100,
                 policy_epoch: 7,
                 policy_hash: [9u8; 32],
                 accepted: 0,
@@ -1434,10 +1758,12 @@ mod tests {
                 dropped: 0,
                 errors: 0,
                 manifest_hash: [0u8; 32],
-            },
+            }
+            .sealed(),
         };
         assert_eq!(result.state.as_str(), "denied");
         assert_eq!(result.evidence.rejected, 1);
+        assert_ne!(result.evidence.manifest_hash, [0u8; 32]);
     }
     fn obs(
         id: u64,
@@ -1555,5 +1881,236 @@ mod tests {
             diagnose(&[validation], &policy, &[0; 8], &[0; 8], 10_000),
             Diagnosis::healthy()
         );
+    }
+
+    #[test]
+    fn agent_skips_budget_exhausted_service() {
+        // FIX-AGT-01 regression (external review): ok is
+        // Failed with its agent budget exhausted, net is
+        // Failed and recoverable. The denied service
+        // must not block net's recovery, and its denial
+        // is reported as skipped for audit.
+        let policy = agent_policy();
+        let services = [
+            obs(2, "ok", WorkloadState::Failed, true, true),
+            obs(4, "net", WorkloadState::Failed, true, true),
+        ];
+        let mut restarts = [0u64; 8];
+        restarts[2] = AGENT_MAX_RESTARTS_PER_SERVICE;
+        for now in [10_000, 20_000, 30_000] {
+            let cycle = diagnose_cycle(&services, &policy, &restarts, &[0; 8], now);
+            assert_eq!(cycle.primary.service_id, 4);
+            assert_eq!(cycle.primary.action, AgentAction::Restart);
+            assert_eq!(cycle.skipped_count, 1);
+            let skipped = cycle.skipped[0].unwrap();
+            assert_eq!(skipped.service_id, 2);
+            match skipped.action {
+                AgentAction::Denied(denial) => {
+                    assert_eq!(denial.reason, DenialReason::AgentBudget)
+                }
+                other => panic!("expected budget denial, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn agent_skips_service_in_cooldown() {
+        let policy = agent_policy();
+        let services = [
+            obs(2, "ok", WorkloadState::Failed, true, true),
+            obs(4, "net", WorkloadState::Failed, true, true),
+        ];
+        let mut last = [0u64; 8];
+        last[2] = 9_900;
+        let cycle = diagnose_cycle(&services, &policy, &[0; 8], &last, 10_000);
+        assert_eq!(cycle.primary.service_id, 4);
+        assert_eq!(cycle.primary.action, AgentAction::Restart);
+        assert_eq!(cycle.skipped_count, 1);
+        match cycle.skipped[0].unwrap().action {
+            AgentAction::Denied(denial) => {
+                assert_eq!(denial.reason, DenialReason::Cooldown)
+            }
+            other => panic!("expected cooldown denial, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn agent_recovers_independent_failed_service() {
+        // An operator-stopped service and a dependency-
+        // blocked service are skipped, not blocking.
+        let policy = agent_policy();
+        let mut dependent = obs(5, "kill", WorkloadState::Failed, true, true);
+        dependent.depends_on = 1 << 4;
+        let services = [
+            obs(2, "ok", WorkloadState::Failed, true, true),
+            obs(4, "net", WorkloadState::Stopped, false, false),
+            dependent,
+        ];
+        let cycle = diagnose_cycle(&services, &policy, &[0; 8], &[0; 8], 10_000);
+        assert_eq!(cycle.primary.service_id, 2);
+        assert_eq!(cycle.primary.action, AgentAction::Restart);
+        assert_eq!(cycle.skipped_count, 2);
+        let reasons: [DenialReason; 2] =
+            core::array::from_fn(|index| match cycle.skipped[index].unwrap().action {
+                AgentAction::Denied(denial) => denial.reason,
+                other => panic!("expected denial, got {other:?}"),
+            });
+        assert_eq!(
+            reasons,
+            [DenialReason::DependencyDown, DenialReason::OperatorIntent]
+        );
+        // Nothing allowed: first denied is primary, the
+        // rest are still reported skipped.
+        let mut restarts = [0u64; 8];
+        restarts[2] = AGENT_MAX_RESTARTS_PER_SERVICE;
+        let cycle = diagnose_cycle(&services, &policy, &restarts, &[0; 8], 10_000);
+        assert_eq!(cycle.primary.service_id, 2);
+        assert_eq!(cycle.skipped_count, 2);
+    }
+
+    #[test]
+    fn agent_multiple_failures_one_restart_per_cycle() {
+        // Two allowed candidates: first is primary, the
+        // second is neither restarted nor denied this
+        // cycle; it is primary once the first recovers.
+        let policy = agent_policy();
+        let services = [
+            obs(2, "ok", WorkloadState::Failed, true, true),
+            obs(4, "net", WorkloadState::Failed, true, true),
+        ];
+        let cycle = diagnose_cycle(&services, &policy, &[0; 8], &[0; 8], 10_000);
+        assert_eq!(cycle.primary.service_id, 2);
+        assert_eq!(cycle.skipped_count, 0);
+        let recovered = [
+            obs(2, "ok", WorkloadState::Running, true, false),
+            obs(4, "net", WorkloadState::Failed, true, true),
+        ];
+        let cycle = diagnose_cycle(&recovered, &policy, &[0; 8], &[0; 8], 10_128);
+        assert_eq!(cycle.primary.service_id, 4);
+        assert_eq!(cycle.primary.action, AgentAction::Restart);
+    }
+
+    #[test]
+    fn diagnosis_key_tracks_cause_health_and_policy() {
+        // FIX-AGT-02 regression: same service/state/
+        // generation, changed cause -> different key.
+        let policy = agent_policy();
+        let killed = obs(4, "net", WorkloadState::Failed, true, true);
+        let mut timed_out = killed;
+        timed_out.last_failure = "timeout";
+        let first = diagnose(&[killed], &policy, &[0; 8], &[0; 8], 10_000);
+        let second = diagnose(&[timed_out], &policy, &[0; 8], &[0; 8], 10_000);
+        assert_ne!(first.key(), second.key());
+        assert_eq!(first.key().cause, "killed");
+        assert_eq!(second.key().cause, "timeout");
+        // Health and generation are key fields too.
+        let mut changed = first;
+        changed.health = HealthState::Degraded;
+        assert_ne!(first.key(), changed.key());
+        changed = first;
+        changed.generation += 1;
+        assert_ne!(first.key(), changed.key());
+        // A denial under a different policy epoch/hash
+        // is a new diagnosis, not a duplicate.
+        let mut restarts = [0u64; 8];
+        restarts[4] = AGENT_MAX_RESTARTS_PER_SERVICE;
+        let denied = diagnose(&[killed], &policy, &restarts, &[0; 8], 10_000);
+        let mut newer = policy;
+        newer.epoch += 1;
+        let denied_newer = diagnose(&[killed], &newer, &restarts, &[0; 8], 10_000);
+        assert_ne!(denied.key(), denied_newer.key());
+        // Identical diagnosis dedups exactly.
+        assert_eq!(
+            first.key(),
+            diagnose(&[killed], &policy, &[0; 8], &[0; 8], 20_000).key()
+        );
+    }
+
+    #[test]
+    fn confirmation_only_after_ack_inside_window() {
+        // FIX-AGT-03: spawn alone never completes; the
+        // spawned pid's ack/heartbeat inside the window
+        // confirms, a foreign pid does not, and a late
+        // signal finds the task already timed out.
+        let policy = agent_policy();
+        let diagnosis = diagnose(
+            &[obs(4, "net", WorkloadState::Failed, true, true)],
+            &policy,
+            &[0; 8],
+            &[0; 8],
+            10_000,
+        );
+        let pending = PendingConfirmation::new(7, &diagnosis, 42, 9_900, 10_000);
+        assert_eq!(pending.service_id, 4);
+        assert_eq!(pending.deadline_tick, 10_000 + AGENT_CONFIRM_TIMEOUT_TICKS);
+        assert!(!pending.expired(10_100));
+        assert_eq!(pending.confirm(41, 10_100), None);
+        assert_eq!(
+            pending.confirm(42, 10_100),
+            Some(ConfirmationOutcome::Confirmed)
+        );
+        assert!(pending.expired(pending.deadline_tick));
+        assert_eq!(
+            pending.confirm(42, pending.deadline_tick),
+            Some(ConfirmationOutcome::TimedOut)
+        );
+        assert_eq!(
+            TaskState::AwaitingConfirmation.as_str(),
+            "awaiting-confirmation"
+        );
+        assert_eq!(TaskState::TimedOut.as_str(), "timed-out");
+    }
+
+    #[test]
+    fn evidence_manifest_hash_covers_real_contents() {
+        // FIX-AGT-04: identical operations seal
+        // identically; any real difference (service,
+        // cause, ticks, outcome, counters) changes the
+        // hash, and no hash equals a constant-string
+        // hash of the outcome class.
+        let base = EvidenceManifest {
+            run_id: 9,
+            task_id: 3,
+            service_id: 4,
+            generation: 2,
+            pid: 42,
+            previous_state: WorkloadState::Failed,
+            final_state: WorkloadState::Running,
+            cause: "killed",
+            decision: "restart-confirmed",
+            denial_reason: None,
+            started_tick: 10_000,
+            completed_tick: 10_050,
+            policy_epoch: AGENT_POLICY_EPOCH,
+            policy_hash: agent_policy().hash,
+            accepted: 1,
+            rejected: 0,
+            dropped: 0,
+            errors: 0,
+            manifest_hash: [0u8; 32],
+        };
+        let sealed = base.sealed();
+        assert_eq!(sealed.manifest_hash, base.sealed().manifest_hash);
+        assert_ne!(sealed.manifest_hash, content_hash(b"zyros-agent-restarted"));
+        assert_ne!(sealed.manifest_hash, content_hash(b"zyros-agent-denied"));
+        let mut other = base;
+        other.service_id = 2;
+        assert_ne!(sealed.manifest_hash, other.sealed().manifest_hash);
+        other = base;
+        other.cause = "timeout";
+        assert_ne!(sealed.manifest_hash, other.sealed().manifest_hash);
+        other = base;
+        other.completed_tick += 1;
+        assert_ne!(sealed.manifest_hash, other.sealed().manifest_hash);
+        other = base;
+        other.decision = "restart-timed-out";
+        other.final_state = WorkloadState::Failed;
+        assert_ne!(sealed.manifest_hash, other.sealed().manifest_hash);
+        other = base;
+        other.errors = 1;
+        assert_ne!(sealed.manifest_hash, other.sealed().manifest_hash);
+        other = base;
+        other.pid = 43;
+        assert_ne!(sealed.manifest_hash, other.sealed().manifest_hash);
     }
 }

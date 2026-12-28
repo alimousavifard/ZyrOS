@@ -10,6 +10,21 @@ accepted only after exact-commit CI passes; see
 
 ## [Unreleased]
 
+### Fixed
+
+- FIX-AGT-01..04 agent reliability (ADR-125): a
+  policy-denied restart candidate no longer blocks
+  agent recovery of other failed services (skipped
+  denials are audited once per diagnosis key); the
+  diagnosis dedup key covers cause, health,
+  generation and deciding policy; a restart is
+  `Completed` only after the spawned service's start
+  ack or first heartbeat inside a bounded window
+  (spawn alone is `AwaitingConfirmation`, timeout or
+  exit fails closed); evidence manifests seal the
+  real operation fields and counters instead of a
+  constant outcome string.
+
 ### Added
 
 - STO-01 disk recovery (ADR-124): operator `format`
