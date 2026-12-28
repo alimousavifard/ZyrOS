@@ -46,11 +46,11 @@ class CompactBuddyFreeBlockSlotTests(unittest.TestCase):
         )
 
     def test_workspace_capacity_is_preserved_and_registry_matches_layout(self) -> None:
-        self.assertIn("const BUDDY_FREE_BLOCK_STORAGE_CAPACITY: usize = 65_536;", self.workspace_source)
+        self.assertIn("const BUDDY_FREE_BLOCK_STORAGE_CAPACITY: usize = 1_048_576;", self.workspace_source)
         entry = next(
             item for item in self.registry["entries"] if item["id"] == "buddy-free-blocks"
         )
-        self.assertEqual(entry["capacity"], 65_536)
+        self.assertEqual(entry["capacity"], 1_048_576)
         self.assertEqual(entry["element_size_bytes"], 16)
 
     def test_accounting_fixture_uses_compact_slot_byte_count(self) -> None:
