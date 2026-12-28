@@ -191,7 +191,7 @@ impl PatSnapshot {
         physical_start: u64,
         aliases: &[PageTableLeafRecord],
     ) -> Result<MmioAliasAudit, PatError> {
-        if physical_start == 0 || physical_start % PAGE_BYTES != 0 {
+        if physical_start == 0 || !physical_start.is_multiple_of(PAGE_BYTES) {
             return Err(PatError::InvalidMmioPhysicalAddress);
         }
         let physical_end = physical_start

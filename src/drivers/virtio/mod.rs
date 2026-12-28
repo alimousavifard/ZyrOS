@@ -20,6 +20,9 @@ impl<'a, 'b, 'c, 'd, S: MemoryRegionSource, const N: usize> DeviceDma<'a, 'b, 'c
         self.0[index].physical_start()
     }
     pub(crate) fn retain_until_reset(self) {
+        // Intentional permanent retention of a
+        // non-Drop ownership token (QUAL-01).
+        #[allow(clippy::forget_non_drop)]
         core::mem::forget(self)
     }
 }

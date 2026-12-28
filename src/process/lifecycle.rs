@@ -440,11 +440,11 @@ impl ProcessTable {
             if pcb.state != ProcessState::Ready {
                 continue;
             }
-            if smallest.map_or(true, |current| pcb.pid < current) {
+            if smallest.is_none_or(|current| pcb.pid < current) {
                 smallest = Some(pcb.pid);
             }
             if let Some(last) = last {
-                if pcb.pid > last && next.map_or(true, |current| pcb.pid < current) {
+                if pcb.pid > last && next.is_none_or(|current| pcb.pid < current) {
                     next = Some(pcb.pid);
                 }
             }

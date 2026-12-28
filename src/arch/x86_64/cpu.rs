@@ -589,7 +589,7 @@ pub fn test_contract() -> bool {
         maximum_basic_leaf: 0x1f,
         maximum_extended_leaf: 0x8000_0008,
         leaf1: CpuidRegisters {
-            eax: (5 << 0) | (0x0a << 4) | (0x06 << 8) | (0x03 << 16),
+            eax: 5 | (0x0a << 4) | (0x06 << 8) | (0x03 << 16),
             ebx: 0,
             ecx: (1 << 17) | (1 << 21) | (1 << 24) | (1 << 30),
             edx: (1 << 4) | (1 << 9) | (1 << 16) | (1 << 26),

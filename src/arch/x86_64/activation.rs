@@ -291,7 +291,7 @@ impl PagingCpuState {
             return Err(ActivationError::UnsupportedPhysicalAddressWidth);
         }
         if self.active_root_physical_address == 0
-            || self.active_root_physical_address % PAGE_BYTES != 0
+            || !self.active_root_physical_address.is_multiple_of(PAGE_BYTES)
         {
             return Err(ActivationError::InvalidActiveRoot);
         }
@@ -1462,7 +1462,7 @@ pub fn preflight(
     let maximum_physical_address = 1u64 << cpu.physical_address_bits();
 
     if candidate_root == 0
-        || candidate_root % PAGE_BYTES != 0
+        || !candidate_root.is_multiple_of(PAGE_BYTES)
         || candidate_root >= maximum_physical_address
     {
         return Err(ActivationError::CandidateRootInvalid);

@@ -114,8 +114,8 @@ pub(crate) fn virtio_blk_init(
         return Err(queue_frames);
     }
     let queue_bytes = queue_frames * PAGE_BYTES;
-    if queue_phys % PAGE_BYTES != 0
-        || bounce_phys % PAGE_BYTES != 0
+    if !queue_phys.is_multiple_of(PAGE_BYTES)
+        || !bounce_phys.is_multiple_of(PAGE_BYTES)
         || queue_phys > 0x1_0000_0000 - queue_bytes
         || bounce_phys >= 0x1_0000_0000
         || (queue_phys..queue_phys + queue_bytes).contains(&bounce_phys)

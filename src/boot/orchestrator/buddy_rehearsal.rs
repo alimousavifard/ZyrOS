@@ -208,7 +208,7 @@ pub(super) fn rehearse<'allocator, 'workspace, S: MemoryRegionSource>(
     {
         return Err(BuddyRehearsalError::PlanSummaryMismatch);
     }
-    if handoff_summary.max_order().map_or(true, |order| order < 3) {
+    if handoff_summary.max_order().is_none_or(|order| order < 3) {
         return Err(BuddyRehearsalError::RuntimeStressUnavailable);
     }
 

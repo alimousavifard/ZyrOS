@@ -205,11 +205,7 @@ impl WindowCounter {
     }
 
     fn epoch_of(now: u64, window_ticks: u64) -> u64 {
-        if window_ticks == 0 {
-            0
-        } else {
-            now / window_ticks
-        }
+        now.checked_div(window_ticks).unwrap_or(0)
     }
 
     /// Usage in the window containing `now` (0 when the

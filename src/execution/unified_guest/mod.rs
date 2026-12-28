@@ -847,7 +847,7 @@ extern "C" fn prod_worker_entry(arg: u64) -> u64 {
 /// spawn table, deliver the status into init's saved frame,
 /// wake it exactly once, and queue the frame reap for the
 /// dispatcher service.
-
+///
 /// NV-05 supervision records. Init drives the restart loop
 /// (spawn/wait/sleep-backoff); the supervisor model decides
 /// policy/budget/backoff and these records are its exact

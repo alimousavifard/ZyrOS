@@ -67,6 +67,9 @@ where
                     debugcon_write_str("[DEBUG] ZYROS_BUDDY_POST_COMMIT_AUDIT_FAILED\r\n");
                     arch::x86_64::halt_forever();
                 }
+                // Intentional permanent retention of a
+                // non-Drop ownership token (QUAL-01).
+                #[allow(clippy::forget_non_drop)]
                 core::mem::forget(allocation);
             }
             _ => {

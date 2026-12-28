@@ -93,7 +93,7 @@ class BuddyRehearsalPhaseTests(unittest.TestCase):
             "handoff_summary.required_claim_words() != Some(expected_claim_words)",
             self.phase,
         )
-        self.assertIn("handoff_summary.max_order().map_or(true, |order| order < 3)", self.phase)
+        self.assertIn("handoff_summary.max_order().is_none_or(|order| order < 3)", self.phase)
 
     def test_zone_inventory_serial_diagnostics_remain_in_the_same_order(self) -> None:
         inventory = self.phase.index('"[BUDDY-ZONE-INVENTORY] zones="')

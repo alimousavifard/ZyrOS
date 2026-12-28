@@ -43,7 +43,10 @@ class FinalAllocatorHandoffPhaseTests(unittest.TestCase):
             "interrupts_disabled: bool",
         ):
             self.assertIn(field, self.phase)
-        for bit in range(6):
+        # Bit 0 is the unshifted term (QUAL-01 removed
+        # the identity `<< 0`); bits 1..5 stay explicit.
+        self.assertIn("((!self.consistent) as u32)", self.phase)
+        for bit in range(1, 6):
             self.assertIn(f"<< {bit}", self.phase)
         self.assertIn("word.load(Ordering::Acquire) == 0", self.phase)
         self.assertIn("!crate::arch::x86_64::activation::interrupts_enabled()", self.phase)

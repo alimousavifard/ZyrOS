@@ -724,8 +724,10 @@ pub fn test_bootloader_reclaim_contract() -> bool {
     if !matches!(allocator.allocate_frame(), Ok(None)) {
         return false;
     }
-    drop(allocated);
-    drop(allocator);
+    // `allocated`/`allocator` own no Drop resources;
+    // their audit role ends here (QUAL-01).
+    let _ = allocated;
+    let _ = allocator;
 
     // Evidence is bound to the exact memory-map and reservation snapshots.
     let mut altered_source = source;
@@ -799,11 +801,6 @@ pub fn test_bootloader_reclaim_contract() -> bool {
         Some(evidence) => evidence,
         None => return false,
     };
-    if BootloaderReclaimMap::prepare(source, &unknown_registry, unknown_evidence).err()
-        != Some(BootloaderReclaimError::UnknownOwnerInReclaimableMemory)
-    {
-        return false;
-    }
-
-    true
+    BootloaderReclaimMap::prepare(source, &unknown_registry, unknown_evidence).err()
+        == Some(BootloaderReclaimError::UnknownOwnerInReclaimableMemory)
 }

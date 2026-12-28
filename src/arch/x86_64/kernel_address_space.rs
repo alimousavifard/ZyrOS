@@ -186,7 +186,10 @@ fn validate_region(
     region: MemoryRegion,
     physical_limit: u64,
 ) -> Result<(u64, u64), KernelAddressSpaceError> {
-    if region.length == 0 || region.base % PAGE_BYTES != 0 || region.length % PAGE_BYTES != 0 {
+    if region.length == 0
+        || !region.base.is_multiple_of(PAGE_BYTES)
+        || !region.length.is_multiple_of(PAGE_BYTES)
+    {
         return Err(KernelAddressSpaceError::InvalidMemoryRegion);
     }
     let end = region
@@ -407,7 +410,7 @@ pub unsafe fn populate_allocatable_hhdm(
     {
         return Err(KernelAddressSpaceError::PagingConfigurationMismatch);
     }
-    if hhdm_offset == 0 || hhdm_offset % PAGE_BYTES != 0 {
+    if hhdm_offset == 0 || !hhdm_offset.is_multiple_of(PAGE_BYTES) {
         return Err(KernelAddressSpaceError::InvalidHhdmOffset);
     }
 

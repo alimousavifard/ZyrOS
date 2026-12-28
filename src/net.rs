@@ -379,11 +379,11 @@ impl DropCounters {
 /// are padded with a zero byte, per the RFC.
 pub fn internet_checksum(bytes: &[u8]) -> u16 {
     let mut sum: u32 = 0;
-    let mut chunks = bytes.chunks_exact(2);
-    for pair in &mut chunks {
-        sum += u32::from(u16::from_be_bytes([pair[0], pair[1]]));
+    let (pairs, remainder) = bytes.as_chunks::<2>();
+    for pair in pairs {
+        sum += u32::from(u16::from_be_bytes(*pair));
     }
-    if let [last] = chunks.remainder() {
+    if let [last] = remainder {
         sum += u32::from(*last) << 8;
     }
     while sum >> 16 != 0 {
@@ -658,19 +658,19 @@ pub struct UdpDatagram<'a> {
 /// so a built datagram never carries the zero sentinel.
 pub fn udp_checksum(src: &Ipv4, dst: &Ipv4, datagram: &[u8]) -> u16 {
     let mut sum: u32 = 0;
-    for pair in src.chunks_exact(2).chain(dst.chunks_exact(2)) {
-        sum += u32::from(u16::from_be_bytes([pair[0], pair[1]]));
+    for pair in src.as_chunks::<2>().0.iter().chain(dst.as_chunks::<2>().0) {
+        sum += u32::from(u16::from_be_bytes(*pair));
     }
     sum += u32::from(IP_PROTO_UDP);
     sum += datagram.len() as u32;
-    let mut chunks = datagram.chunks_exact(2);
-    for (index, pair) in (&mut chunks).enumerate() {
+    let (pairs, remainder) = datagram.as_chunks::<2>();
+    for (index, pair) in pairs.iter().enumerate() {
         // Bytes 6..8 are the checksum field itself.
         if index != 3 {
-            sum += u32::from(u16::from_be_bytes([pair[0], pair[1]]));
+            sum += u32::from(u16::from_be_bytes(*pair));
         }
     }
-    if let [last] = chunks.remainder() {
+    if let [last] = remainder {
         sum += u32::from(*last) << 8;
     }
     while sum >> 16 != 0 {
@@ -740,19 +740,19 @@ pub struct TcpSegment<'a> {
 /// segment never carries the invalid zero value.
 pub fn tcp_checksum(src: &Ipv4, dst: &Ipv4, segment: &[u8]) -> u16 {
     let mut sum: u32 = 0;
-    for pair in src.chunks_exact(2).chain(dst.chunks_exact(2)) {
-        sum += u32::from(u16::from_be_bytes([pair[0], pair[1]]));
+    for pair in src.as_chunks::<2>().0.iter().chain(dst.as_chunks::<2>().0) {
+        sum += u32::from(u16::from_be_bytes(*pair));
     }
     sum += u32::from(IP_PROTO_TCP);
     sum += segment.len() as u32;
-    let mut chunks = segment.chunks_exact(2);
-    for (index, pair) in (&mut chunks).enumerate() {
+    let (pairs, remainder) = segment.as_chunks::<2>();
+    for (index, pair) in pairs.iter().enumerate() {
         // Bytes 16..18 are the checksum field itself.
         if index != 8 {
-            sum += u32::from(u16::from_be_bytes([pair[0], pair[1]]));
+            sum += u32::from(u16::from_be_bytes(*pair));
         }
     }
-    if let [last] = chunks.remainder() {
+    if let [last] = remainder {
         sum += u32::from(*last) << 8;
     }
     while sum >> 16 != 0 {
@@ -1388,14 +1388,12 @@ impl ArpCache {
     /// existing entry, take a free (or expired) slot, or
     /// evict the oldest entry (ties: lowest index).
     pub fn learn(&mut self, ip: Ipv4, mac: Mac, now_tick: u64) {
-        for slot in &mut self.entries {
-            if let Some(entry) = slot {
-                if entry.ip == ip {
-                    entry.mac = mac;
-                    entry.inserted_tick = now_tick;
-                    self.updates += 1;
-                    return;
-                }
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.ip == ip {
+                entry.mac = mac;
+                entry.inserted_tick = now_tick;
+                self.updates += 1;
+                return;
             }
         }
         let mut victim: Option<usize> = None;
@@ -1667,7 +1665,7 @@ impl BufferPool {
             };
         }
         self.rx_completions += 1;
-        if len < ETH_HEADER_BYTES || len > MAX_FRAME_BYTES {
+        if !(ETH_HEADER_BYTES..=MAX_FRAME_BYTES).contains(&len) {
             slot.state = BufferState::Free;
             slot.len = 0;
             slot.generation += 1;
@@ -1760,7 +1758,7 @@ impl BufferPool {
                 Err(error) => Err(error),
             };
         }
-        if len < ETH_HEADER_BYTES || len > MAX_FRAME_BYTES {
+        if !(ETH_HEADER_BYTES..=MAX_FRAME_BYTES).contains(&len) {
             let class = if len < ETH_HEADER_BYTES {
                 DropClass::Truncated
             } else {

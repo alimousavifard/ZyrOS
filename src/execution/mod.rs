@@ -1162,7 +1162,12 @@ fn run_inner<S: MemoryRegionSource>(
     // UM-02b: mirror the published APIC alias into the candidate
     // before cloning, so every process root inherits it through
     // the byte-exact kernel half. Exact-UC alias audit as CR3-02.
+    // Assigned only under qemu-user-preempt-test; the
+    // allow keeps the default build warning-free
+    // without breaking that profile (QUAL-01).
+    #[allow(unused_mut)]
     let mut apic_phys = 0u64;
+    #[allow(unused_mut)]
     let mut apic_aliases = 0u64;
     #[cfg(feature = "qemu-user-preempt-test")]
     {

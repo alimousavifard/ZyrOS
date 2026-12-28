@@ -18,7 +18,9 @@ use super::buddy::{
 };
 use super::frame::FrameSize;
 use super::map::{MemoryRegionKind, MemoryRegionSource};
-use super::reservation::{MemoryReservationOwner, MemoryReservationSource};
+#[cfg(test)]
+use super::reservation::MemoryReservationOwner;
+use super::reservation::MemoryReservationSource;
 
 /// Caller-selected classes assigned to the two memory kinds admitted by the
 /// portable allocator contract.
@@ -114,8 +116,12 @@ impl MemoryZoneAddressClassPolicy {
         {
             return Err(MemoryZonePlanError::InvalidAddressClassPolicy);
         }
-        if self.low_address_limit_exclusive % frame_size_bytes != 0
-            || self.mid_address_limit_exclusive % frame_size_bytes != 0
+        if !self
+            .low_address_limit_exclusive
+            .is_multiple_of(frame_size_bytes)
+            || !self
+                .mid_address_limit_exclusive
+                .is_multiple_of(frame_size_bytes)
         {
             return Err(MemoryZonePlanError::AddressLimitNotFrameAligned);
         }
@@ -944,7 +950,7 @@ where
         let segment_end = policy
             .next_boundary_after(cursor)
             .map_or(end, |boundary| boundary.min(end));
-        if segment_end <= cursor || (segment_end - cursor) % frame_bytes != 0 {
+        if segment_end <= cursor || !(segment_end - cursor).is_multiple_of(frame_bytes) {
             return Err(MemoryZonePlanError::InvalidAddressClassPolicy);
         }
 
@@ -969,7 +975,7 @@ fn emit_segment<F>(
 where
     F: FnMut(MemoryZonePlan),
 {
-    if cursor > end || (end - cursor) % frame_bytes != 0 {
+    if cursor > end || !(end - cursor).is_multiple_of(frame_bytes) {
         return Err(MemoryZonePlanError::InvalidMemoryMap);
     }
 

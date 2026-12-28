@@ -220,7 +220,7 @@ impl<'arena> KernelHeap<'arena> {
             return Err(HeapError::CorruptHeader);
         }
         let payload_bytes = SIZE_CLASSES[class];
-        if offset % payload_bytes.min(MAX_REQUEST) != 0
+        if !offset.is_multiple_of(payload_bytes.min(MAX_REQUEST))
             || offset + payload_bytes + CANARY_BYTES > self.arena.len()
         {
             return Err(HeapError::ForeignPointer);

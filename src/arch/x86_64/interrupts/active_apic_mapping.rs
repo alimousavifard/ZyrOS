@@ -44,7 +44,7 @@ impl ApicMmioWindow {
         if page_count == 0 || page_count > MAX_APIC_MMIO_PAGES {
             return Err(ApicActiveWindowError::InvalidPageCount);
         }
-        if base.value() % LARGE_PAGE_BYTES != 0 {
+        if !base.value().is_multiple_of(LARGE_PAGE_BYTES) {
             return Err(ApicActiveWindowError::MisalignedWindowBase);
         }
 

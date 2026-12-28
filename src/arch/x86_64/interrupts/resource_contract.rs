@@ -260,19 +260,14 @@ pub(crate) fn test_resource_registry_contract() -> bool {
         return false;
     }
     let too_many_io_apics = [IoApicCandidate::EMPTY; MAX_IO_APICS + 1];
-    if ApicResourceRegistry::build_from_candidates(
+    ApicResourceRegistry::build_from_candidates(
         0xfee0_0000,
         &too_many_io_apics,
         true,
         true,
         40,
         &RESERVED,
-    ) != Err(ApicResourceError::TooManyIoApics)
-    {
-        return false;
-    }
-
-    true
+    ) == Err(ApicResourceError::TooManyIoApics)
 }
 
 /// Verify that APIC alias reconciliation requires exact UC and safe permissions.
@@ -342,13 +337,8 @@ pub(crate) fn test_apic_alias_policy_contract() -> bool {
         false,
         true,
     )];
-    if audit_alias_records(0xfee0_0000, pat, &user_alias)
-        != Err(ApicAliasAuditError::Pat(
+    audit_alias_records(0xfee0_0000, pat, &user_alias)
+        == Err(ApicAliasAuditError::Pat(
             PatError::ConflictingAliasPermissions,
         ))
-    {
-        return false;
-    }
-
-    true
 }

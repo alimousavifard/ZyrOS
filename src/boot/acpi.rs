@@ -380,7 +380,7 @@ unsafe fn capture_rsdp<S: MemoryRegionSource + ?Sized>(
         .checked_sub(hhdm_offset)
         .ok_or(AcpiError::RsdpAddressOutsideHhdm)?;
 
-    if rsdp_virtual_address % RSDP_ALIGNMENT != 0 {
+    if !rsdp_virtual_address.is_multiple_of(RSDP_ALIGNMENT) {
         return Err(AcpiError::MisalignedRsdpAddress);
     }
     if usize::try_from(rsdp_virtual_address).is_err()
@@ -663,7 +663,7 @@ fn parse_root_table_bytes(
         AcpiRootKind::Xsdt => 8,
     };
     let entry_bytes = length_usize - ACPI_SDT_HEADER_BYTES as usize;
-    if entry_bytes % entry_width != 0 {
+    if !entry_bytes.is_multiple_of(entry_width) {
         return Err(AcpiError::InvalidRootTableEntryArray);
     }
     let entry_count = entry_bytes / entry_width;

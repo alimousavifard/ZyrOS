@@ -1,6 +1,6 @@
 # ADR-132: Fabric and network security hardening (SEC-01)
 
-Status: proposed (local; acceptance after exact-commit CI)
+Status: accepted on main `5b51be8` (SEC-01 merged after exact-commit CI)
 
 ## Context
 

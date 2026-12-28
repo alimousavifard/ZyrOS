@@ -43,7 +43,7 @@ const BUDDY_FREE_BLOCK_STORAGE_CAPACITY: usize = 1_048_576;
 const BUDDY_BITMAP_STORAGE_CAPACITY: usize = 16_384;
 const BUDDY_ZONE_PLAN_CAPACITY: usize = 128;
 const BUDDY_ZONE_CLAIM_WORD_CAPACITY: usize =
-    (BUDDY_ZONE_PLAN_CAPACITY + usize::BITS as usize - 1) / usize::BITS as usize;
+    BUDDY_ZONE_PLAN_CAPACITY.div_ceil(usize::BITS as usize);
 pub(crate) const BUDDY_DESCRIPTOR_STORAGE_WORDS: usize = 8_192;
 const CRITICAL_MAPPING_CAPACITY: usize = 8_192;
 

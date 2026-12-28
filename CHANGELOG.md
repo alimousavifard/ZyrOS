@@ -12,7 +12,19 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
-- SEC-01 Fabric/network security (ADR-132):
+- QUAL-01 kernel Clippy quality (ADR-133): kernel
+  Clippy diagnostics 436 -> 286 (one hard
+  reversed-empty-range error fixed; mechanical
+  warning classes fixed in kernel and memory-core),
+  plain build warnings 285 -> 252 (all dead_code from
+  host-model/feature-profile code), and a warning
+  ratchet gate (`scripts/check_kernel_clippy.py`,
+  baseline in `docs/kernel-clippy-baseline.json`)
+  whose CI step ships as a manual workflow package.
+  No behavior or ABI change.
+
+- SEC-01 Fabric/network security (ADR-132, accepted
+  `5b51be8`):
   Fabric wire v2 (recipient+session in the signed
   header), challenge-response session
   establishment fixing reflection, replay after

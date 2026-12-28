@@ -229,7 +229,7 @@ pub fn evaluate(
         false
     };
     let root_valid = context.candidate_root != 0
-        && context.candidate_root % PAGE_BYTES == 0
+        && context.candidate_root.is_multiple_of(PAGE_BYTES)
         && candidate_in_range
         && context.candidate_root != context.active_root;
 

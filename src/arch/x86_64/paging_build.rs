@@ -601,9 +601,15 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         if mapping.page_size().bytes() != LARGE_PAGE_BYTES {
             return Err(PageTableBuildError::UnsupportedPageSize);
         }
-        if mapping.virtual_start().value() % LARGE_PAGE_BYTES != 0
+        if !mapping
+            .virtual_start()
+            .value()
+            .is_multiple_of(LARGE_PAGE_BYTES)
             || mapping.physical_start().value() == 0
-            || mapping.physical_start().value() % LARGE_PAGE_BYTES != 0
+            || !mapping
+                .physical_start()
+                .value()
+                .is_multiple_of(LARGE_PAGE_BYTES)
         {
             return Err(PageTableBuildError::LargePageMisaligned);
         }
@@ -632,9 +638,9 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
 
         let virtual_address = mapping.virtual_start().value();
         let physical_address = mapping.physical_start().value();
-        if virtual_address % LARGE_PAGE_BYTES != 0
+        if !virtual_address.is_multiple_of(LARGE_PAGE_BYTES)
             || physical_address == 0
-            || physical_address % LARGE_PAGE_BYTES != 0
+            || !physical_address.is_multiple_of(LARGE_PAGE_BYTES)
         {
             return Err(PageTableBuildError::LargePageMisaligned);
         }
@@ -907,7 +913,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         }
 
         let physical_address = mapping.physical_start().value();
-        if physical_address == 0 || physical_address % PAGE_BYTES != 0 {
+        if physical_address == 0 || !physical_address.is_multiple_of(PAGE_BYTES) {
             return Err(PageTableBuildError::BackingFrameMismatch);
         }
         if physical_address & !self.physical_address_mask != 0 {
@@ -977,7 +983,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         virtual_address: VirtualAddress,
     ) -> Result<(), PageTableBuildError> {
         let address = virtual_address.value();
-        if address % PAGE_BYTES != 0 {
+        if !address.is_multiple_of(PAGE_BYTES) {
             return Err(PageTableBuildError::GuardPageMisaligned);
         }
         let last_byte = address
@@ -1212,7 +1218,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
     /// A 2 MiB leaf is rejected rather than partially changing its permissions.
     /// No TLB invalidation is performed: this API is for detached page tables
     /// that are not loaded in CR3.
-
+    ///
     /// Install a present mapping or a non-present guard marker into a 4 KiB
     /// leaf. Missing intermediate tables are prepared privately and linked
     /// into the detached hierarchy only after the leaf is initialized.
@@ -1555,7 +1561,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         virtual_address: VirtualAddress,
     ) -> Result<bool, PageTableBuildError> {
         let address = virtual_address.value();
-        if address % PAGE_BYTES != 0 {
+        if !address.is_multiple_of(PAGE_BYTES) {
             return Err(PageTableBuildError::GuardPageMisaligned);
         }
         let last_byte = address
@@ -1800,7 +1806,7 @@ impl<'view, 'slots, 'allocator, T: PhysicalFrameToken>
         if !is_canonical(address, self.linear_address_bits) {
             return Err(PageTableBuildError::NonCanonicalVirtualAddress);
         }
-        if address % LARGE_PAGE_BYTES != 0 {
+        if !address.is_multiple_of(LARGE_PAGE_BYTES) {
             return Err(PageTableBuildError::LargePageMisaligned);
         }
 

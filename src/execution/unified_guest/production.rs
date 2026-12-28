@@ -71,7 +71,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     if activation::interrupts_enabled()
         || stack_window_base != STACK_WINDOW_BASE
         || arena_virtual == 0
-        || arena_virtual % PAGE_BYTES != 0
+        || !arena_virtual.is_multiple_of(PAGE_BYTES)
         || arena_bytes == 0
         || production_root == 0
         || activation::observed_cr3() != production_root
@@ -474,7 +474,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                 Err(detail) => fail("store-init", detail),
             };
             let mut store_queue = crate::storage::RequestQueue::new();
-            let (mut store_state, store_valid_slots, store_corrupt_slots) =
+            let (store_state, store_valid_slots, store_corrupt_slots) =
                 mount_store(&mut store_dev, &mut store_queue);
             (
                 Some(storage_dma),
@@ -1704,10 +1704,11 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     }
     // Retained permanently: stack tokens are forgotten,
     // never returned to Buddy.
-    for slot in stack_allocations {
-        if let Some(allocation) = slot {
-            core::mem::forget(allocation);
-        }
+    for allocation in stack_allocations.into_iter().flatten() {
+        // Intentional permanent retention of a
+        // non-Drop ownership token (QUAL-01).
+        #[allow(clippy::forget_non_drop)]
+        core::mem::forget(allocation);
     }
     // DMA frames are likewise retained for the boot.
     if let Some(dma) = storage_dma {

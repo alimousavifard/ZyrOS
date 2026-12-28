@@ -62,7 +62,7 @@ impl DirectMapView {
     /// that HHDM (the current Limine adapter supplies `Usable` frames).
     pub unsafe fn new(offset: u64, frame_size: FrameSize) -> Result<Self, DirectMapError> {
         let size = frame_size.bytes();
-        if offset == 0 || offset % size != 0 {
+        if offset == 0 || !offset.is_multiple_of(size) {
             return Err(DirectMapError::InvalidOffset);
         }
 
@@ -96,7 +96,7 @@ impl DirectMapView {
         let physical = frame.start_address();
         let size = self.frame_size.bytes();
 
-        if physical == 0 || physical % size != 0 {
+        if physical == 0 || !physical.is_multiple_of(size) {
             return Err(DirectMapError::InvalidFrameAddress);
         }
 
@@ -143,7 +143,7 @@ impl DirectMapView {
     ) -> Result<NonNull<u64>, DirectMapError> {
         let size = self.frame_size.bytes();
 
-        if physical_address == 0 || physical_address % size != 0 {
+        if physical_address == 0 || !physical_address.is_multiple_of(size) {
             return Err(DirectMapError::InvalidFrameAddress);
         }
 
@@ -249,7 +249,7 @@ impl<T: PhysicalFrameToken> FrameWindow<'_, '_, T> {
         if end > self.length {
             return Err(DirectMapError::OffsetOutOfBounds);
         }
-        if offset % core::mem::align_of::<u64>() != 0 {
+        if !offset.is_multiple_of(core::mem::align_of::<u64>()) {
             return Err(DirectMapError::MisalignedAccess);
         }
 
@@ -273,7 +273,7 @@ impl<T: PhysicalFrameToken> FrameWindow<'_, '_, T> {
         if end > self.length {
             return Err(DirectMapError::OffsetOutOfBounds);
         }
-        if offset % core::mem::align_of::<u64>() != 0 {
+        if !offset.is_multiple_of(core::mem::align_of::<u64>()) {
             return Err(DirectMapError::MisalignedAccess);
         }
 
