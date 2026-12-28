@@ -597,7 +597,8 @@ pub const fn expected_buddy_delta(
     if workers != WORKERS && workers != OPERATIONAL_WORKERS {
         return None;
     }
-    if !matches!(store_frames, DMA_FRAMES | 9) {
+    // STO-01: 0 is the absent-device degraded boot.
+    if !matches!(store_frames, 0 | DMA_FRAMES | 9) {
         return None;
     }
     // Eight packet-buffer frames plus two independently sized queues.
@@ -802,6 +803,8 @@ pub struct RuntimeEvidence {
     pub store_requests: u64,
     /// REC-01: contained storage I/O failures.
     pub store_io_failures: u64,
+    /// STO-01: completed confirmed formats this boot.
+    pub store_formats: u64,
     pub node_id_present: u64,
     pub node_health_queries: u64,
     pub net_present: u64,
@@ -900,11 +903,27 @@ impl RuntimeEvidence {
             && ((self.store_io_failures == 0
                 && self.store_boot_count > 0
                 && self.store_flushes == self.store_writes + 2
-                && self.store_requests == 19 + self.store_writes * 2)
+                // STO-01: a format boot erases 16 slots +
+                // flush instead of the boot append pair:
+                // +15 requests per completed format.
+                && self.store_requests
+                    == 19 + self.store_writes * 2 + 15 * self.store_formats)
                 || (self.store_io_failures == 0
+                    && self.store_formats == 0
                     && self.store_writes == 0
                     && self.store_flushes == 1
                     && self.store_requests == 17)
+                // STO-01 absent-device degraded shape: no
+                // reads, no writes, only the power-stop
+                // flush accounting, no DMA frames.
+                || (self.store_io_failures == 0
+                    && self.store_formats == 0
+                    && self.store_writes == 0
+                    && self.store_flushes == 1
+                    && self.store_requests == 0
+                    && self.store_dma_frames == 0
+                    && self.store_boot_count == 0
+                    && self.store_seq == 0)
                 // REC-01 degraded shape: contained I/O
                 // failures skip flushes/requests they
                 // never completed, bounded by the clean
@@ -912,10 +931,13 @@ impl RuntimeEvidence {
                 // failure; exact clean shapes above stay
                 // mandatory when no failure occurred.
                 || (self.store_io_failures > 0
-                    && self.store_flushes <= self.store_writes + 2
+                    && self.store_flushes
+                        <= self.store_writes + 2 + self.store_formats
                     && self.store_requests >= 17
                     && self.store_requests
-                        <= 21 + self.store_writes * 2 + self.store_io_failures))
+                        <= 21 + self.store_writes * 2
+                            + 15 * self.store_formats
+                            + self.store_io_failures))
             && matches!(expected_buddy_delta(self.workers, self.store_dma_frames, self.net_present, self.net_dma_frames),
                 Some(delta) if delta == self.buddy_delta_frames)
             && (self.node_id_present == 1
@@ -969,11 +991,11 @@ impl RuntimeEvidence {
             && self.ipc_send_eagain == 1
             && self.ipc_send_epipe == 1
             && self.console_out_msgs == 39
-            && ((self.store_note_at_boot == 0 && self.console_out_bytes == 990)
-                || (self.store_note_at_boot == 1 && self.console_out_bytes == 996)
+            && ((self.store_note_at_boot == 0 && self.console_out_bytes == 997)
+                || (self.store_note_at_boot == 1 && self.console_out_bytes == 1003)
                 // REC-01 degraded demo: note error/empty
                 // replies are shorter than stored/hello.
-                || (self.store_io_failures == 1 && self.console_out_bytes < 990))
+                || (self.store_io_failures == 1 && self.console_out_bytes < 997))
             && self.console_line_len == 8
             && self.console_lines == 17
             && self.console_injected_bytes == 153
@@ -1322,7 +1344,7 @@ mod tests {
             ipc_send_eagain: 1,
             ipc_send_epipe: 1,
             console_out_msgs: 39,
-            console_out_bytes: 996,
+            console_out_bytes: 1003,
             console_line_len: 8,
             console_lines: 17,
             console_injected_bytes: 153,
@@ -1355,6 +1377,7 @@ mod tests {
             store_dma_frames: DMA_FRAMES,
             store_requests: 21,
             store_io_failures: 0,
+            store_formats: 0,
             node_id_present: 1,
             node_health_queries: 1,
             net_present: 1,

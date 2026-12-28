@@ -8,6 +8,20 @@ accepted only after exact-commit CI passes; see
 [docs/STATUS.md](docs/STATUS.md) for the full evidence record and
 [docs/decisions/](docs/decisions/README.md) for architecture decisions.
 
+## [Unreleased]
+
+### Added
+
+- STO-01 disk recovery (ADR-124): operator `format`
+  prompts, exact `format confirm` erases and
+  reinitialises a recovery mount only
+  (corrupt/unsupported-version/read-only; healthy
+  disks refuse, identity is never reset), ABI v0.20
+  `STORE_FORMAT`; booting without a disk is now a
+  degraded boot (`mount=absent`, classed refusals,
+  console/services keep running) instead of a halt.
+  Guest proof `scripts/test_storage_recovery_guest.py`.
+
 ## [0.4.0] — First agent, first Fabric link, memory ceiling fixed
 
 Release: <https://github.com/alimousavifard/ZyrOS/releases/tag/v0.4.0>

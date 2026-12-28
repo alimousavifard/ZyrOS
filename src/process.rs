@@ -208,6 +208,10 @@ pub const STORE_FS_GET: u64 = abi::STORE_FS_GET;
 pub const STORE_FS_LIST: u64 = abi::STORE_FS_LIST;
 #[allow(dead_code)]
 pub const STORE_FS_DELETE: u64 = abi::STORE_FS_DELETE;
+/// STO-01 (ADR-124, ABI v0.20 append): confirmed
+/// format/repair store op; see the ABI numbers module.
+#[allow(dead_code)]
+pub const STORE_FORMAT: u64 = abi::STORE_FORMAT;
 #[allow(dead_code)]
 pub const FS_BUFFER_BYTES: usize = abi::FS_BUFFER_BYTES;
 #[allow(dead_code)]
@@ -2388,6 +2392,19 @@ mod tests {
         assert_eq!(
             (STORE_FS_PUT, STORE_FS_GET, STORE_FS_LIST, STORE_FS_DELETE),
             (2, 3, 4, 5)
+        );
+        assert_eq!(STORE_FORMAT, 6);
+        // STO-01: bare format prompts, exact confirm runs.
+        assert_eq!(parse_operator_command(b"format"), OperatorCommand::Format);
+        assert_eq!(
+            parse_operator_command(b"format confirm"),
+            OperatorCommand::FormatConfirm
+        );
+        assert_eq!(OperatorCommand::Format.code(), 37);
+        assert_eq!(OperatorCommand::FormatConfirm.code(), 38);
+        assert_eq!(
+            parse_operator_command(b"format confirm now"),
+            OperatorCommand::Unknown
         );
         assert_eq!((FS_BUFFER_BYTES, ENOSPC), (256, 28));
         assert_eq!(SYS_NODE, 14);

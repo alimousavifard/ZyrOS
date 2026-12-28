@@ -71,6 +71,15 @@ pub enum OperatorCommand {
     /// reports accepted/rejected/peer health. Code
     /// appends after Agent.
     Fabric,
+    /// STO-01 (ADR-124): `format` alone never erases:
+    /// init replies with the confirmation instruction.
+    /// Only the exact `format confirm` line executes
+    /// the destructive repair, and the kernel still
+    /// refuses it unless the mount is a recovery mount
+    /// (corrupt/unsupported/read-only). Codes append
+    /// after Fabric.
+    Format,
+    FormatConfirm,
     Unknown,
     Empty,
 }
@@ -123,6 +132,8 @@ impl OperatorCommand {
             Self::Device => 34,
             Self::Agent => 35,
             Self::Fabric => 36,
+            Self::Format => 37,
+            Self::FormatConfirm => 38,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -168,6 +179,8 @@ impl OperatorCommand {
             Self::Device => "device",
             Self::Agent => "agent",
             Self::Fabric => "fabric",
+            Self::Format => "format",
+            Self::FormatConfirm => "format-confirm",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -312,6 +325,8 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         b"device" => OperatorCommand::Device,
         b"agent" => OperatorCommand::Agent,
         b"fabric" => OperatorCommand::Fabric,
+        b"format" => OperatorCommand::Format,
+        b"format confirm" => OperatorCommand::FormatConfirm,
         b"svc start fault" => svc_command(ServiceControlOp::Start, 1),
         b"svc stop fault" => svc_command(ServiceControlOp::Stop, 1),
         b"svc restart fault" => svc_command(ServiceControlOp::Restart, 1),

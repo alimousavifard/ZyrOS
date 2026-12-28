@@ -2204,6 +2204,8 @@ pub struct ProdSnapshot {
     pub store_requests: u64,
     /// REC-01: contained storage I/O failures.
     pub store_io_failures: u64,
+    /// STO-01: completed confirmed formats this boot.
+    pub store_formats: u64,
     pub node_id: u64,
     pub node_health_queries: u64,
     pub net_present: u64,

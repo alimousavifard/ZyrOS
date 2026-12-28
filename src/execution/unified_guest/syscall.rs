@@ -903,6 +903,49 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                         frame.rax = note_len as u64;
                     }
                 }
+            } else if op == STORE_FORMAT {
+                // STO-01 (ADR-124): confirmed format/repair.
+                // Init-only (checked above), no buffer
+                // arguments, and only a recovery mount is
+                // eligible; the model decides, so a healthy
+                // disk's identity can never be reset here.
+                // No storage quota: quota exhaustion must
+                // not block repair. The erase/write/flush
+                // sequence runs in the io engine with
+                // per-request deadlines and REC-01
+                // containment; init io-blocks until done.
+                if frame.rsi != 0 || frame.rdx != 0 {
+                    frame.rax = (-EINVAL) as u64;
+                    resume(context, id, slot, frame);
+                    return;
+                }
+                let seed = exceptions::userpreempt::tick_cell()
+                    ^ context.store.record.seq.rotate_left(13)
+                    ^ (context.store_dev.pci_device << 32)
+                    ^ context.store_dev.capacity_sectors.rotate_left(29)
+                    ^ u64::from(context.store.corrupt_slots as u32) << 48;
+                match context.store.format_record(seed) {
+                    Some(record) => {
+                        serial::write_str("[RT-STORE-FORMAT] result=start mount=");
+                        serial::write_str(context.store.mount_state.as_str());
+                        serial::write_str(" slots=");
+                        serial::write_dec_u64(crate::storage::SLOT_COUNT as u64);
+                        serial::write_str("\r\n");
+                        if let Some(errno) = io::start_format(context, id, frame, record) {
+                            frame.rax = (-errno) as u64;
+                            resume(context, id, slot, frame);
+                        }
+                        return;
+                    }
+                    None => {
+                        serial::write_str("[RT-STORE-FORMAT] result=refused mount=");
+                        serial::write_str(context.store.mount_state.as_str());
+                        serial::write_str(" errno=");
+                        serial::write_dec_u64(EPERM as u64);
+                        serial::write_str("\r\n");
+                        frame.rax = (-EPERM) as u64;
+                    }
+                }
             } else if matches!(
                 op,
                 STORE_FS_PUT | STORE_FS_GET | STORE_FS_LIST | STORE_FS_DELETE

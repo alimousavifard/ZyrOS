@@ -122,6 +122,7 @@ pub(super) fn native_inventory_of(context: &UnifiedContext) -> Inventory {
             }
             crate::storage::MountState::Corrupt
             | crate::storage::MountState::UnsupportedVersion => HealthState::Failed,
+            crate::storage::MountState::Absent => HealthState::Absent,
         },
         storage_writable: context.store.mount_state.writable(),
         net_present: context.net_dev.present(),
