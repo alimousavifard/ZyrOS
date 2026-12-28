@@ -1,8 +1,7 @@
 # ADR-122: Fabric on the native node (FAB-02)
 
-Status: FAB-02 implemented locally on `6eeaa58`
-(FAB-01 accepted on main); exact-commit CI is the
-acceptance gate.
+Status: FAB-02 accepted on main `49b98cb` after
+exact-commit CI green; released in 0.4.0.
 
 ## Context
 

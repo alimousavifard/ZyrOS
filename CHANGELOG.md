@@ -8,13 +8,24 @@ accepted only after exact-commit CI passes; see
 [docs/STATUS.md](docs/STATUS.md) for the full evidence record and
 [docs/decisions/](docs/decisions/README.md) for architecture decisions.
 
-## [Unreleased]
+## [0.4.0] — First agent, first Fabric link, memory ceiling fixed
+
+Release: <https://github.com/alimousavifard/ZyrOS/releases/tag/v0.4.0>
 
 ### Added
 
+- MEM-01 RAM sizes above 256 MiB (ADR-123,
+  accepted on main `77d8524`): Buddy metadata and
+  coupled per-image-page capacities sized for
+  64 MiB to 4 GiB, fixing the `[RT-SKIP]
+  class=buddy-capacity` boot failure above 256 MiB
+  found by external review; above 4 GiB the explicit
+  capacity fallback remains. Local proof
+  `scripts/test_memory_sizes.py` clean at
+  64M/256M/512M/4G.
+
 - FAB-02 fabric on the native node (ADR-122,
-  implemented locally on `6eeaa58`; exact-commit CI
-  is the acceptance gate): operator `fabric`
+  accepted on main `49b98cb`): operator `fabric`
   (code 36) opens one bounded netsvc listen window
   on UDP 7778; broadcast Hello, policy-gated remote
   observe, kernel-built inventory summary via ABI
@@ -36,9 +47,8 @@ accepted only after exact-commit CI passes; see
   no encryption, key exchange, discovery, or
   kernel/netsvc fabric transport yet (FAB-02).
 
-- AGT-01 first real agent (ADR-120, implemented
-  locally on `9fcaf51`; exact-commit CI is the
-  acceptance gate): operational agent cycle every 128
+- AGT-01 first real agent (ADR-120, accepted on
+  main `238f04c`): operational agent cycle every 128
   ticks observes the device-model inventory plus
   supervisor health/status, diagnoses a stopped or
   degraded service, and restarts it only inside policy

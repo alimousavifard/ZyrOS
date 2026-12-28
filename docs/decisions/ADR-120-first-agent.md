@@ -1,8 +1,7 @@
 # ADR-120: First real agent (AGT-01)
 
-Status: AGT-01 implemented locally on `9fcaf51`
-(0.3.0 release checkpoint); exact-commit CI is the
-acceptance gate. D-01 is accepted (`ee9d121`, released
+Status: AGT-01 accepted on main `238f04c` after
+exact-commit CI green; released in 0.4.0. D-01 is accepted (`ee9d121`, released
 in 0.3.0 `9fcaf51`).
 
 ## Context

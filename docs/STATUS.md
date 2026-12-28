@@ -1,4 +1,30 @@
-## MEM-01 — RAM sizes above 256 MiB (implemented locally on `6eeaa58`)
+## Release 0.4.0 — first agent, first Fabric link, memory ceiling fixed
+
+AGT-01 accepted `238f04c`, FAB-01 accepted
+`6eeaa58`, MEM-01 accepted `77d8524`, FAB-02
+accepted `49b98cb`, each after exact-commit CI
+green; kernel package version bumped to `0.4.0`
+for this release checkpoint. Live QEMU ISO only,
+not an installer; see release notes. Honest
+limits: Fabric authentication and replay guard
+only (public test key, trust-on-first-use, no
+encryption, remote Observe only); the agent's
+only action is a policy-bounded supervised
+restart; RAM support is 64 MiB to 4 GiB.
+
+## FAB-01/FAB-02 — authenticated two-node Fabric link (accepted `6eeaa58` / `49b98cb`)
+
+[ADR-121](decisions/ADR-121-fabric-two-node-link.md)
+and [ADR-122](decisions/ADR-122-fabric-on-native-node.md)
+document the Fabric link: HMAC-SHA-256-authenticated,
+nonce-replay-guarded UDP frames, fixed inventory
+summary, policy-gated remote Observe only, running
+on the native node via operator `fabric` (bounded
+netsvc listen window, ABI v0.19 `NODE_OP_FABRIC`)
+with a two-QEMU-node proof. No encryption,
+enrollment, or always-on Fabric runtime yet.
+
+## MEM-01 — RAM sizes above 256 MiB (accepted `77d8524`)
 
 [ADR-123](decisions/ADR-123-memory-size-support.md)
 documents MEM-01. External review reproduced the
@@ -23,7 +49,7 @@ production clean. RAM-size proof is local/manual
 until Mimo's manual `ci.yml` package; exact-commit
 CI (34 profiles) is the gate.
 
-## AGT-01 — first real agent (implemented locally on `9fcaf51`)
+## AGT-01 — first real agent (accepted `238f04c`)
 
 [ADR-120](decisions/ADR-120-first-agent.md)
 documents AGT-01. The operational agent cycle (every
@@ -3851,7 +3877,7 @@ result is claimed. Exact-commit CI remains the acceptance authority.
 # ZyrOS engineering status
 
 **Snapshot date:** 2026-12-16
-**Kernel package version:** `0.3.0`
+**Kernel package version:** `0.4.0`
 **Status:** experimental development; no stable or generally usable OS release.
 
 ## 1. Validation snapshot

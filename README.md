@@ -27,9 +27,9 @@ We are building the foundations in the open and welcome people who want to help 
 
 > **Project stage:** Active experimental development. ZyrOS is not yet a production-ready desktop, mobile, or server operating system. The implementation status and validation boundaries are documented below.
 >
-> **Kernel package version:** `0.3.0`
+> **Kernel package version:** `0.4.0`
 >
-> **Releases:** [v0.3.0 — Stabilization and device model](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.3.0) · [v0.2.0 — Networking](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.2.0) · [v0.1.0 — Node v0](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.1.0)
+> **Releases:** [v0.4.0 — First agent, first Fabric link, memory ceiling fixed](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.4.0) · [v0.3.0 — Stabilization and device model](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.3.0) · [v0.2.0 — Networking](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.2.0) · [v0.1.0 — Node v0](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.1.0)
 
 ## Why ZyrOS?
 
@@ -55,7 +55,7 @@ ZyrOS is organized into five cooperating areas:
 |---|---|---|
 | **Kernel & hardware** | Boot, memory, address spaces, interrupts, scheduling, and execution foundations | Active x86-64 kernel development; key runtime milestones validated in QEMU |
 | **System Platform** | Versioned APIs, services, storage, networking, security, and observability | Architecture and hosted contracts exist; substantial runtime work remains |
-| **Intelligence Core** | Model gateway, context, planning, agents, policy, execution, and verification | First bounded native agent (observe/diagnose/policy-gated restart/audit, ADR-120, local; CI acceptance pending); planner/model/memory not yet implemented |
+| **Intelligence Core** | Model gateway, context, planning, agents, policy, execution, and verification | First bounded native agent accepted (observe/diagnose/policy-gated restart/audit, ADR-120, merged `238f04c`, released 0.4.0); planner/model/memory not yet implemented |
 | **Device Fabric** | Device identity, enrollment, capabilities, and controlled cross-device operations | Device model crate and native-node inventory implemented (D-01, operator `device`); authenticated two-node link on the native node (FAB-01/FAB-02, ADR-121/122: operator `fabric` window, remote observe only, two-QEMU-node proof, public test key); enrollment/always-on Fabric runtime not yet implemented |
 | **Experience** | Human-facing interaction, including agent-led and complementary visual surfaces | Product principles defined; production experience environment not yet implemented |
 
@@ -103,6 +103,8 @@ NW-04 (ADR-097) is accepted (PR #36, exact-commit CI green, merged `2a8cd1f`), a
 AD-05+06 (ADR-098) is accepted (PR #37, exact-commit CI green, merged `a09df2d`): production isolation and a persistent runtime. The default `serial` boot runs no kernel test workers (init is entity 1), has no 1024-tick or dispatch cap, idles indefinitely in `sti; hlt` and answers a late operator command, guarded by a progress-based watchdog that bounds wedges rather than uptime; `shutdown`/`reboot` are diagnostic controls with the same operational geometry, and the `demo` scenario remains the bounded validation script (four kernel test workers, init entity 5, exact counters, 1024-tick watchdog) that the two-boot replay pins. Operational retained memory drops the 16 worker-stack frames (Buddy delta 84 no-NIC / 100 with NIC, against 100 / 116 validation).
 
 AD-07 (ADR-099) is accepted at exact commit `94b9e65` by CI Run [#474](https://github.com/alimousavifard/ZyrOS/actions/runs/51980094239): an independent Rust `no_std` userspace workspace, a multi-page W^X ELF loaded as a normal-boot workload, per-process memory quota enforcement (`-ENOMEM`) and proportional frame allocation. The hello program verifies its memory and process identity, writes `rust-ok`, and exits with code 43. At that point init and the existing services remained embedded blobs; they have since migrated to Rust userspace (oksvc, netsvc, and init itself in USR-01).
+
+Since 0.3.0 (release 0.4.0): the first real policy-gated node agent (AGT-01, operator `agent`: observe, diagnose, restart only inside policy bounds, audited denials), the first authenticated two-node Fabric link (FAB-01) running on the native QEMU node (FAB-02, operator `fabric`, remote Observe only, two-QEMU-node proof; authentication and replay guard only, public test key, no encryption yet), and RAM support from 64 MiB to 4 GiB fixing the boot failure above 256 MiB found by external review (MEM-01).
 
 Since 0.2.0 (release 0.3.0): persistent production runtime and isolation, Rust userspace foundation with a frozen, append-only ABI and typed SDK (v0.17), complete service lifecycle with heartbeat/backoff/graceful-stop escalation, per-service resource quotas (CPU/IPC/storage/network/children/logging), strict stability suites and cross-layer contract tests, error classification with contained recovery (stall auto-restart, storage degradation), independent network RX with overall deadlines and link state, named-object persistent storage (`fs put/get/ls/rm`), and the D-01 device model with live native inventory (operator `device`).
 
