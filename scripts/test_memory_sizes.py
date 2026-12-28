@@ -19,8 +19,11 @@ import sys
 import tempfile
 import time
 
-SIZES = [("64M", 8_000), ("256M", 50_000), ("512M", 110_000),
-         ("4G", 1_000_000)]
+# REL-03 (ADR-127): boundary matrix around the old
+# 256 MiB ceiling and the supported 64 MiB..4 GiB range.
+SIZES = [("64M", 8_000), ("128M", 20_000), ("255M", 50_000),
+         ("256M", 50_000), ("257M", 55_000), ("512M", 110_000),
+         ("1024M", 230_000), ("2048M", 480_000), ("4G", 1_000_000)]
 
 
 def boot(root: Path, mem: str) -> tuple[int, str]:

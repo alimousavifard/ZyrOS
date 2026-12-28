@@ -221,13 +221,17 @@ class SupervisorInitContractTests(unittest.TestCase):
         process = read("src/process/operator.rs")
         status = segment(process, "pub fn format_status_line",
                          "pub struct OperatorState")
-        names = re.findall(r'b"(\w+)"',
-                           re.search(r"const NAMES[^=]*= \[([^\]]*)\]",
-                                     status).group(1))
-        # Short operator names are the table names minus
-        # the svc suffix, in table order.
+        # REL-02: status names come from the central
+        # registry short_name, no duplicate NAMES table.
+        self.assertIn("SERVICE_TABLE[index].short_name", status)
+        self.assertNotIn("const NAMES", status)
+        supervisor = read("src/process/supervisor.rs")
+        names = re.findall(r'short_name: "(\w+)"', supervisor)
         self.assertEqual(names, [name.removesuffix("svc")
                                  for _, name in table])
+        # Ack tags live in the registry too (net/kill).
+        self.assertEqual(re.findall(r"ack_tag: (0x[0-9a-f]+|0),", supervisor),
+                         ["0", "0", "0", "0xd0", "0xc0"])
         # The operator parser accepts exactly those names
         # for exactly those service ids.
         parsed = {(op, name): (variant, int(svc_id)) for op, name, variant, svc_id

@@ -474,12 +474,11 @@ pub fn format_health_line(
 pub fn format_status_line(
     services: [(ServiceState, u64, FailureClass); SERVICE_TABLE.len()],
 ) -> ([u8; NODE_LINE_BYTES], usize) {
-    const NAMES: [&[u8]; SERVICE_TABLE.len()] = [b"fault", b"ok", b"once", b"net", b"kill"];
     let mut line = NodeLine::new();
     line.push(b"status:");
     for (index, (state, restarts, last)) in services.iter().enumerate() {
         line.push(b" ");
-        line.push(NAMES[index]);
+        line.push(SERVICE_TABLE[index].short_name.as_bytes());
         line.push(b"=");
         line.push(state.as_str().as_bytes());
         line.push(b"/");

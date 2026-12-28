@@ -36,9 +36,20 @@ use zyros_device_model::{
     TaskState, WorkloadState, AGENT_CYCLE_TICKS, MAX_AUDIT_EVENTS, MAX_SKIPPED_DIAGNOSES,
 };
 
-/// Short operator names in supervisor table order,
-/// matching the status/device lines.
-const SHORT_NAMES: [&str; 5] = ["fault", "ok", "once", "net", "kill"];
+/// REL-01 (ADR-127): one independent ack arm per agent
+/// restart operation. Arms survive confirmation timeout
+/// and later restarts, so a late ack is matched to its
+/// own incarnation (pid+tag) and consumed as dropped,
+/// never mistaken for a newer operation's ack or queued
+/// to init. Bounded; the oldest arm is evicted first.
+#[derive(Clone, Copy)]
+struct AckArm {
+    service: u64,
+    pid: u64,
+    tag: u8,
+    task_id: u64,
+}
+const MAX_ACK_ARMS: usize = 4;
 
 /// Facts of one agent task, carried from queueing
 /// through spawn commit to confirmation so the final
@@ -76,8 +87,7 @@ struct AgentState {
     /// arm stays up after a confirmation timeout so a
     /// late ack is consumed and counted dropped.
     expect_ack_service: u64,
-    ack_pid: u64,
-    ack_tag: u8,
+    ack_arms: [Option<AckArm>; MAX_ACK_ARMS],
     /// Restart queued, spawn not yet committed.
     queued_task: Option<TaskFacts>,
     /// Spawn committed, health not yet confirmed.
@@ -103,8 +113,7 @@ impl AgentState {
             next_task_id: 1,
             last_result: None,
             expect_ack_service: 0,
-            ack_pid: 0,
-            ack_tag: 0,
+            ack_arms: [None; MAX_ACK_ARMS],
             queued_task: None,
             pending: None,
             pending_run_id: 0,
@@ -206,7 +215,7 @@ pub(super) fn native_inventory_of(context: &UnifiedContext) -> Inventory {
             .unwrap_or_else(|| fail("node-device", index as u64));
         *svc = (
             index as u64 + 1,
-            SHORT_NAMES[index],
+            crate::process::SERVICE_TABLE[index].short_name,
             match state {
                 crate::process::ServiceState::Idle => WorkloadState::Idle,
                 crate::process::ServiceState::Running => WorkloadState::Running,
@@ -266,7 +275,7 @@ fn observations(context: &UnifiedContext) -> [ServiceObservation; 5] {
             .unwrap_or_else(|| fail("agent-status", id));
         *obs = ServiceObservation {
             id,
-            name: SHORT_NAMES[index],
+            name: crate::process::SERVICE_TABLE[index].short_name,
             state: match state {
                 crate::process::ServiceState::Idle => WorkloadState::Idle,
                 crate::process::ServiceState::Running => WorkloadState::Running,
@@ -341,7 +350,7 @@ fn record_restart_line(action: &str, service: u64, pid: u64, audit: u64, tick: u
     serial::write_str(" svc=");
     serial::write_dec_u64(service);
     serial::write_str(" name=");
-    serial::write_str(SHORT_NAMES[(service - 1) as usize]);
+    serial::write_str(crate::process::SERVICE_TABLE[(service - 1) as usize].short_name);
     serial::write_str(" pid=");
     serial::write_dec_u64(pid);
     serial::write_str(" audit=");
@@ -368,7 +377,7 @@ fn finalize_pending(
         run_id: state.pending_run_id,
         diagnosis: Diagnosis {
             service_id: pending.service_id,
-            name: SHORT_NAMES[(pending.service_id - 1) as usize],
+            name: crate::process::SERVICE_TABLE[(pending.service_id - 1) as usize].short_name,
             state: pending.previous_state,
             cause: pending.cause,
             health: pending.previous_state.health(),
@@ -471,8 +480,13 @@ fn resolve_confirmation(context: &UnifiedContext, now: u64) {
     if !running {
         state.pending = None;
         state.expect_ack_service = 0;
-        state.ack_pid = 0;
-        state.ack_tag = 0;
+        // REL-01: drop only this operation's arm; other
+        // operations' late-ack arms stay armed.
+        for arm in state.ack_arms.iter_mut() {
+            if arm.map(|a| a.task_id) == Some(pending.task_id) {
+                *arm = None;
+            }
+        }
         finalize_pending(
             state,
             pending,
@@ -729,15 +743,24 @@ pub(super) fn agent_note_spawn_committed(service: u64, pid: u64) {
         "restart-spawned",
         0,
     );
-    state.ack_pid = pid;
-    state.ack_tag = match service {
-        4 => 0xd0,
-        5 => 0xc0,
-        _ => 0,
-    };
-    if state.ack_tag == 0 {
+    // REL-02: ack tag from the central service registry.
+    let ack_tag = Supervisor::def(service).map(|def| def.ack_tag).unwrap_or(0);
+    if ack_tag == 0 {
         state.expect_ack_service = 0;
-        state.ack_pid = 0;
+    } else {
+        // REL-01: arm independently; evict oldest if full.
+        let arm = AckArm {
+            service,
+            pid,
+            tag: ack_tag,
+            task_id: facts.task_id,
+        };
+        if let Some(slot) = state.ack_arms.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(arm);
+        } else {
+            state.ack_arms.rotate_left(1);
+            state.ack_arms[MAX_ACK_ARMS - 1] = Some(arm);
+        }
     }
     record_restart_line("restart-spawned", service, pid, state.audit.written, now);
 }
@@ -753,8 +776,6 @@ pub(super) fn agent_note_spawn_refused(service: u64) {
         return;
     }
     state.expect_ack_service = 0;
-    state.ack_pid = 0;
-    state.ack_tag = 0;
     let now = exceptions::userpreempt::tick_cell();
     state.errors += 1;
     if let Some(facts) = state.queued_task.take() {
@@ -782,13 +803,27 @@ pub(super) fn agent_note_spawn_refused(service: u64) {
 #[inline(never)]
 pub(super) fn agent_ack_consume(pid: u64, tag: u8) -> bool {
     let state = agent_state();
-    if state.ack_pid == 0 || state.ack_pid != pid || state.ack_tag != tag {
+    // REL-01: match this ack to its own operation's arm.
+    let Some(slot) = state
+        .ack_arms
+        .iter()
+        .position(|arm| arm.map(|a| a.pid == pid && a.tag == tag).unwrap_or(false))
+    else {
         return false;
+    };
+    let arm = state.ack_arms[slot].take().unwrap();
+    let service = arm.service;
+    if state.expect_ack_service == service {
+        state.expect_ack_service = 0;
     }
-    let service = state.expect_ack_service;
-    state.ack_pid = 0;
-    state.ack_tag = 0;
-    state.expect_ack_service = 0;
+    // A late ack for an older task must not finalize a
+    // newer pending confirmation.
+    if state.pending.map(|p| p.task_id) != Some(arm.task_id) {
+        state.dropped += 1;
+        let now = exceptions::userpreempt::tick_cell();
+        record_restart_line("late-ack", service, pid, state.audit.written, now);
+        return true;
+    }
     let now = exceptions::userpreempt::tick_cell();
     match state.pending.take() {
         Some(pending) => {

@@ -169,6 +169,12 @@ impl ServiceControlOp {
 pub struct ServiceDef {
     pub id: u64,
     pub name: &'static str,
+    /// REL-02 (ADR-127): short operator name, the single
+    /// registry source for status/device/agent lines.
+    pub short_name: &'static str,
+    /// REL-02: start-ack tag sent to init (0 = none;
+    /// heartbeat services confirm by heartbeat instead).
+    pub ack_tag: u8,
     pub image: u64,
     pub grants: u64,
     pub policy: RestartPolicy,
@@ -284,6 +290,8 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
     ServiceDef {
         id: 1,
         name: "faultsvc",
+        short_name: "fault",
+        ack_tag: 0,
         image: IMAGE_FAULT,
         grants: 0,
         policy: RestartPolicy::OnFailure,
@@ -302,6 +310,8 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
     ServiceDef {
         id: 2,
         name: "oksvc",
+        short_name: "ok",
+        ack_tag: 0,
         image: IMAGE_SVC_OK,
         grants: grant_send(CHAN_CONSOLE_IN),
         // SVC-01 (ADR-111): oksvc is the production
@@ -326,6 +336,8 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
     ServiceDef {
         id: 3,
         name: "oncesvc",
+        short_name: "once",
+        ack_tag: 0,
         image: IMAGE_EXIT7,
         grants: 0,
         policy: RestartPolicy::Never,
@@ -344,6 +356,8 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
     ServiceDef {
         id: 4,
         name: "netsvc",
+        short_name: "net",
+        ack_tag: 0xd0,
         image: IMAGE_NET,
         grants: grant_send(CHAN_CONSOLE_IN) | grant_recv(CHAN_PONG) | GRANT_NET,
         policy: RestartPolicy::OnFailure,
@@ -363,6 +377,8 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
     ServiceDef {
         id: 5,
         name: "killsvc",
+        short_name: "kill",
+        ack_tag: 0xc0,
         image: IMAGE_WAITER,
         grants: grant_send(CHAN_CONSOLE_IN) | grant_recv(CHAN_PING),
         policy: RestartPolicy::OnFailure,
