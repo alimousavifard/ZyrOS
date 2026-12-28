@@ -12,7 +12,9 @@ and services keep running, clean shutdown) instead
 of the old `store-absent` halt. Guest proof
 `scripts/test_storage_recovery_guest.py` passes
 locally (corrupt format + reboot persistence +
-healthy refusal + no-disk degraded); exact-commit
+healthy refusal + no-disk degraded); dispatcher
+context 10848 -> 10856 bytes (completed-format
+counter), inventory registry updated; exact-commit
 CI is the acceptance gate.
 
 ## Release 0.4.0 — first agent, first Fabric link, memory ceiling fixed
