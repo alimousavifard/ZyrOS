@@ -2,7 +2,7 @@
 
 **Assessment baseline** — [Run 371](https://github.com/alimousavifard/ZyrOS/actions/runs/50653516581),
 `37415ea299afbfcce2a3b2866e9970b1f10fa748`, 2026-12-20.
-**Kernel package** — experimental 0.3.0.
+**Kernel package** — experimental 0.4.0.
 
 ## APIC progress through Run 371
 

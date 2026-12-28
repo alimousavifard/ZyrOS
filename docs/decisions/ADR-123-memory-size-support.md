@@ -1,9 +1,7 @@
 # ADR-123: RAM sizes above 256 MiB (MEM-01)
 
-Status: MEM-01 implemented locally on `6eeaa58`
-(FAB-01 accepted on main); exact-commit CI is the
-acceptance gate. ADR-122 is reserved by the parallel
-FAB-02 package.
+Status: MEM-01 accepted on main `77d8524` after
+exact-commit CI green; released in 0.4.0.
 
 ## Context
 
