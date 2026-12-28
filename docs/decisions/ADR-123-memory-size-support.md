@@ -39,9 +39,10 @@ the final handoff preflight with `WorkspaceCapacity`.
 - The larger image also needs more active page-table
   frames (18 observed, previously 11), so the
   validation-only active-table NX transaction bound
-  `MAX_ACTIVE_TABLE_NX_FRAMES` grows 16 -> 32; its
-  stack-local arrays grow by roughly 1.7 KiB, well
-  inside the 32 KiB bootstrap-stack headroom gate.
+  `MAX_ACTIVE_TABLE_NX_FRAMES` grows 16 -> 24. A
+  bound of 32 pushed bootstrap-stack headroom to
+  31,992 bytes in the unified-sched profile, below
+  the 32 KiB gate; at 24 headroom is 33,336 bytes.
 
 Supported RAM is now 64 MiB to 4 GiB on the QEMU
 q35 profile. Above 4 GiB the same capacity fallback
