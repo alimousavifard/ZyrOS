@@ -1330,6 +1330,8 @@ class RuntimeGateCheckerTests(unittest.TestCase):
             ("[RT-ELF-LOAD] pid=22 image=11",
              "[RT-ELF-LOAD] pid=22 image=6"),
             ("pages=7 frames=16", "pages=7 frames=10"),
+            # FAB-02: netsvc claim must equal 9 + pages.
+            ("pages=4 frames=13", "pages=5 frames=13"),
             ("rust-ok", "rust-no"),
             ("[RT-ELF-LOAD] pid=21 image=6",
              "[RT-ELF-LOAD] pid=21 image=7"),
