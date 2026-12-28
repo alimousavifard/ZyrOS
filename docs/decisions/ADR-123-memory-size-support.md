@@ -36,6 +36,12 @@ the final handoff preflight with `WorkspaceCapacity`.
   recorded one per kernel image page).
 - `docs/resource-workspaces.json` capacities and the
   two Python pins follow the new sizes.
+- The larger image also needs more active page-table
+  frames (18 observed, previously 11), so the
+  validation-only active-table NX transaction bound
+  `MAX_ACTIVE_TABLE_NX_FRAMES` grows 16 -> 32; its
+  stack-local arrays grow by roughly 1.7 KiB, well
+  inside the 32 KiB bootstrap-stack headroom gate.
 
 Supported RAM is now 64 MiB to 4 GiB on the QEMU
 q35 profile. Above 4 GiB the same capacity fallback
