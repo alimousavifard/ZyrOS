@@ -309,7 +309,7 @@ class SupervisorInitContractTests(unittest.TestCase):
         self.assertEqual(texts, {
             "REPLY_UNKNOWN": "unknown command\n",
             "REPLY_HELP": "commands: help health status device agent fabric spawn kill "
-                          "svc net ping udp read write fs format reboot "
+                          "svc net ping udp tcp read write fs format reboot "
                           "shutdown\n",
             "REPLY_SPAWN_ERROR": "spawn: error\n",
             "REPLY_SPAWN_EXIT": "spawn: exit=42\n",
@@ -351,6 +351,10 @@ class SupervisorInitContractTests(unittest.TestCase):
             "REPLY_FABRIC_WAITING": "fabric: waiting port=7778\n",
             "TEMPLATE_FABRIC":
                 "fabric: accepted=0 rejected=0 peer=0 health=0 "
+                "drops=0 timeout=0\n",
+            "REPLY_TCP_WAITING": "tcp: waiting port=7779\n",
+            "TEMPLATE_TCP":
+                "tcp: mode=server result=0 bytes=0000 rtx=0 "
                 "drops=0 timeout=0\n",
         })
         # The svc handlers select the reply whose text
@@ -609,6 +613,38 @@ class FsContractTests(unittest.TestCase):
         syscall = read("src/execution/unified_guest/syscall.rs")
         self.assertIn("InventorySummary::of(&inventory)", syscall)
         self.assertIn("supervisor.pid(4) == pid", syscall)
+
+
+    def test_tcp_contract_across_layers(self):
+        # NET-02 (ADR-129): operator codes 39/40, init
+        # dispatch, netsvc ops 6/7 reply 0xe5, kernel
+        # net model constants pinned to netsvc values.
+        operator = read("src/process/operator.rs")
+        self.assertIn("Self::TcpServer => 39,", operator)
+        self.assertIn("Self::TcpClient => 40,", operator)
+        self.assertIn('b"tcp" => OperatorCommand::TcpServer,', operator)
+        init = init_source()
+        self.assertIn("39 => tcp_server_command(),", init)
+        self.assertIn("40 => tcp_client_command(),", init)
+        self.assertIn("net_req(6, [0; 4])", init)
+        self.assertIn("net_req_port(7, target, port as u16)", init)
+        self.assertIn("recv8(0xe5)", init)
+        netsvc = read("userspace/netsvc/src/main.rs")
+        for name in ("TCP_PORT: u16 = 7779", "op_tcp_server",
+                     "op_tcp_client", "TCP_TOTAL_TICKS: u64 = 3072",
+                     "TCP_RTX_TICKS: u64 = 128",
+                     "msg[0] = 0xe5"):
+            self.assertIn(name, netsvc)
+        net = read("src/net.rs")
+        for name in ("IP_PROTO_TCP: u8 = 6",
+                     "TCP_ECHO_PORT: u16 = 7779",
+                     "TCP_MSS_BYTES: u16 = 512",
+                     "TCP_WINDOW_BYTES: u16 = 1024",
+                     "pub fn parse_tcp", "pub fn build_tcp_frame"):
+            self.assertIn(name, net)
+        console = read("src/execution/unified_guest/console.rs")
+        self.assertIn("OperatorCommand::TcpServer", console)
+        self.assertIn("OperatorCommand::TcpClient", console)
 
     def test_format_contract_across_layers(self):
         # STO-01: bare format prompts (37), exact

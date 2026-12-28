@@ -1,6 +1,6 @@
 # ADR-128: Reliability stage 3 refactors (REF-01..06)
 
-Status: proposed (local; acceptance after exact-commit CI)
+Status: accepted on main `e41150c`
 
 ## Context
 

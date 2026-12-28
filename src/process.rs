@@ -2552,6 +2552,34 @@ once=stopped/0/nonzero-exit net=running/0/none kill=idle/0/none\n"
         assert_eq!(parse_operator_command(b"fabric"), OperatorCommand::Fabric);
         assert_eq!(OperatorCommand::Fabric.code(), 36);
         assert_eq!(OperatorCommand::Fabric.as_str(), "fabric");
+        // NET-02: tcp listen window and client target.
+        assert_eq!(parse_operator_command(b"tcp"), OperatorCommand::TcpServer);
+        assert_eq!(OperatorCommand::TcpServer.code(), 39);
+        assert_eq!(OperatorCommand::TcpServer.as_str(), "tcp-server");
+        assert_eq!(
+            parse_operator_command(b"tcp 10.0.2.2:40001"),
+            OperatorCommand::TcpClient
+        );
+        assert_eq!(OperatorCommand::TcpClient.code(), 40);
+        assert_eq!(OperatorCommand::TcpClient.as_str(), "tcp-client");
+        assert_eq!(
+            tcp_target(b"tcp 10.0.2.2:40001"),
+            Some(([10, 0, 2, 2], 40001))
+        );
+        for bad in [
+            b"tcp 10.0.2.2".as_slice(),
+            b"tcp 10.0.2.2:0".as_slice(),
+            b"tcp 10.0.2.2:65536".as_slice(),
+            b"tcp 10.0.2.2:040".as_slice(),
+            b"tcp 10.0.2.256:80".as_slice(),
+            b"tcp :80".as_slice(),
+        ] {
+            assert_eq!(
+                parse_operator_command(bad),
+                OperatorCommand::Unknown,
+                "{bad:?}"
+            );
+        }
         assert_eq!(
             (
                 NODE_LINE_BYTES,

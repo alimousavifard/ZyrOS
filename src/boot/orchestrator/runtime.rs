@@ -531,7 +531,7 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
 
     // Claim retained init frames before construction (the
     // engine builds the cloned root from them; USR-01:
-    // 14 frames for the Rust init ELF, INIT_FRAMES).
+    // 15 frames for the Rust init ELF, INIT_FRAMES).
     let mut init_physical = [0u64; crate::runtime::INIT_FRAMES as usize];
     let mut init_allocations: [Option<_>; crate::runtime::INIT_FRAMES as usize] =
         [const { None }; crate::runtime::INIT_FRAMES as usize];

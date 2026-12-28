@@ -52,7 +52,7 @@ use zyros_abi::{
 /// supervisor/operator model.
 const REPLY_UNKNOWN: &[u8] = b"unknown command\n";
 const REPLY_HELP: &[u8] =
-    b"commands: help health status device agent fabric spawn kill svc net ping udp read write fs format reboot shutdown\n";
+    b"commands: help health status device agent fabric spawn kill svc net ping udp tcp read write fs format reboot shutdown\n";
 const REPLY_SPAWN_ERROR: &[u8] = b"spawn: error\n";
 const REPLY_SPAWN_EXIT: &[u8] = b"spawn: exit=42\n";
 const REPLY_KILL: &[u8] = b"kill: status=265 restarted=1\n";
@@ -61,6 +61,7 @@ const REPLY_NOTE_EMPTY: &[u8] = b"note: empty\n";
 const REPLY_KILL_NET: &[u8] = b"kill net: status=265 restarted=1\n";
 const REPLY_UDP_WAITING: &[u8] = b"udp: waiting port=7777 echoes=4\n";
 const REPLY_FABRIC_WAITING: &[u8] = b"fabric: waiting port=7778\n";
+const REPLY_TCP_WAITING: &[u8] = b"tcp: waiting port=7779\n";
 const REPLY_SVC_STOP_NET: &[u8] = b"svc stop net: stopped\n";
 const REPLY_SVC_START_NET: &[u8] = b"svc start net: running\n";
 const REPLY_SVC_RESTART_NET: &[u8] = b"svc restart net: running\n";
@@ -91,6 +92,9 @@ const TEMPLATE_NET: &[u8] =
 const TEMPLATE_PING: &[u8] = b"ping: replies=4/4 arp=ok drops=0 timeout=0\n";
 const TEMPLATE_UDP: &[u8] = b"udp: echoes=0/4 drops=0 timeout=0\n";
 const TEMPLATE_FABRIC: &[u8] = b"fabric: accepted=0 rejected=0 peer=0 health=0 drops=0 timeout=0\n";
+/// NET-02 tcp reply template; mode word (server/
+/// client, same length) and digits patched in place.
+const TEMPLATE_TCP: &[u8] = b"tcp: mode=server result=0 bytes=0000 rtx=0 drops=0 timeout=0\n";
 
 /// Embedded image ids init spawns (process model).
 const IMAGE_EXIT7: u64 = 1;
@@ -260,7 +264,22 @@ fn ack_pid(tag: u8, pid: u64) {
 /// Send one netsvc request `[0xe0, op, args..]` on
 /// channel 3.
 fn net_req(op: u8, args: [u8; 4]) {
-    req().copy_from_slice(&[0xe0, op, args[0], args[1], args[2], args[3], 0, 0]);
+    net_req_port(op, args, 0);
+}
+
+/// NET-02: netsvc request with a big-endian port in
+/// req[6..8] (tcp-client op 7); other ops pass 0.
+fn net_req_port(op: u8, args: [u8; 4], port: u16) {
+    req().copy_from_slice(&[
+        0xe0,
+        op,
+        args[0],
+        args[1],
+        args[2],
+        args[3],
+        (port >> 8) as u8,
+        port as u8,
+    ]);
     if sdk::send(3, req()) != Ok(8) {
         bad();
     }
@@ -573,6 +592,11 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
             // non-recovery mount classed.
             37 => reply(REPLY_FORMAT_CONFIRM),
             38 => format_command(),
+            // NET-02 tcp listen window (39) and client
+            // exchange (40); netsvc stopped is
+            // kernel-mapped to 29.
+            39 => tcp_server_command(),
+            40 => tcp_client_command(),
             _ => bad(),
         }
     }
@@ -707,6 +731,79 @@ fn fabric_command() {
     out()[52] = drops_digit(msg()[5]);
     out()[62] = b'0' + msg()[6];
     write_exact(&out()[..TEMPLATE_FABRIC.len()]);
+}
+
+/// NET-02: one bounded TCP echo listen window in
+/// netsvc (port 7779). Reply [0xe5, result,
+/// bytes_lo, bytes_hi, rtx, drops, timeout,
+/// present]; result 0 ok / 1 timeout / 2 reset /
+/// 3 absent.
+fn tcp_server_command() {
+    reply(REPLY_TCP_WAITING);
+    net_req(6, [0; 4]);
+    recv8(0xe5);
+    tcp_reply_line(b"server");
+}
+
+/// NET-02: one bounded TCP client exchange to the
+/// `tcp <a.b.c.d>:<port>` target in the opcmd line
+/// (kernel model already validated the shape).
+fn tcp_client_command() {
+    let mut target = [0u8; 4];
+    let mut cursor = 4usize;
+    for (index, octet) in target.iter_mut().enumerate() {
+        let mut value = 0u32;
+        while line()[cursor].is_ascii_digit() {
+            value = value * 10 + u32::from(line()[cursor] - b'0');
+            cursor += 1;
+        }
+        if value > 255 {
+            bad();
+        }
+        *octet = value as u8;
+        if index < 3 {
+            if line()[cursor] != b'.' {
+                bad();
+            }
+            cursor += 1;
+        }
+    }
+    if line()[cursor] != b':' {
+        bad();
+    }
+    cursor += 1;
+    let mut port = 0u32;
+    while line()[cursor].is_ascii_digit() {
+        port = port * 10 + u32::from(line()[cursor] - b'0');
+        cursor += 1;
+    }
+    if port == 0 || port > 65535 {
+        bad();
+    }
+    net_req_port(7, target, port as u16);
+    recv8(0xe5);
+    tcp_reply_line(b"client");
+}
+
+fn tcp_reply_line(mode: &[u8; 6]) {
+    if msg()[1] > 3 || msg()[6] > 1 || msg()[7] > 1 {
+        bad();
+    }
+    let bytes = usize::from(msg()[2]) | (usize::from(msg()[3]) << 8);
+    if bytes > 1024 {
+        bad();
+    }
+    out()[..TEMPLATE_TCP.len()].copy_from_slice(TEMPLATE_TCP);
+    out()[10..16].copy_from_slice(mode);
+    out()[24] = b'0' + msg()[1];
+    out()[32] = b'0' + (bytes / 1000) as u8;
+    out()[33] = b'0' + (bytes / 100 % 10) as u8;
+    out()[34] = b'0' + (bytes / 10 % 10) as u8;
+    out()[35] = b'0' + (bytes % 10) as u8;
+    out()[41] = drops_digit(msg()[4]);
+    out()[49] = drops_digit(msg()[5]);
+    out()[59] = b'0' + msg()[6];
+    write_exact(&out()[..TEMPLATE_TCP.len()]);
 }
 
 fn write_note_command() {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! NW-01 net protocol model (ADR-094): Ethernet II, ARP,
-//! IPv4, ICMP echo and UDP parse/build, checksums, a
+//! IPv4, ICMP echo, UDP and TCP segment parse/build,
+//! checksums, a
 //! 4-entry ARP cache and the packet-buffer ownership
 //! state machine.
 //!
@@ -43,7 +44,7 @@
 //!   (< 5), options (IHL > 5 rejected), fragment (MF
 //!   set or offset != 0; DF is allowed), header
 //!   checksum, length (total < 20 or past the frame),
-//!   TTL (0), protocol (only ICMP 1 / UDP 17),
+//!   TTL (0), protocol (only ICMP 1 / TCP 6 / UDP 17),
 //!   not-for-us (destination IP is not ours), bad-source
 //!   (zero, multicast or broadcast source IP). Padding
 //!   past the total length is ignored.
@@ -56,6 +57,14 @@
 //!   recorded on the parsed datagram), port (source or
 //!   destination port 0). Padding past the UDP length
 //!   is ignored.
+//! - TCP (NET-02, ADR-129): truncated (< 20 B), data
+//!   offset (< 5 words or past the segment), flags
+//!   (reserved/URG/ECE/CWR bits, or SYN+FIN together),
+//!   checksum (pseudo-header included, zero is never
+//!   valid), port (source or destination port 0). The
+//!   connection state machine itself lives in the
+//!   ring-3 netsvc; this model is the segment codec
+//!   both sides are pinned against.
 
 /// Ethernet II header length.
 pub const ETH_HEADER_BYTES: usize = 14;
@@ -87,6 +96,8 @@ pub const IPV4_HEADER_BYTES: usize = 20;
 pub const IPV4_TTL: u8 = 64;
 /// IPv4 protocol number for ICMP.
 pub const IP_PROTO_ICMP: u8 = 1;
+/// IPv4 protocol number for TCP (NET-02, ADR-129).
+pub const IP_PROTO_TCP: u8 = 6;
 /// IPv4 protocol number for UDP.
 pub const IP_PROTO_UDP: u8 = 17;
 /// ICMP echo reply type.
@@ -99,6 +110,20 @@ pub const ICMP_HEADER_BYTES: usize = 8;
 pub const UDP_HEADER_BYTES: usize = 8;
 /// Bound UDP echo port in the future net service.
 pub const UDP_ECHO_PORT: u16 = 7777;
+/// TCP header length without options.
+pub const TCP_HEADER_BYTES: usize = 20;
+/// NET-02 bounded TCP echo listen port (ADR-129).
+pub const TCP_ECHO_PORT: u16 = 7779;
+/// NET-02 advertised/accepted segment payload bound.
+pub const TCP_MSS_BYTES: u16 = 512;
+/// NET-02 advertised receive window.
+pub const TCP_WINDOW_BYTES: u16 = 1024;
+/// TCP flag bits (low byte of the flags field).
+pub const TCP_FLAG_FIN: u8 = 0x01;
+pub const TCP_FLAG_SYN: u8 = 0x02;
+pub const TCP_FLAG_RST: u8 = 0x04;
+pub const TCP_FLAG_PSH: u8 = 0x08;
+pub const TCP_FLAG_ACK: u8 = 0x10;
 /// Static node IPv4 address (slirp default subnet).
 pub const DEFAULT_IP: Ipv4 = [10, 0, 2, 15];
 /// Static gateway IPv4 address (slirp gateway).
@@ -180,7 +205,7 @@ pub enum DropClass {
     Ipv4Length,
     /// IPv4 TTL is zero.
     Ipv4Ttl,
-    /// IPv4 protocol is neither ICMP nor UDP.
+    /// IPv4 protocol is not ICMP, TCP or UDP.
     Ipv4Protocol,
     /// ICMP type is neither echo reply nor request.
     IcmpType,
@@ -197,12 +222,20 @@ pub enum DropClass {
     UdpChecksum,
     /// UDP source or destination port is zero.
     UdpPort,
+    /// TCP data offset below 5 words or past segment.
+    TcpOffset,
+    /// TCP reserved/unsupported flag bits, or SYN+FIN.
+    TcpFlags,
+    /// TCP checksum mismatch (pseudo-header included).
+    TcpChecksum,
+    /// TCP source or destination port is zero.
+    TcpPort,
 }
 
 impl DropClass {
     /// Every class, in declaration order; index base for
     /// `DropCounters`.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 27] = [
         Self::Truncated,
         Self::Oversize,
         Self::Ethertype,
@@ -226,6 +259,10 @@ impl DropClass {
         Self::UdpLength,
         Self::UdpChecksum,
         Self::UdpPort,
+        Self::TcpOffset,
+        Self::TcpFlags,
+        Self::TcpChecksum,
+        Self::TcpPort,
     ];
 
     /// Stable class name for records and fixtures.
@@ -254,6 +291,10 @@ impl DropClass {
             Self::UdpLength => "udp-length",
             Self::UdpChecksum => "udp-checksum",
             Self::UdpPort => "udp-port",
+            Self::TcpOffset => "tcp-offset",
+            Self::TcpFlags => "tcp-flags",
+            Self::TcpChecksum => "tcp-checksum",
+            Self::TcpPort => "tcp-port",
         }
     }
 
@@ -493,7 +534,7 @@ pub fn parse_ipv4<'a>(payload: &'a [u8], our_ip: &Ipv4) -> Result<Ipv4Packet<'a>
         return Err(DropClass::Ipv4Ttl);
     }
     let protocol = payload[9];
-    if protocol != IP_PROTO_ICMP && protocol != IP_PROTO_UDP {
+    if protocol != IP_PROTO_ICMP && protocol != IP_PROTO_TCP && protocol != IP_PROTO_UDP {
         return Err(DropClass::Ipv4Protocol);
     }
     let mut src = [0u8; 4];
@@ -640,6 +681,182 @@ pub fn parse_udp<'a>(
         zero_checksum,
         payload: &datagram[UDP_HEADER_BYTES..],
     })
+}
+
+/// One parsed TCP segment (NET-02, ADR-129).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TcpSegment<'a> {
+    pub src_port: u16,
+    pub dst_port: u16,
+    pub seq: u32,
+    pub ack: u32,
+    /// FIN/SYN/RST/PSH/ACK bits only (parse rejects
+    /// every other flag bit).
+    pub flags: u8,
+    pub window: u16,
+    /// MSS option value when present and well-formed.
+    pub mss: Option<u16>,
+    pub payload: &'a [u8],
+}
+
+/// TCP checksum over pseudo-header and segment, with
+/// the checksum field of `segment` taken as zero. A
+/// computed zero is returned as `0xffff` so a built
+/// segment never carries the invalid zero value.
+pub fn tcp_checksum(src: &Ipv4, dst: &Ipv4, segment: &[u8]) -> u16 {
+    let mut sum: u32 = 0;
+    for pair in src.chunks_exact(2).chain(dst.chunks_exact(2)) {
+        sum += u32::from(u16::from_be_bytes([pair[0], pair[1]]));
+    }
+    sum += u32::from(IP_PROTO_TCP);
+    sum += segment.len() as u32;
+    let mut chunks = segment.chunks_exact(2);
+    for (index, pair) in (&mut chunks).enumerate() {
+        // Bytes 16..18 are the checksum field itself.
+        if index != 8 {
+            sum += u32::from(u16::from_be_bytes([pair[0], pair[1]]));
+        }
+    }
+    if let [last] = chunks.remainder() {
+        sum += u32::from(*last) << 8;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    let checksum = !(sum as u16);
+    if checksum == 0 {
+        0xffff
+    } else {
+        checksum
+    }
+}
+
+/// Parse one TCP segment inside an IPv4 packet from
+/// `src` to `dst` (fixed check order: truncated,
+/// offset, flags, checksum, port).
+pub fn parse_tcp<'a>(
+    src: &Ipv4,
+    dst: &Ipv4,
+    payload: &'a [u8],
+) -> Result<TcpSegment<'a>, DropClass> {
+    if payload.len() < TCP_HEADER_BYTES {
+        return Err(DropClass::Truncated);
+    }
+    let header_len = usize::from(payload[12] >> 4) * 4;
+    if header_len < TCP_HEADER_BYTES || header_len > payload.len() {
+        return Err(DropClass::TcpOffset);
+    }
+    // Reserved bits and NS/ECE/CWR/URG are outside the
+    // bounded NET-02 profile; SYN+FIN is contradictory.
+    let flags = payload[13];
+    if payload[12] & 0x0e != 0
+        || flags & 0xe0 != 0
+        || flags & TCP_FLAG_SYN != 0 && flags & TCP_FLAG_FIN != 0
+    {
+        return Err(DropClass::TcpFlags);
+    }
+    let stored = read_u16(payload, 16);
+    if stored == 0 || stored != tcp_checksum(src, dst, payload) {
+        return Err(DropClass::TcpChecksum);
+    }
+    let src_port = read_u16(payload, 0);
+    let dst_port = read_u16(payload, 2);
+    if src_port == 0 || dst_port == 0 {
+        return Err(DropClass::TcpPort);
+    }
+    // MSS option scan: malformed options end the scan
+    // (the segment itself already verified); only a
+    // well-formed MSS is reported.
+    let mut mss = None;
+    let mut at = TCP_HEADER_BYTES;
+    while at < header_len {
+        match payload[at] {
+            0 => break,
+            1 => at += 1,
+            kind => {
+                if at + 1 >= header_len {
+                    break;
+                }
+                let opt_len = usize::from(payload[at + 1]);
+                if opt_len < 2 || at + opt_len > header_len {
+                    break;
+                }
+                if kind == 2 && opt_len == 4 {
+                    mss = Some(read_u16(payload, at + 2));
+                }
+                at += opt_len;
+            }
+        }
+    }
+    Ok(TcpSegment {
+        src_port,
+        dst_port,
+        seq: u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]),
+        ack: u32::from_be_bytes([payload[8], payload[9], payload[10], payload[11]]),
+        flags,
+        window: read_u16(payload, 14),
+        mss,
+        payload: &payload[header_len..],
+    })
+}
+
+/// Wrapping TCP sequence comparison: `a` is strictly
+/// before `b` in sequence space (RFC 1982 serial
+/// arithmetic, valid within half the space).
+pub const fn tcp_seq_lt(a: u32, b: u32) -> bool {
+    (a.wrapping_sub(b) as i32) < 0
+}
+
+/// Build one TCP frame into `out`; returns the frame
+/// length. A SYN segment carries the MSS option.
+#[allow(clippy::too_many_arguments)]
+pub fn build_tcp_frame(
+    dst_mac: &Mac,
+    src_mac: &Mac,
+    src: &Ipv4,
+    dst: &Ipv4,
+    segment: &TcpSegment<'_>,
+    out: &mut [u8],
+) -> Result<usize, BuildError> {
+    if segment.src_port == 0 || segment.dst_port == 0 {
+        return Err(BuildError::BadPort);
+    }
+    let syn = segment.flags & TCP_FLAG_SYN != 0;
+    let header_len = if syn {
+        TCP_HEADER_BYTES + 4
+    } else {
+        TCP_HEADER_BYTES
+    };
+    if segment.payload.len() > MTU_BYTES - IPV4_HEADER_BYTES - header_len {
+        return Err(BuildError::PayloadTooLarge);
+    }
+    let mut bytes = [0u8; MTU_BYTES - IPV4_HEADER_BYTES];
+    let segment_len = header_len + segment.payload.len();
+    write_u16(&mut bytes, 0, segment.src_port);
+    write_u16(&mut bytes, 2, segment.dst_port);
+    bytes[4..8].copy_from_slice(&segment.seq.to_be_bytes());
+    bytes[8..12].copy_from_slice(&segment.ack.to_be_bytes());
+    bytes[12] = ((header_len / 4) as u8) << 4;
+    bytes[13] = segment.flags;
+    write_u16(&mut bytes, 14, segment.window);
+    if syn {
+        bytes[20] = 2;
+        bytes[21] = 4;
+        write_u16(&mut bytes, 22, TCP_MSS_BYTES);
+    }
+    bytes[header_len..segment_len].copy_from_slice(segment.payload);
+    let checksum = tcp_checksum(src, dst, &bytes[..segment_len]);
+    write_u16(&mut bytes, 16, checksum);
+    build_ipv4_frame(
+        dst_mac,
+        src_mac,
+        src,
+        dst,
+        IP_PROTO_TCP,
+        0,
+        &bytes[..segment_len],
+        out,
+    )
 }
 
 /// Why a frame could not be built.
@@ -1858,7 +2075,7 @@ mod tests {
         );
         // Protocol, destination and source classes.
         for (offset, bytes, class) in [
-            (9usize, [6u8, 0, 0, 0], DropClass::Ipv4Protocol),
+            (9usize, [47u8, 0, 0, 0], DropClass::Ipv4Protocol),
             (16, [10, 0, 2, 99], DropClass::NotForUs),
             (12, [0, 0, 0, 0], DropClass::BadSource),
             (12, [224, 0, 0, 1], DropClass::BadSource),
@@ -2328,5 +2545,125 @@ mod tests {
         assert_eq!(absent.source().as_str(), "absent");
         assert_eq!(VIRTIO_NET_F_STATUS, 1 << 16);
         assert_eq!(VIRTIO_NET_S_LINK_UP, 1);
+    }
+
+    #[test]
+    fn tcp_syn_and_data_round_trip() {
+        // NET-02 (ADR-129): SYN carries MSS, data segment
+        // parses back exact, IPv4 accepts protocol 6.
+        let syn = TcpSegment {
+            src_port: 40001,
+            dst_port: TCP_ECHO_PORT,
+            seq: 0xffff_fff0,
+            ack: 0,
+            flags: TCP_FLAG_SYN,
+            window: TCP_WINDOW_BYTES,
+            mss: Some(TCP_MSS_BYTES),
+            payload: &[],
+        };
+        let mut out = [0u8; MAX_FRAME_BYTES];
+        let len = build_tcp_frame(
+            &OUR_MAC,
+            &PEER_MAC,
+            &GATEWAY_IP,
+            &DEFAULT_IP,
+            &syn,
+            &mut out,
+        )
+        .unwrap();
+        let parsed = parse_frame(&out[..len], &OUR_MAC, &DEFAULT_IP).unwrap();
+        let ParsedFrame::Ipv4 { packet, .. } = parsed else {
+            panic!("expected IPv4");
+        };
+        assert_eq!(packet.protocol, IP_PROTO_TCP);
+        let segment = parse_tcp(&packet.src, &packet.dst, packet.payload).unwrap();
+        assert_eq!(segment, syn);
+        let data = TcpSegment {
+            seq: 0xffff_fff1,
+            ack: 7,
+            flags: TCP_FLAG_ACK | TCP_FLAG_PSH,
+            mss: None,
+            payload: b"zyros-tcp",
+            ..syn
+        };
+        let len = build_tcp_frame(
+            &OUR_MAC,
+            &PEER_MAC,
+            &GATEWAY_IP,
+            &DEFAULT_IP,
+            &data,
+            &mut out,
+        )
+        .unwrap();
+        let packet = parse_ipv4(&out[ETH_HEADER_BYTES..len], &DEFAULT_IP).unwrap();
+        assert_eq!(
+            parse_tcp(&packet.src, &packet.dst, packet.payload).unwrap(),
+            data
+        );
+        // Sequence arithmetic wraps.
+        assert!(tcp_seq_lt(0xffff_fff0, 5));
+        assert!(!tcp_seq_lt(5, 0xffff_fff0));
+        assert!(!tcp_seq_lt(5, 5));
+    }
+
+    #[test]
+    fn tcp_drop_classes() {
+        let syn = TcpSegment {
+            src_port: 40001,
+            dst_port: TCP_ECHO_PORT,
+            seq: 1,
+            ack: 0,
+            flags: TCP_FLAG_SYN,
+            window: TCP_WINDOW_BYTES,
+            mss: Some(TCP_MSS_BYTES),
+            payload: &[],
+        };
+        let mut out = [0u8; MAX_FRAME_BYTES];
+        let len = build_tcp_frame(
+            &OUR_MAC,
+            &PEER_MAC,
+            &GATEWAY_IP,
+            &DEFAULT_IP,
+            &syn,
+            &mut out,
+        )
+        .unwrap();
+        let at = ETH_HEADER_BYTES + IPV4_HEADER_BYTES;
+        let segment = &out[at..len];
+        assert_eq!(
+            parse_tcp(&GATEWAY_IP, &DEFAULT_IP, &segment[..19]),
+            Err(DropClass::Truncated)
+        );
+        let mut mutated = [0u8; 64];
+        mutated[..segment.len()].copy_from_slice(segment);
+        mutated[12] = 4 << 4; // offset below minimum
+        assert_eq!(
+            parse_tcp(&GATEWAY_IP, &DEFAULT_IP, &mutated[..segment.len()]),
+            Err(DropClass::TcpOffset)
+        );
+        mutated[..segment.len()].copy_from_slice(segment);
+        mutated[13] |= TCP_FLAG_FIN; // SYN+FIN
+        assert_eq!(
+            parse_tcp(&GATEWAY_IP, &DEFAULT_IP, &mutated[..segment.len()]),
+            Err(DropClass::TcpFlags)
+        );
+        mutated[..segment.len()].copy_from_slice(segment);
+        mutated[20] ^= 0xff; // MSS byte: checksum breaks
+        assert_eq!(
+            parse_tcp(&GATEWAY_IP, &DEFAULT_IP, &mutated[..segment.len()]),
+            Err(DropClass::TcpChecksum)
+        );
+        let zero_port = TcpSegment { src_port: 0, ..syn };
+        assert_eq!(
+            build_tcp_frame(
+                &OUR_MAC,
+                &PEER_MAC,
+                &GATEWAY_IP,
+                &DEFAULT_IP,
+                &zero_port,
+                &mut out
+            ),
+            Err(BuildError::BadPort)
+        );
     }
 }

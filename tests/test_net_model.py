@@ -3,7 +3,7 @@
 """NW-01 net protocol model mutation suite (ADR-094).
 
 Independent Python implementation of the documented
-Ethernet II / ARP / IPv4 / ICMP echo / UDP validation
+Ethernet II / ARP / IPv4 / ICMP echo / UDP / TCP validation
 classes in src/net.rs, in the same fixed check order.
 Well-formed frames are built here from scratch, then
 mutated one field at a time: every class the Rust
@@ -41,6 +41,7 @@ ETHERTYPE_IPV4 = rust_const("ETHERTYPE_IPV4")
 ETHERTYPE_ARP = rust_const("ETHERTYPE_ARP")
 ARP_PACKET = rust_const("ARP_PACKET_BYTES")
 UDP_ECHO_PORT = rust_const("UDP_ECHO_PORT")
+TCP_ECHO_PORT = rust_const("TCP_ECHO_PORT")
 
 
 def checksum(data):
@@ -101,6 +102,25 @@ def udp_frame(**kwargs):
                     ipv4_packet(17, udp_datagram(**kwargs)))
 
 
+def tcp_segment(payload=b"", src=GATEWAY_IP, dst=OUR_IP,
+                src_port=40001, dst_port=TCP_ECHO_PORT,
+                seq=1000, ack=0, flags=0x02):
+    header_len = 24 if flags & 0x02 else 20
+    segment = struct.pack(">HHIIBBHHH", src_port, dst_port, seq, ack,
+                          (header_len // 4) << 4, flags, 1024, 0, 0)
+    if flags & 0x02:
+        segment += struct.pack(">BBH", 2, 4, 512)
+    segment += payload
+    pseudo = src + dst + struct.pack(">BBH", 0, 6, len(segment))
+    value = checksum(pseudo + segment) or 0xFFFF
+    return segment[:16] + struct.pack(">H", value) + segment[18:]
+
+
+def tcp_frame(**kwargs):
+    return ethernet(OUR_MAC, PEER_MAC, ETHERTYPE_IPV4,
+                    ipv4_packet(6, tcp_segment(**kwargs)))
+
+
 def classify(frame):
     """Mirror of parse_frame + layer parsers.
 
@@ -129,6 +149,8 @@ def classify(frame):
     packet = classify_ipv4(payload)
     if packet["protocol"] == 1:
         return ("icmp", classify_icmp(packet["payload"]))
+    if packet["protocol"] == 6:
+        return ("tcp", classify_tcp(packet))
     return ("udp", classify_udp(packet))
 
 
@@ -178,7 +200,7 @@ def classify_ipv4(payload):
         reject("ipv4-length")
     if payload[8] == 0:
         reject("ipv4-ttl")
-    if payload[9] not in (1, 17):
+    if payload[9] not in (1, 6, 17):
         reject("ipv4-protocol")
     src, dst = payload[12:16], payload[16:20]
     if dst != OUR_IP:
@@ -232,6 +254,36 @@ def classify_udp(packet):
             "zero_checksum": stored == 0, "payload": datagram[8:]}
 
 
+def classify_tcp(packet):
+    def reject(cls):
+        raise ValueError(cls)
+
+    payload = packet["payload"]
+    if len(payload) < 20:
+        reject("truncated")
+    header_len = (payload[12] >> 4) * 4
+    if header_len < 20 or header_len > len(payload):
+        reject("tcp-offset")
+    flags = payload[13]
+    if payload[12] & 0x0E or flags & 0xE0 \
+            or (flags & 0x02 and flags & 0x01):
+        reject("tcp-flags")
+    stored = struct.unpack_from(">H", payload, 16)[0]
+    pseudo = packet["src"] + packet["dst"] \
+        + struct.pack(">BBH", 0, 6, len(payload))
+    expected = checksum(pseudo + payload[:16] + b"\x00\x00"
+                        + payload[18:]) or 0xFFFF
+    if stored == 0 or stored != expected:
+        reject("tcp-checksum")
+    src_port, dst_port = struct.unpack_from(">HH", payload, 0)
+    if src_port == 0 or dst_port == 0:
+        reject("tcp-port")
+    seq, ack = struct.unpack_from(">II", payload, 4)
+    return {"src_port": src_port, "dst_port": dst_port,
+            "seq": seq, "ack": ack, "flags": flags,
+            "payload": payload[header_len:]}
+
+
 def mutate(frame, offset, data):
     mutated = bytearray(frame)
     mutated[offset:offset + len(data)] = data
@@ -256,6 +308,7 @@ class NetModelTests(unittest.TestCase):
         self.assertEqual((ETHERTYPE_IPV4, ETHERTYPE_ARP), (0x0800, 0x0806))
         self.assertEqual(ARP_PACKET, 28)
         self.assertEqual(UDP_ECHO_PORT, 7777)
+        self.assertEqual(TCP_ECHO_PORT, 7779)
         self.assertEqual(rust_const("ARP_CACHE_ENTRIES"), 4)
         self.assertEqual(rust_const("RX_BUFFERS"), 8)
         self.assertEqual(rust_const("TX_BUFFERS"), 8)
@@ -264,8 +317,8 @@ class NetModelTests(unittest.TestCase):
 
     def test_class_names_present_in_rust(self):
         names = re.findall(r'=> "([a-z0-9-]+)",', SOURCE)
-        self.assertEqual(len(names), 26)
-        self.assertEqual(len(set(names)), 26)
+        self.assertEqual(len(names), 30)
+        self.assertEqual(len(set(names)), 30)
         for name in (
                 "truncated", "oversize", "ethertype", "bad-source",
                 "not-for-us", "arp-fields", "arp-opcode", "arp-conflict",
@@ -273,7 +326,9 @@ class NetModelTests(unittest.TestCase):
                 "ipv4-checksum", "ipv4-length", "ipv4-ttl", "ipv4-protocol",
                 "icmp-type", "icmp-code", "icmp-checksum",
                 "icmp-id-seq-mismatch", "udp-length", "udp-checksum",
-                "udp-port", "absent", "config-status",
+                "udp-port", "tcp-offset", "tcp-flags",
+                "tcp-checksum", "tcp-port",
+                "absent", "config-status",
                 "assumed-up"):
             self.assertIn(name, names)
 
@@ -341,7 +396,7 @@ class NetModelTests(unittest.TestCase):
         self.assert_class(length, "ipv4-length")
         ttl = repair_ipv4_checksum(mutate(frame, at + 8, b"\x00"))
         self.assert_class(ttl, "ipv4-ttl")
-        protocol = repair_ipv4_checksum(mutate(frame, at + 9, b"\x06"))
+        protocol = repair_ipv4_checksum(mutate(frame, at + 9, b"\x2f"))
         self.assert_class(protocol, "ipv4-protocol")
         dst = repair_ipv4_checksum(
             mutate(frame, at + 16, bytes([10, 0, 2, 99])))
@@ -380,6 +435,29 @@ class NetModelTests(unittest.TestCase):
         self.assert_class(bytes(flipped), "udp-checksum")
         zero_port = udp_frame(src_port=0)
         self.assert_class(zero_port, "udp-port")
+
+    def test_tcp_accepted_syn_and_data(self):
+        kind, segment = classify(tcp_frame())
+        self.assertEqual(kind, "tcp")
+        self.assertEqual((segment["dst_port"], segment["flags"]),
+                         (TCP_ECHO_PORT, 0x02))
+        kind, segment = classify(tcp_frame(
+            payload=b"zyros-tcp", flags=0x18, ack=7))
+        self.assertEqual(segment["payload"], b"zyros-tcp")
+        self.assertEqual(segment["ack"], 7)
+
+    def test_tcp_mutations(self):
+        frame = tcp_frame()
+        at = ETH_HEADER + 20
+        short = repair_ipv4_checksum(
+            mutate(frame, ETH_HEADER + 2, struct.pack(">H", 39)))
+        self.assert_class(short[:ETH_HEADER + 39], "truncated")
+        self.assert_class(mutate(frame, at + 12, b"\x40"), "tcp-offset")
+        self.assert_class(mutate(frame, at + 13, b"\x03"), "tcp-flags")
+        flipped = bytearray(frame)
+        flipped[at + 20] ^= 0x01
+        self.assert_class(bytes(flipped), "tcp-checksum")
+        self.assert_class(tcp_frame(src_port=0), "tcp-port")
 
     def test_every_byte_flip_is_classed_or_padding(self):
         # Fuzz-style sweep: flipping any single byte of a

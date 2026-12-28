@@ -104,13 +104,20 @@ AD-05+06 (ADR-098) is accepted (PR #37, exact-commit CI green, merged `a09df2d`)
 
 AD-07 (ADR-099) is accepted at exact commit `94b9e65` by CI Run [#474](https://github.com/alimousavifard/ZyrOS/actions/runs/51980094239): an independent Rust `no_std` userspace workspace, a multi-page W^X ELF loaded as a normal-boot workload, per-process memory quota enforcement (`-ENOMEM`) and proportional frame allocation. The hello program verifies its memory and process identity, writes `rust-ok`, and exits with code 43. At that point init and the existing services remained embedded blobs; they have since migrated to Rust userspace (oksvc, netsvc, and init itself in USR-01).
 
+Unreleased since 0.4.1: reliability stage 2/3
+(ADR-127/128) and NET-02 bounded TCP in netsvc
+(ADR-129, operator `tcp` echo window and
+`tcp <ipv4>:<port>` verified-echo client;
+single connection, retransmit, bounded deadline;
+no socket API/DHCP/DNS/IPv6).
+
 Since 0.4.0 (release 0.4.1): disk recovery (STO-01, operator `format confirm` for recovery mounts only, degraded no-disk boot, ABI v0.20) and the reliability stage-1 fixes from external review of 0.4.0 — agent denied candidates no longer block recovery of other services, restart completion requires ack/heartbeat confirmation, evidence manifests seal real operation data (FIX-AGT-01..04, ADR-125), memory-core test compatibility and checked storage counters (FIX-MEM-01/FIX-STO-01, ADR-126), and device-model plus guest-proof tests wired into CI (FIX-CI-01).
 
 Since 0.3.0 (release 0.4.0): the first real policy-gated node agent (AGT-01, operator `agent`: observe, diagnose, restart only inside policy bounds, audited denials; FIX-AGT-01..04, ADR-125: denied candidates no longer block recovery of other services, completion requires ack/heartbeat confirmation, evidence manifests seal the real operation), the first authenticated two-node Fabric link (FAB-01) running on the native QEMU node (FAB-02, operator `fabric`, remote Observe only, two-QEMU-node proof; authentication and replay guard only, public test key, no encryption yet), and RAM support from 64 MiB to 4 GiB fixing the boot failure above 256 MiB found by external review (MEM-01).
 
 Since 0.2.0 (release 0.3.0): persistent production runtime and isolation, Rust userspace foundation with a frozen, append-only ABI and typed SDK (v0.17), complete service lifecycle with heartbeat/backoff/graceful-stop escalation, per-service resource quotas (CPU/IPC/storage/network/children/logging), strict stability suites and cross-layer contract tests, error classification with contained recovery (stall auto-restart, storage degradation), independent network RX with overall deadlines and link state, named-object persistent storage (`fs put/get/ls/rm`), and the D-01 device model with live native inventory (operator `device`).
 
-**What this does not mean:** ZyrOS is not yet a generally usable OS. A general filesystem beyond named objects, general networking beyond the QEMU user-net ARP/ICMP/UDP-echo proof, drivers beyond the legacy virtio-blk node disk and virtio-net interface, essential platform services, the Intelligence Core runtime, Device Fabric runtime, and the production user experience remain significant work. QEMU validation is not broad physical-hardware compatibility.
+**What this does not mean:** ZyrOS is not yet a generally usable OS. A general filesystem beyond named objects, general networking beyond the QEMU ARP/ICMP/UDP and bounded single-connection TCP proofs, drivers beyond the legacy virtio-blk node disk and virtio-net interface, essential platform services, the Intelligence Core runtime, Device Fabric runtime, and the production user experience remain significant work. QEMU validation is not broad physical-hardware compatibility.
 
 For exact accepted milestones, pending work, and evidence, see **[Current Engineering Status](docs/STATUS.md)**. For intended sequencing, see the **[Roadmap](docs/ROADMAP.md)**.
 

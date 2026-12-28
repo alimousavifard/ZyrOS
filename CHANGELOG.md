@@ -10,6 +10,19 @@ accepted only after exact-commit CI passes; see
 
 ## [Unreleased]
 
+### Added
+
+- NET-02 bounded TCP (ADR-129): operator `tcp`
+  echo listen window (port 7779, at most 1024
+  bytes) and `tcp <ipv4>:<port>` client exchange
+  with verified 32-byte echo, in ring-3 netsvc;
+  MSS 512, window 1024, in-order only, tracked
+  segment retransmit, 3072-tick overall deadline,
+  classed ok/timeout/reset/absent results. Kernel
+  net model gains the TCP segment codec and
+  classed drops; guest proof with forced SYN-ACK
+  retransmit. No ABI change.
+
 ### Changed
 
 - Reliability stage 3 refactors (ADR-128,
