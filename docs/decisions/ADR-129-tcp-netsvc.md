@@ -1,6 +1,6 @@
 # ADR-129: Bounded TCP in netsvc (NET-02)
 
-Status: proposed (local; acceptance after exact-commit CI)
+Status: accepted on main `b496d6f` (exact-commit CI green)
 
 ## Context
 

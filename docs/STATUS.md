@@ -1,4 +1,28 @@
-## NET-02 — bounded TCP in netsvc (ADR-129, proposed)
+## NET-03 — DHCP + DNS in netsvc (ADR-130, proposed)
+
+Operator `dhcp` (41) runs one bounded DORA
+exchange in ring-3 netsvc and applies the lease
+(address/mask/gateway/DNS) to the service
+configuration; `dns <name>` (42) resolves one A
+record through the configured server (static
+slirp defaults before any lease). Mask-based
+next-hop selection replaces the fixed /24 +
+gateway; `net status` reports the leased
+address. Retransmits inside one overall deadline
+per command (2048 dhcp / 1024 dns ticks), classed
+ok/timeout/refused/absent results. Kernel
+`src/net.rs` gains DHCP/DNS codecs and classed
+drops; guest proof `scripts/test_dhcp_dns_guest.py`
+(host peer as DHCP+DNS server, lease applied,
+A answer via leased server, NXDOMAIN classed).
+Netsvc grew to 11 segment pages (claim 20, frame
+quota 17 -> 20); ELF memory quota raised
+32 -> 40 KiB. No DHCP renewal/persistence, no
+DNS caching/CNAME/EDNS, no IPv6. Acceptance after
+exact-commit CI; CI wiring of the guest proof
+needs the manual workflow package.
+
+## NET-02 — bounded TCP in netsvc (ADR-129, accepted `b496d6f`)
 
 First TCP: operator `tcp` echo listen window
 (port 7779, at most 1024 echoed bytes) and

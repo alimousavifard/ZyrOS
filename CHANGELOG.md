@@ -12,7 +12,19 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
-- NET-02 bounded TCP (ADR-129): operator `tcp`
+- NET-03 DHCP + DNS (ADR-130): operator `dhcp`
+  DORA exchange applying the lease (address/mask/
+  gateway/DNS) to the netsvc configuration with
+  mask-based next-hop selection, and `dns <name>`
+  bounded A-record resolution through the
+  configured server; classed ok/timeout/refused/
+  absent results, kernel DHCP/DNS codecs and
+  classed drops, guest proof with the host peer
+  as DHCP+DNS server. ELF memory quota raised
+  32 -> 40 KiB for the grown netsvc image.
+  No ABI change.
+- NET-02 bounded TCP (ADR-129, accepted
+  `b496d6f`): operator `tcp`
   echo listen window (port 7779, at most 1024
   bytes) and `tcp <ipv4>:<port>` client exchange
   with verified 32-byte echo, in ring-3 netsvc;

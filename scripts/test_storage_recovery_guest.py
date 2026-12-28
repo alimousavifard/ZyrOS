@@ -225,7 +225,7 @@ def main():
         guest.command(
             "help",
             b"commands: help health status device agent fabric "
-            b"spawn kill svc net ping udp tcp read write fs format "
+            b"spawn kill svc net ping udp tcp dhcp dns read write fs format "
             b"reboot shutdown")
         out4 = shutdown(guest, build, "nodisk")
         fourth = node_id(out4, "nodisk")

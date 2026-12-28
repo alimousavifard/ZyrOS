@@ -309,8 +309,8 @@ class SupervisorInitContractTests(unittest.TestCase):
         self.assertEqual(texts, {
             "REPLY_UNKNOWN": "unknown command\n",
             "REPLY_HELP": "commands: help health status device agent fabric spawn kill "
-                          "svc net ping udp tcp read write fs format reboot "
-                          "shutdown\n",
+                          "svc net ping udp tcp dhcp dns read write fs format "
+                          "reboot shutdown\n",
             "REPLY_SPAWN_ERROR": "spawn: error\n",
             "REPLY_SPAWN_EXIT": "spawn: exit=42\n",
             "REPLY_KILL": "kill: status=265 restarted=1\n",
@@ -342,9 +342,6 @@ class SupervisorInitContractTests(unittest.TestCase):
             "REPLY_FORMAT_ERROR": "format: error\n",
             "BANNER": "ZYROS-INIT\n",
             "CONSOLE_OK": "ZYROS-CONSOLE-OK\n",
-            "TEMPLATE_NET": "net: mac=00:00:00:00:00:00 "
-                            "ip=10.0.2.15 gw=10.0.2.2 "
-                            "present=0 link=0\n",
             "TEMPLATE_PING":
                 "ping: replies=4/4 arp=ok drops=0 timeout=0\n",
             "TEMPLATE_UDP": "udp: echoes=0/4 drops=0 timeout=0\n",
@@ -645,6 +642,44 @@ class FsContractTests(unittest.TestCase):
         console = read("src/execution/unified_guest/console.rs")
         self.assertIn("OperatorCommand::TcpServer", console)
         self.assertIn("OperatorCommand::TcpClient", console)
+
+    def test_dhcp_dns_contract_across_layers(self):
+        # NET-03 (ADR-130): operator codes 41/42, init
+        # dispatch, netsvc ops 8/9 replies 0xe6/0xe7,
+        # kernel net model constants pinned to netsvc.
+        operator = read("src/process/operator.rs")
+        self.assertIn("Self::Dhcp => 41,", operator)
+        self.assertIn("Self::Dns => 42,", operator)
+        self.assertIn('b"dhcp" => OperatorCommand::Dhcp,', operator)
+        self.assertIn("dns_name(trimmed)", operator)
+        init = init_source()
+        self.assertIn("41 => dhcp_command(),", init)
+        self.assertIn("42 => dns_command(),", init)
+        self.assertIn("net_req(8, [0; 4])", init)
+        self.assertIn("recv_reply(0xe6, 21)", init)
+        self.assertIn("recv_reply(0xe7, 9)", init)
+        netsvc = read("userspace/netsvc/src/main.rs")
+        for name in ("DHCP_CLIENT_PORT: u16 = 68",
+                     "DHCP_SERVER_PORT: u16 = 67",
+                     "DNS_PORT: u16 = 53",
+                     "op_dhcp", "op_dns",
+                     "DHCP_TOTAL_TICKS: u64 = 2048",
+                     "DNS_TOTAL_TICKS: u64 = 1024",
+                     "buf[0] = 0xe6", "buf[0] = 0xe7",
+                     "CFG_IP", "next_hop"):
+            self.assertIn(name, netsvc)
+        net = read("src/net.rs")
+        for name in ("DHCP_CLIENT_PORT: u16 = 68",
+                     "DHCP_SERVER_PORT: u16 = 67",
+                     "DNS_PORT: u16 = 53",
+                     "pub fn parse_dhcp_reply",
+                     "pub fn build_dhcp_message",
+                     "pub fn build_dns_query",
+                     "pub fn parse_dns_a_response"):
+            self.assertIn(name, net)
+        console = read("src/execution/unified_guest/console.rs")
+        self.assertIn("OperatorCommand::Dhcp", console)
+        self.assertIn("OperatorCommand::Dns", console)
 
     def test_format_contract_across_layers(self):
         # STO-01: bare format prompts (37), exact

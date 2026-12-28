@@ -52,7 +52,7 @@ use zyros_abi::{
 /// supervisor/operator model.
 const REPLY_UNKNOWN: &[u8] = b"unknown command\n";
 const REPLY_HELP: &[u8] =
-    b"commands: help health status device agent fabric spawn kill svc net ping udp tcp read write fs format reboot shutdown\n";
+    b"commands: help health status device agent fabric spawn kill svc net ping udp tcp dhcp dns read write fs format reboot shutdown\n";
 const REPLY_SPAWN_ERROR: &[u8] = b"spawn: error\n";
 const REPLY_SPAWN_EXIT: &[u8] = b"spawn: exit=42\n";
 const REPLY_KILL: &[u8] = b"kill: status=265 restarted=1\n";
@@ -87,8 +87,6 @@ const BANNER: &[u8] = b"ZYROS-INIT\n";
 const CONSOLE_OK: &[u8] = b"ZYROS-CONSOLE-OK\n";
 /// Net/ping/udp reply templates; digits and the arp
 /// word are patched in the RW buffer before writing.
-const TEMPLATE_NET: &[u8] =
-    b"net: mac=00:00:00:00:00:00 ip=10.0.2.15 gw=10.0.2.2 present=0 link=0\n";
 const TEMPLATE_PING: &[u8] = b"ping: replies=4/4 arp=ok drops=0 timeout=0\n";
 const TEMPLATE_UDP: &[u8] = b"udp: echoes=0/4 drops=0 timeout=0\n";
 const TEMPLATE_FABRIC: &[u8] = b"fabric: accepted=0 rejected=0 peer=0 health=0 drops=0 timeout=0\n";
@@ -133,6 +131,13 @@ static mut LINE: [u8; 128] = [0; 128];
 static mut MSG: [u8; 128] = [0; 128];
 static mut OUT: [u8; 256] = [0; 256];
 static mut REQ: [u8; 8] = [0; 8];
+/// NET-03: address/gateway init reports on
+/// `net status`; defaults match netsvc's static
+/// config and a successful `dhcp` updates them
+/// from the lease reply, so the line never claims
+/// the old address after a lease.
+static mut CFG_IP: [u8; 4] = [10, 0, 2, 15];
+static mut CFG_GATEWAY: [u8; 4] = [10, 0, 2, 2];
 
 fn line() -> &'static mut [u8; 128] {
     // SAFETY: single-threaded ring-3 init; LINE is this
@@ -597,6 +602,11 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
             // kernel-mapped to 29.
             39 => tcp_server_command(),
             40 => tcp_client_command(),
+            // NET-03 dhcp lease (41) and dns resolve
+            // (42); netsvc stopped is kernel-mapped
+            // to 29.
+            41 => dhcp_command(),
+            42 => dns_command(),
             _ => bad(),
         }
     }
@@ -642,15 +652,74 @@ fn net_status_command() {
     if msg()[1] > 3 {
         bad();
     }
-    out()[..TEMPLATE_NET.len()].copy_from_slice(TEMPLATE_NET);
-    for index in 0..6 {
-        let byte = msg()[2 + index];
-        out()[9 + index * 3] = hex_digit(byte >> 4);
-        out()[10 + index * 3] = hex_digit(byte & 15);
+    // NET-03: format dynamically so a DHCP lease is
+    // reported truthfully (ip/gw from the tracked
+    // config, updated by dhcp_command).
+    let mac_bytes: [u8; 6] = msg()[2..8].try_into().unwrap();
+    let present = msg()[1] & 1;
+    let link = msg()[1] >> 1;
+    let mut cursor = 0usize;
+    cursor = push_bytes(cursor, b"net: mac=");
+    for (index, byte) in mac_bytes.iter().enumerate() {
+        if index > 0 {
+            cursor = push_bytes(cursor, b":");
+        }
+        out()[cursor] = hex_digit(byte >> 4);
+        out()[cursor + 1] = hex_digit(byte & 15);
+        cursor += 2;
     }
-    out()[60] = b'0' + (msg()[1] & 1);
-    out()[67] = b'0' + (msg()[1] >> 1);
-    write_exact(&out()[..TEMPLATE_NET.len()]);
+    cursor = push_bytes(cursor, b" ip=");
+    // SAFETY: single-threaded init statics.
+    cursor = push_ipv4(cursor, unsafe { *addr_of_mut!(CFG_IP) });
+    cursor = push_bytes(cursor, b" gw=");
+    // SAFETY: single-threaded init statics.
+    cursor = push_ipv4(cursor, unsafe { *addr_of_mut!(CFG_GATEWAY) });
+    cursor = push_bytes(cursor, b" present=");
+    out()[cursor] = b'0' + present;
+    cursor += 1;
+    cursor = push_bytes(cursor, b" link=");
+    out()[cursor] = b'0' + link;
+    cursor += 1;
+    out()[cursor] = b'\n';
+    write_exact(&out()[..cursor + 1]);
+}
+
+/// Append `bytes` to the reply buffer at `cursor`.
+fn push_bytes(cursor: usize, bytes: &[u8]) -> usize {
+    out()[cursor..cursor + bytes.len()].copy_from_slice(bytes);
+    cursor + bytes.len()
+}
+
+/// Append a decimal u32 (no padding).
+fn push_dec(cursor: usize, mut value: u32) -> usize {
+    let mut digits = [0u8; 10];
+    let mut count = 0usize;
+    loop {
+        digits[count] = b'0' + (value % 10) as u8;
+        count += 1;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    let mut cursor = cursor;
+    for index in (0..count).rev() {
+        out()[cursor] = digits[index];
+        cursor += 1;
+    }
+    cursor
+}
+
+/// Append a dotted quad.
+fn push_ipv4(cursor: usize, address: [u8; 4]) -> usize {
+    let mut cursor = cursor;
+    for (index, octet) in address.iter().enumerate() {
+        if index > 0 {
+            cursor = push_bytes(cursor, b".");
+        }
+        cursor = push_dec(cursor, u32::from(*octet));
+    }
+    cursor
 }
 
 fn ping_command() {
@@ -804,6 +873,99 @@ fn tcp_reply_line(mode: &[u8; 6]) {
     out()[49] = drops_digit(msg()[5]);
     out()[59] = b'0' + msg()[6];
     write_exact(&out()[..TEMPLATE_TCP.len()]);
+}
+
+/// Receive one exact-length netsvc reply and verify
+/// its tag byte (NET-03 dhcp/dns replies are longer
+/// than the 8-byte shape).
+fn recv_reply(tag: u8, len: usize) {
+    if sdk::recv(1, msg()) != Ok(len) || msg()[0] != tag {
+        bad();
+    }
+}
+
+/// NET-03: one bounded DHCP DORA exchange in
+/// netsvc (op 8). Reply [0xe6, result, ip, gw,
+/// dns, lease_secs_be, drops, timeout, present];
+/// result 0 ok / 1 timeout / 2 nak / 3 absent. On
+/// success init tracks the leased ip/gw for
+/// `net status`.
+fn dhcp_command() {
+    net_req(8, [0; 4]);
+    recv_reply(0xe6, 21);
+    if msg()[1] > 3 || msg()[19] > 1 || msg()[20] > 1 {
+        bad();
+    }
+    let result = msg()[1];
+    let address: [u8; 4] = msg()[2..6].try_into().unwrap();
+    let gateway: [u8; 4] = msg()[6..10].try_into().unwrap();
+    let dns: [u8; 4] = msg()[10..14].try_into().unwrap();
+    let lease = u32::from_be_bytes(msg()[14..18].try_into().unwrap());
+    if result == 0 {
+        // SAFETY: single-threaded init statics.
+        unsafe {
+            *addr_of_mut!(CFG_IP) = address;
+            *addr_of_mut!(CFG_GATEWAY) = gateway;
+        }
+    }
+    let mut cursor = push_bytes(0, b"dhcp: result=");
+    out()[cursor] = b'0' + result;
+    cursor += 1;
+    cursor = push_bytes(cursor, b" ip=");
+    cursor = push_ipv4(cursor, address);
+    cursor = push_bytes(cursor, b" gw=");
+    cursor = push_ipv4(cursor, gateway);
+    cursor = push_bytes(cursor, b" dns=");
+    cursor = push_ipv4(cursor, dns);
+    cursor = push_bytes(cursor, b" lease=");
+    cursor = push_dec(cursor, lease);
+    cursor = push_bytes(cursor, b" drops=");
+    out()[cursor] = drops_digit(msg()[18]);
+    cursor += 1;
+    cursor = push_bytes(cursor, b" timeout=");
+    out()[cursor] = b'0' + msg()[19];
+    cursor += 1;
+    out()[cursor] = b'\n';
+    write_exact(&out()[..cursor + 1]);
+}
+
+/// NET-03: resolve one A record (op 9, name in
+/// req[2..]). Reply [0xe7, result, ip, drops,
+/// timeout, present]; result 0 ok / 1 timeout /
+/// 2 nxdomain-or-no-A / 3 absent.
+fn dns_command() {
+    let total = line_len();
+    if total <= 4 || total - 4 > 63 {
+        bad();
+    }
+    let name_len = total - 4;
+    let mut name = [0u8; 63];
+    name[..name_len].copy_from_slice(&line()[4..total]);
+    msg()[0] = 0xe0;
+    msg()[1] = 9;
+    msg()[2..2 + name_len].copy_from_slice(&name[..name_len]);
+    if sdk::send(3, &msg()[..2 + name_len]) != Ok(2 + name_len) {
+        bad();
+    }
+    recv_reply(0xe7, 9);
+    if msg()[1] > 3 || msg()[7] > 1 || msg()[8] > 1 {
+        bad();
+    }
+    let result = msg()[1];
+    let address: [u8; 4] = msg()[2..6].try_into().unwrap();
+    let mut cursor = push_bytes(0, b"dns: result=");
+    out()[cursor] = b'0' + result;
+    cursor += 1;
+    cursor = push_bytes(cursor, b" ip=");
+    cursor = push_ipv4(cursor, address);
+    cursor = push_bytes(cursor, b" drops=");
+    out()[cursor] = drops_digit(msg()[6]);
+    cursor += 1;
+    cursor = push_bytes(cursor, b" timeout=");
+    out()[cursor] = b'0' + msg()[7];
+    cursor += 1;
+    out()[cursor] = b'\n';
+    write_exact(&out()[..cursor + 1]);
 }
 
 fn write_note_command() {

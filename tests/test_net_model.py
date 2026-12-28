@@ -42,6 +42,9 @@ ETHERTYPE_ARP = rust_const("ETHERTYPE_ARP")
 ARP_PACKET = rust_const("ARP_PACKET_BYTES")
 UDP_ECHO_PORT = rust_const("UDP_ECHO_PORT")
 TCP_ECHO_PORT = rust_const("TCP_ECHO_PORT")
+DHCP_CLIENT_PORT = rust_const("DHCP_CLIENT_PORT")
+DHCP_SERVER_PORT = rust_const("DHCP_SERVER_PORT")
+DNS_PORT = rust_const("DNS_PORT")
 
 
 def checksum(data):
@@ -309,6 +312,7 @@ class NetModelTests(unittest.TestCase):
         self.assertEqual(ARP_PACKET, 28)
         self.assertEqual(UDP_ECHO_PORT, 7777)
         self.assertEqual(TCP_ECHO_PORT, 7779)
+        self.assertEqual((DHCP_CLIENT_PORT, DHCP_SERVER_PORT, DNS_PORT), (68, 67, 53))
         self.assertEqual(rust_const("ARP_CACHE_ENTRIES"), 4)
         self.assertEqual(rust_const("RX_BUFFERS"), 8)
         self.assertEqual(rust_const("TX_BUFFERS"), 8)
@@ -317,8 +321,8 @@ class NetModelTests(unittest.TestCase):
 
     def test_class_names_present_in_rust(self):
         names = re.findall(r'=> "([a-z0-9-]+)",', SOURCE)
-        self.assertEqual(len(names), 30)
-        self.assertEqual(len(set(names)), 30)
+        self.assertEqual(len(names), 32)
+        self.assertEqual(len(set(names)), 32)
         for name in (
                 "truncated", "oversize", "ethertype", "bad-source",
                 "not-for-us", "arp-fields", "arp-opcode", "arp-conflict",
@@ -327,7 +331,8 @@ class NetModelTests(unittest.TestCase):
                 "icmp-type", "icmp-code", "icmp-checksum",
                 "icmp-id-seq-mismatch", "udp-length", "udp-checksum",
                 "udp-port", "tcp-offset", "tcp-flags",
-                "tcp-checksum", "tcp-port",
+                "tcp-checksum", "tcp-port", "dhcp-fields",
+                "dns-fields",
                 "absent", "config-status",
                 "assumed-up"):
             self.assertIn(name, names)
