@@ -366,8 +366,9 @@ pub fn store_fs_delete(buffer: &mut [u8], name: &[u8]) -> Result<usize, Error> {
 
 /// Format one node line into `buffer` (cap must equal
 /// NODE_LINE_BYTES exactly): selector
-/// `NODE_OP_HEALTH`, `NODE_OP_STATUS` or
-/// `NODE_OP_DEVICE`. Returns the
+/// `NODE_OP_HEALTH`, `NODE_OP_STATUS`,
+/// `NODE_OP_DEVICE`, `NODE_OP_AGENT` or
+/// `NODE_OP_FABRIC` (binary summary). Returns the
 /// variable line length, never truncated (FIX-05).
 pub fn node_line(buffer: &mut [u8], selector: u64) -> Result<usize, Error> {
     // SAFETY: ptr/len describe the caller's own buffer.

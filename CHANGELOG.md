@@ -10,25 +10,22 @@ accepted only after exact-commit CI passes; see
 
 ## [Unreleased]
 
-### Fixed
-
-- MEM-01 RAM sizes above 256 MiB (ADR-123,
-  implemented locally on `6eeaa58`; exact-commit CI
-  is the acceptance gate): Buddy free-block/bitmap
-  metadata sized for 4 GiB (1,048,576 frames) with
-  coupled reservation and critical-mapping
-  capacities, fixing the `buddy-capacity` runtime
-  skip that left >256 MiB boots without init or
-  console. Guest proof at 64M/256M/512M/4G in
-  `scripts/test_memory_sizes.py`. Above 4 GiB the
-  explicit capacity fallback remains until a
-  dynamic metadata arena exists.
-
 ### Added
 
+- FAB-02 fabric on the native node (ADR-122,
+  implemented locally on `6eeaa58`; exact-commit CI
+  is the acceptance gate): operator `fabric`
+  (code 36) opens one bounded netsvc listen window
+  on UDP 7778; broadcast Hello, policy-gated remote
+  observe, kernel-built inventory summary via ABI
+  v0.19 `NODE_OP_FABRIC`; build-time public test key
+  and trust-on-first-use peer learning (enrollment
+  deferred). Guest proof
+  `scripts/test_fabric_guest.py` and two-QEMU-node
+  proof `scripts/test_fabric_two_node.py`.
+
 - FAB-01 authenticated two-node fabric link
-  (ADR-121, implemented locally on `238f04c`;
-  exact-commit CI is the acceptance gate):
+  (ADR-121, accepted on main `6eeaa58`):
   HMAC-SHA-256-authenticated, nonce-replay-guarded
   UDP frames in `zyros-device-model::fabric`,
   fixed inventory-summary exchange, remote
@@ -37,7 +34,7 @@ accepted only after exact-commit CI passes; see
   Two-node host proof over real UDP sockets
   (`tests/fabric_udp.rs`). Authentication only:
   no encryption, key exchange, discovery, or
-  kernel/netsvc fabric transport yet.
+  kernel/netsvc fabric transport yet (FAB-02).
 
 - AGT-01 first real agent (ADR-120, implemented
   locally on `9fcaf51`; exact-commit CI is the

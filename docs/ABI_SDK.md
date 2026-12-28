@@ -1,8 +1,12 @@
 # ZyrOS ABI & SDK (AD-09)
 
-The user/kernel contract is **frozen at ABI v0.18**
+The user/kernel contract is **frozen at ABI v0.19**
 (ADR-107, appended by ADR-112, ADR-113, ADR-115,
-ADR-116, ADR-118, ADR-119 and ADR-120). AGT-01 appends
+ADR-116, ADR-118, ADR-119, ADR-120 and ADR-122).
+FAB-02 appends no syscall number: it adds the
+`NODE_OP_FABRIC` (4) selector to `node`, returning
+the binary 40-byte fabric inventory summary to init
+or the running netsvc process. AGT-01 appends
 no syscall number: it adds the `NODE_OP_AGENT` (3)
 selector to `node`, formatting the agent
 cycle/diagnosis/action/audit line plus tracked service

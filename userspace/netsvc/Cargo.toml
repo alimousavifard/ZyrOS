@@ -9,3 +9,7 @@ publish = false
 
 [dependencies]
 zyros-abi = { path = "../../crates/zyros-abi", features = ["sdk"] }
+# FAB-02 (ADR-122): the fabric endpoint (frame codec,
+# HMAC, policy gate) is the device-model crate; netsvc
+# owns only the Ethernet/IP/UDP wire around it.
+zyros-device-model = { path = "../../crates/zyros-device-model" }

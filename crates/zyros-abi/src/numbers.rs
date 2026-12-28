@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.18. AGT-01 appends
+//! Append-only user/kernel ABI v0.19. FAB-02 appends
+//! the `NODE_OP_FABRIC` summary selector (below);
+//! AGT-01 appends
 //! the `NODE_OP_AGENT` node-line selector (below);
 //! D-01 appends
 //! the `NODE_OP_DEVICE` node-line selector (below);
@@ -27,7 +29,7 @@
 #[allow(dead_code)]
 pub const ABI_VERSION_MAJOR: u64 = 0;
 #[allow(dead_code)]
-pub const ABI_VERSION_MINOR: u64 = 18;
+pub const ABI_VERSION_MINOR: u64 = 19;
 /// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
 /// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
 /// publishes magic at `DATA_VA` and pid at
@@ -124,6 +126,13 @@ pub const NODE_OP_DEVICE: u64 = 2;
 /// tracked service pids for init resync after an
 /// agent restart) in the same 256-byte frame.
 pub const NODE_OP_AGENT: u64 = 3;
+/// FAB-02 (ADR-122): selector 4 returns the binary
+/// 40-byte fabric inventory summary (device-model
+/// `InventorySummary` encoding) built by the kernel
+/// from live native state. Init or the supervised
+/// netsvc process only; every other selector stays
+/// init-only. Same 256-byte cap argument.
+pub const NODE_OP_FABRIC: u64 = 4;
 pub const SYS_NET_SEND: u64 = 15;
 pub const SYS_NET_RECV: u64 = 16;
 pub const SYS_NET_STATUS: u64 = 17;

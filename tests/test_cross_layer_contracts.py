@@ -304,7 +304,7 @@ class SupervisorInitContractTests(unittest.TestCase):
         texts = init_reply_texts()
         self.assertEqual(texts, {
             "REPLY_UNKNOWN": "unknown command\n",
-            "REPLY_HELP": "commands: help health status device agent spawn kill "
+            "REPLY_HELP": "commands: help health status device agent fabric spawn kill "
                           "svc net ping udp read write fs reboot "
                           "shutdown\n",
             "REPLY_SPAWN_ERROR": "spawn: error\n",
@@ -339,6 +339,10 @@ class SupervisorInitContractTests(unittest.TestCase):
             "TEMPLATE_PING":
                 "ping: replies=4/4 arp=ok drops=0 timeout=0\n",
             "TEMPLATE_UDP": "udp: echoes=0/4 drops=0 timeout=0\n",
+            "REPLY_FABRIC_WAITING": "fabric: waiting port=7778\n",
+            "TEMPLATE_FABRIC":
+                "fabric: accepted=0 rejected=0 peer=0 health=0 "
+                "drops=0 timeout=0\n",
         })
         # The svc handlers select the reply whose text
         # says what the handler did.
@@ -558,6 +562,27 @@ class FsContractTests(unittest.TestCase):
         dispatcher = read("src/execution/unified_guest/dispatcher.rs")
         self.assertIn("with_context(agent_check)", dispatcher)
 
+    def test_fabric_contract_across_layers(self):
+        # FAB-02: operator code 36, init dispatch, ABI
+        # summary selector, endpoint in netsvc, kernel
+        # builds the summary, test key is not a secret.
+        operator = read("src/process/operator.rs")
+        self.assertIn("Self::Fabric => 36,", operator)
+        self.assertIn('b"fabric" => OperatorCommand::Fabric,', operator)
+        init = init_source()
+        self.assertIn("36 => fabric_command(),", init)
+        self.assertIn("net_req(5, [0; 4])", init)
+        abi = abi_consts()
+        self.assertEqual(abi["NODE_OP_FABRIC"], 4)
+        netsvc = read("userspace/netsvc/src/main.rs")
+        for name in ("FabricEndpoint", "FABRIC_PORT: u16 = 7778",
+                     "zyros-fabric-test-key", "handle_summary",
+                     "hello_summary", "NODE_OP_FABRIC"):
+            self.assertIn(name, netsvc)
+        syscall = read("src/execution/unified_guest/syscall.rs")
+        self.assertIn("InventorySummary::of(&inventory)", syscall)
+        self.assertIn("supervisor.pid(4) == pid", syscall)
+
 
 class SdkAbiContractTests(unittest.TestCase):
     def test_abi_compat_gate_pins_the_same_numbers(self):
@@ -575,11 +600,12 @@ class SdkAbiContractTests(unittest.TestCase):
             compat)
         self.assertEqual((int(version.group(1)), int(version.group(2))),
                          (abi["ABI_VERSION_MAJOR"], abi["ABI_VERSION_MINOR"]))
-        self.assertIn("(NODE_LINE_BYTES, NODE_OP_HEALTH, NODE_OP_STATUS, NODE_OP_DEVICE, NODE_OP_AGENT)",
+        self.assertIn("(NODE_LINE_BYTES, NODE_OP_HEALTH, NODE_OP_STATUS, NODE_OP_DEVICE, NODE_OP_AGENT, NODE_OP_FABRIC)",
                       " ".join(compat.split()).replace("( ", "(").replace(" )", ")"))
         self.assertIn(f"({abi['NODE_LINE_BYTES']}, "
                       f"{abi['NODE_OP_HEALTH']}, {abi['NODE_OP_STATUS']}, "
-                      f"{abi['NODE_OP_DEVICE']}, {abi['NODE_OP_AGENT']})",
+                      f"{abi['NODE_OP_DEVICE']}, {abi['NODE_OP_AGENT']}, "
+                      f"{abi['NODE_OP_FABRIC']})",
                       compat)
 
     def test_sdk_wrappers_use_abi_constants_not_literals(self):

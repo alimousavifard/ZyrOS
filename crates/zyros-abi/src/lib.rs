@@ -6,7 +6,8 @@
 //! (init boot-flags slot), FS-01 appends v0.16 (named-object
 //! store ops, ENOSPC), D-01 appends v0.17
 //! (`NODE_OP_DEVICE` selector), AGT-01 appends v0.18
-//! (`NODE_OP_AGENT` selector), and AD-09 adds the typed
+//! (`NODE_OP_AGENT` selector), FAB-02 appends v0.19
+//! (`NODE_OP_FABRIC` selector), and AD-09 adds the typed
 //! userspace SDK behind the `sdk` feature; the kernel
 //! builds without it and sees only the numbers.
 mod numbers;
@@ -57,16 +58,17 @@ mod tests {
             (0, 1, 2)
         );
         // AD-09 freeze pins: version, entry ABI, window.
-        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 18));
+        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 19));
         assert_eq!(
             (
                 NODE_LINE_BYTES,
                 NODE_OP_HEALTH,
                 NODE_OP_STATUS,
                 NODE_OP_DEVICE,
-                NODE_OP_AGENT
+                NODE_OP_AGENT,
+                NODE_OP_FABRIC
             ),
-            (256, 0, 1, 2, 3)
+            (256, 0, 1, 2, 3, 4)
         );
         assert_eq!(ENTRY_ABI_VERSION, 1);
         assert_eq!(DATA_VA, 0x401000);

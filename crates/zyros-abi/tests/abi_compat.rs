@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! AD-09 (ADR-107) ABI compatibility gate: the frozen
-//! v0.18 contract (AGT-01 append: NODE_OP_AGENT
+//! v0.19 contract (FAB-02 append: NODE_OP_FABRIC; AGT-01: NODE_OP_AGENT
 //! selector; D-01 append: NODE_OP_DEVICE
 //! selector; FS-01 append: named-object store
 //! ops and ENOSPC; USR-01 append: init boot-flags slot,
@@ -14,8 +14,8 @@
 use zyros_abi::*;
 
 #[test]
-fn frozen_v018_syscall_table() {
-    assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 18));
+fn frozen_v019_syscall_table() {
+    assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 19));
     assert_eq!(SYSCALL_VECTOR, 0x80);
     let table = [
         ("exit", SYS_EXIT, 0),
@@ -46,7 +46,7 @@ fn frozen_v018_syscall_table() {
 }
 
 #[test]
-fn frozen_v018_errno_and_constants() {
+fn frozen_v019_errno_and_constants() {
     assert_eq!(
         [
             EPERM, ENOENT, ECHILD, EAGAIN, ENOMEM, EFAULT, EBUSY, EINVAL, EPIPE, ENOSYS, ESRCH,
@@ -61,9 +61,10 @@ fn frozen_v018_errno_and_constants() {
             NODE_OP_HEALTH,
             NODE_OP_STATUS,
             NODE_OP_DEVICE,
-            NODE_OP_AGENT
+            NODE_OP_AGENT,
+            NODE_OP_FABRIC
         ),
-        (256, 0, 1, 2, 3)
+        (256, 0, 1, 2, 3, 4)
     );
     assert_eq!(GRANT_NET, 256);
     assert_eq!((STORE_WRITE_NOTE, STORE_READ_NOTE), (0, 1));

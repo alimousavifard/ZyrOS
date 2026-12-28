@@ -214,6 +214,7 @@ pub(super) fn poll_console_input(context: &mut UnifiedContext) {
                             | crate::process::OperatorCommand::Ping
                             | crate::process::OperatorCommand::Udp
                             | crate::process::OperatorCommand::KillNet
+                            | crate::process::OperatorCommand::Fabric
                     ) && context
                         .supervisor
                         .service_health(4)

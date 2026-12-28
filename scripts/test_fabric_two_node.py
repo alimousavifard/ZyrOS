@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""FAB-02 two-node proof: two real QEMU nodes.
+
+Node A listens on a QEMU socket netdev (TCP,
+length-prefixed raw Ethernet), node B connects.
+Both open the operator `fabric` window; each
+broadcasts an authenticated Hello, learns the peer
+(trust on first use), and answers unicast. Both
+operator lines must report peer=1 with at least one
+accepted frame, and both nodes shut down clean.
+"""
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_runtime_gate import check_operational
+
+PORT = 17782
+
+
+def node_args(build, tmp, name, mac, netdev):
+    disk = Path(tmp) / f"{name}.img"
+    with disk.open("wb") as stream:
+        stream.truncate(16 * 1024 * 1024)
+    return [
+        "qemu-system-x86_64", "-machine", "q35", "-smp", "1", "-m", "256M",
+        "-cdrom", str(build / "zyros.iso"), "-boot", "d", "-display", "none",
+        "-monitor", "none", "-serial", "stdio", "-no-reboot",
+        "-netdev", netdev,
+        "-device", f"virtio-net-pci,netdev=fabnet,disable-modern=on,mac={mac}",
+        "-debugcon", f"file:{tmp}/{name}-debug",
+        "-global", "isa-debugcon.iobase=0xe9",
+        "-device", "isa-debug-exit,iobase=0x501,iosize=0x04",
+        "-drive", f"file={disk},format=raw,if=none,id=store,cache=writethrough",
+        "-device", "virtio-blk-pci,drive=store,disable-modern=on",
+    ]
+
+
+def main():
+    root = Path(__file__).resolve().parents[1]
+    build = root / "build"
+    problems = []
+    with tempfile.TemporaryDirectory(dir=build) as tmp:
+        guests = []
+        outputs = [bytearray(), bytearray()]
+        stage = [0, 0]
+        specs = [
+            ("node-a", "52:54:00:12:34:56",
+             f"socket,id=fabnet,listen=127.0.0.1:{PORT}"),
+            ("node-b", "52:54:00:12:34:57",
+             f"socket,id=fabnet,connect=127.0.0.1:{PORT}"),
+        ]
+        for name, mac, netdev in specs:
+            guests.append(subprocess.Popen(
+                node_args(build, tmp, name, mac, netdev),
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+            time.sleep(0.3)
+        deadline = time.monotonic() + 90
+        try:
+            while time.monotonic() < deadline:
+                fds = [g.stdout.fileno() for g in guests
+                       if g.poll() is None]
+                if not fds:
+                    break
+                ready, _, _ = select.select(fds, [], [], 0.2)
+                for index, guest in enumerate(guests):
+                    if guest.stdout.fileno() in ready:
+                        chunk = os.read(guest.stdout.fileno(), 65536)
+                        if chunk:
+                            outputs[index].extend(chunk)
+                    if stage[index] == 0 and \
+                            b"[RT-SVC-START] svc=4 " in outputs[index]:
+                        guest.stdin.write(b"fabric\r")
+                        guest.stdin.flush()
+                        stage[index] = 1
+                    elif stage[index] == 1 and \
+                            b"fabric: accepted=" in outputs[index]:
+                        guest.stdin.write(b"shutdown\r")
+                        guest.stdin.flush()
+                        stage[index] = 2
+                if all(g.poll() is not None for g in guests):
+                    break
+        finally:
+            for guest in guests:
+                if guest.poll() is None:
+                    guest.kill()
+        for index, guest in enumerate(guests):
+            code = guest.wait()
+            text = bytes(outputs[index]).decode("utf-8", errors="replace")
+            (build / f"fabric-node-{index}.log").write_bytes(outputs[index])
+            label = specs[index][0]
+            if code != 33:
+                problems.append(f"{label}: exit code {code} != 33")
+            for marker in ("terminal=clean", "power_shutdown=1", "peer=1"):
+                if marker not in text:
+                    problems.append(f"{label}: missing {marker}")
+            accepted = None
+            for line in text.splitlines():
+                if line.startswith("fabric: accepted="):
+                    accepted = int(line.split("accepted=")[1].split()[0])
+            if not accepted:
+                problems.append(f"{label}: accepted={accepted}")
+            try:
+                check_operational(text, "production", "shutdown")
+            except Exception as error:  # noqa: BLE001
+                problems.append(f"{label}: check_operational: {error}")
+    if problems:
+        print("FAB-02 two-node proof FAILED:")
+        for problem in problems:
+            print(f" - {problem}")
+        return 1
+    print("FAB-02 two-node proof passed: both nodes learned "
+          "the peer and accepted authenticated frames")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
