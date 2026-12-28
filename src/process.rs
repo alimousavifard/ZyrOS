@@ -2572,6 +2572,20 @@ once=stopped/0/nonzero-exit net=running/0/none kill=idle/0/none\n"
         );
         assert_eq!(OperatorCommand::Dns.code(), 42);
         assert_eq!(OperatorCommand::Dns.as_str(), "dns");
+        // SEC-01: fabric key provisioning line.
+        let key_line =
+            b"fabric key 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        assert_eq!(parse_operator_command(key_line), OperatorCommand::FabricKey);
+        assert_eq!(OperatorCommand::FabricKey.code(), 43);
+        assert_eq!(OperatorCommand::FabricKey.as_str(), "fabric-key");
+        for bad in [
+            b"fabric key".as_slice(),
+            b"fabric key 0123".as_slice(),
+            b"fabric key 0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef"
+                .as_slice(),
+        ] {
+            assert_eq!(parse_operator_command(bad), OperatorCommand::Unknown);
+        }
         assert_eq!(
             dns_name(b"dns a-b.example-1.test"),
             Some(b"a-b.example-1.test".as_slice())

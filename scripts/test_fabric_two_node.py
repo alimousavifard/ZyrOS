@@ -4,9 +4,11 @@
 
 Node A listens on a QEMU socket netdev (TCP,
 length-prefixed raw Ethernet), node B connects.
-Both open the operator `fabric` window; each
-broadcasts an authenticated Hello, learns the peer
-(trust on first use), and answers unicast. Both
+Both provision the same script-only key
+(`fabric key <hex>`, SEC-01 ADR-132) and open the
+operator `fabric` window; each broadcasts an
+authenticated Hello and learns the peer only after
+the challenge-response proof. Both
 operator lines must report peer=1 with at least one
 accepted frame, and both nodes shut down clean.
 """
@@ -102,6 +104,13 @@ def main():
                             outputs[index].extend(chunk)
                     if stage[index] == 0 and \
                             b"[RT-SVC-START] svc=4 " in outputs[index]:
+                        guest.stdin.write(
+                            b"fabric key " +
+                            bytes(range(1, 33)).hex().encode() + b"\r")
+                        guest.stdin.flush()
+                        stage[index] = 3
+                    elif stage[index] == 3 and \
+                            b"fabric: key provisioned" in outputs[index]:
                         guest.stdin.write(b"fabric\r")
                         guest.stdin.flush()
                         stage[index] = 1
@@ -137,12 +146,13 @@ def main():
             except Exception as error:  # noqa: BLE001
                 problems.append(f"{label}: check_operational: {error}")
     if problems:
-        print("FAB-02 two-node proof FAILED:")
+        print("SEC-01 two-node proof FAILED:")
         for problem in problems:
             print(f" - {problem}")
         return 1
-    print("FAB-02 two-node proof passed: both nodes learned "
-          "the peer and accepted authenticated frames")
+    print("SEC-01 two-node proof passed: both nodes "
+          "provisioned, proved the session challenge and "
+          "accepted authenticated frames")
     return 0
 
 

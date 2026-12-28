@@ -61,6 +61,15 @@ const REPLY_NOTE_EMPTY: &[u8] = b"note: empty\n";
 const REPLY_KILL_NET: &[u8] = b"kill net: status=265 restarted=1\n";
 const REPLY_UDP_WAITING: &[u8] = b"udp: waiting port=7777 echoes=4\n";
 const REPLY_FABRIC_WAITING: &[u8] = b"fabric: waiting port=7778\n";
+/// SEC-01 (ADR-132) provisioning replies; the key
+/// itself is never echoed.
+const REPLY_FABRIC_KEY_STORED: &[u8] = b"fabric: key provisioned\n";
+const REPLY_FABRIC_NO_KEY: &[u8] = b"fabric: no key provisioned\n";
+const REPLY_FABRIC_KEY_ERROR: &[u8] = b"fabric: key error\n";
+/// Reserved object holding the provisioned key;
+/// fs commands refuse it so the key is never
+/// printed or overwritten through the fs surface.
+const FABRIC_KEY_OBJECT: &[u8] = b"fabric.key";
 const REPLY_TCP_WAITING: &[u8] = b"tcp: waiting port=7779\n";
 const REPLY_SVC_STOP_NET: &[u8] = b"svc stop net: stopped\n";
 const REPLY_SVC_START_NET: &[u8] = b"svc start net: running\n";
@@ -607,6 +616,9 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
             // to 29.
             41 => dhcp_command(),
             42 => dns_command(),
+            // SEC-01 fabric key provisioning (43);
+            // works while netsvc is stopped.
+            43 => fabric_key_command(),
             _ => bad(),
         }
     }
@@ -780,14 +792,39 @@ fn udp_command() {
     write_exact(&out()[..TEMPLATE_UDP.len()]);
 }
 
-/// FAB-02: one bounded fabric listen window in
-/// netsvc (UDP 7778). Reply [0xe4, accepted,
+/// FAB-02/SEC-01: one bounded fabric listen window
+/// in netsvc (UDP 7778) with the provisioned key.
+/// Reply [0xe4, accepted,
 /// rejected, peer_known, peer_health_code, drops,
 /// timeout, present]; counts are window deltas
 /// capped at 9 for the single-digit template.
 fn fabric_command() {
+    // SEC-01: load the provisioned key; without one
+    // refuse before opening any window (no compiled
+    // -in key exists to fall back to).
+    let mut key = [0u8; 32];
+    match sdk::store_fs_get(out(), FABRIC_KEY_OBJECT) {
+        Ok(32) => key.copy_from_slice(&out()[..32]),
+        Ok(_) => {
+            reply(REPLY_FABRIC_NO_KEY);
+            return;
+        }
+        Err(Error(ENOENT)) => {
+            reply(REPLY_FABRIC_NO_KEY);
+            return;
+        }
+        Err(_) => {
+            reply(REPLY_FABRIC_KEY_ERROR);
+            return;
+        }
+    }
     reply(REPLY_FABRIC_WAITING);
-    net_req(5, [0; 4]);
+    msg()[0] = 0xe0;
+    msg()[1] = 5;
+    msg()[2..34].copy_from_slice(&key);
+    if sdk::send(3, &msg()[..34]) != Ok(34) {
+        bad();
+    }
     recv8(0xe4);
     if msg()[3] > 1 || msg()[4] > 5 || msg()[6] > 1 || msg()[7] > 1 {
         bad();
@@ -800,6 +837,40 @@ fn fabric_command() {
     out()[52] = drops_digit(msg()[5]);
     out()[62] = b'0' + msg()[6];
     write_exact(&out()[..TEMPLATE_FABRIC.len()]);
+}
+
+/// SEC-01: `fabric key <64 hex>` provisions the
+/// pre-shared key into the persistent object store
+/// (crash-safe append+flush like every fs put).
+/// The kernel model already validated the shape;
+/// the key is decoded here and never echoed.
+fn fabric_key_command() {
+    let total = line_len();
+    if total != 11 + 64 {
+        bad();
+    }
+    let mut key = [0u8; 32];
+    for index in 0..32 {
+        let hi = hex_value(line()[11 + index * 2]);
+        let lo = hex_value(line()[12 + index * 2]);
+        match (hi, lo) {
+            (Some(hi), Some(lo)) => key[index] = (hi << 4) | lo,
+            _ => bad(),
+        }
+    }
+    match sdk::store_fs_put(out(), FABRIC_KEY_OBJECT, &key) {
+        Ok(32) => reply(REPLY_FABRIC_KEY_STORED),
+        Ok(_) => bad(),
+        Err(_) => reply(REPLY_FABRIC_KEY_ERROR),
+    }
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
 }
 
 /// NET-02: one bounded TCP echo listen window in
@@ -1057,6 +1128,10 @@ fn fs_put_command() {
     // inside this process's RW page, lengths checked
     // against the line the kernel validated.
     let name = unsafe { core::slice::from_raw_parts(line_ptr.add(7), split - 7) };
+    if name == FABRIC_KEY_OBJECT {
+        reply(REPLY_FS_REFUSED);
+        return;
+    }
     // SAFETY: see above.
     let text = unsafe { core::slice::from_raw_parts(line_ptr.add(split + 1), total - split - 1) };
     match sdk::store_fs_put(out(), name, text) {
@@ -1079,6 +1154,10 @@ fn fs_get_command() {
         bad();
     }
     name[..name_len].copy_from_slice(&line()[7..total]);
+    if &name[..name_len] == FABRIC_KEY_OBJECT {
+        reply(REPLY_FS_REFUSED);
+        return;
+    }
     match sdk::store_fs_get(out(), &name[..name_len]) {
         Ok(len) if len <= 192 => {
             let prefix = 4 + name_len + 1;
@@ -1120,6 +1199,10 @@ fn fs_delete_command() {
         bad();
     }
     name[..name_len].copy_from_slice(&line()[6..total]);
+    if &name[..name_len] == FABRIC_KEY_OBJECT {
+        reply(REPLY_FS_REFUSED);
+        return;
+    }
     match sdk::store_fs_delete(out(), &name[..name_len]) {
         Ok(0) => reply(REPLY_FS_REMOVED),
         Ok(_) => bad(),

@@ -12,7 +12,18 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
-- INT-01 Intelligence Core foundation (ADR-131):
+- SEC-01 Fabric/network security (ADR-132):
+  Fabric wire v2 (recipient+session in the signed
+  header), challenge-response session
+  establishment fixing reflection, replay after
+  receiver restart and rebooted-sender lockout;
+  operator `fabric key <64 hex>` provisioning with
+  no compiled-in key (`fabric` refuses without
+  one); netsvc DRBG (RDRAND/TSC) randomizing TCP
+  ISNs, DNS id/source port and DHCP xid. No ABI
+  change, still authentication only.
+
+- INT-01 Intelligence Core foundation (ADR-131, accepted `0d513e3`):
   deterministic goal planner over the agent
   diagnosis, six-tool registry (single
   side-effecting, confirmation-requiring

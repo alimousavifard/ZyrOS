@@ -56,7 +56,7 @@ ZyrOS is organized into five cooperating areas:
 | **Kernel & hardware** | Boot, memory, address spaces, interrupts, scheduling, and execution foundations | Active x86-64 kernel development; key runtime milestones validated in QEMU |
 | **System Platform** | Versioned APIs, services, storage, networking, security, and observability | Architecture and hosted contracts exist; substantial runtime work remains |
 | **Intelligence Core** | Model gateway, context, planning, agents, policy, execution, and verification | First bounded native agent accepted (observe/diagnose/policy-gated restart/audit, ADR-120, merged `238f04c`, released 0.4.0); deterministic planner, tool registry and episodic memory proposed (INT-01, ADR-131); model gateway not yet implemented |
-| **Device Fabric** | Device identity, enrollment, capabilities, and controlled cross-device operations | Device model crate and native-node inventory implemented (D-01, operator `device`); authenticated two-node link on the native node (FAB-01/FAB-02, ADR-121/122: operator `fabric` window, remote observe only, two-QEMU-node proof, public test key); enrollment/always-on Fabric runtime not yet implemented |
+| **Device Fabric** | Device identity, enrollment, capabilities, and controlled cross-device operations | Device model crate and native-node inventory implemented (D-01, operator `device`); authenticated two-node link on the native node (FAB-01/FAB-02, ADR-121/122: operator `fabric` window, remote observe only, two-QEMU-node proof; SEC-01 wire v2 + provisioned key proposed, ADR-132); enrollment/always-on Fabric runtime not yet implemented |
 | **Experience** | Human-facing interaction, including agent-led and complementary visual surfaces | Product principles defined; production experience environment not yet implemented |
 
 The kernel is deliberately kept independent from hosted platform crates, AI runtimes, networking, and external control planes. Intelligence must not become a prerequisite for the machine to boot or for essential local system functions to remain available.
@@ -104,8 +104,12 @@ AD-05+06 (ADR-098) is accepted (PR #37, exact-commit CI green, merged `a09df2d`)
 
 AD-07 (ADR-099) is accepted at exact commit `94b9e65` by CI Run [#474](https://github.com/alimousavifard/ZyrOS/actions/runs/51980094239): an independent Rust `no_std` userspace workspace, a multi-page W^X ELF loaded as a normal-boot workload, per-process memory quota enforcement (`-ENOMEM`) and proportional frame allocation. The hello program verifies its memory and process identity, writes `rust-ok`, and exits with code 43. At that point init and the existing services remained embedded blobs; they have since migrated to Rust userspace (oksvc, netsvc, and init itself in USR-01).
 
-Unreleased since 0.4.1: INT-01 Intelligence Core
-foundation (ADR-131, deterministic planner, tool
+Unreleased since 0.4.1: SEC-01 Fabric/network
+security (ADR-132, wire-v2 challenge-response
+sessions, operator key provisioning, randomized
+network identifiers), INT-01 Intelligence Core
+foundation (ADR-131, accepted `0d513e3`,
+deterministic planner, tool
 registry, episodic memory, failed-remedy
 escalation), reliability stage 2/3
 (ADR-127/128), NET-02 bounded TCP in netsvc

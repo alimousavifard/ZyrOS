@@ -67,7 +67,7 @@ use core::ptr::addr_of_mut;
 use zyros_abi::sdk;
 use zyros_abi::{EAGAIN, EINVAL, ENOENT, ETIMEDOUT, NODE_OP_FABRIC};
 use zyros_device_model::fabric::{
-    FabricEndpoint, InventorySummary, FABRIC_MAX_FRAME, FABRIC_SUMMARY_BYTES,
+    hmac_sha256, FabricEndpoint, InventorySummary, FABRIC_MAX_FRAME, FABRIC_SUMMARY_BYTES,
 };
 use zyros_device_model::HealthState;
 
@@ -89,16 +89,17 @@ const PING_TOTAL_TICKS: u64 = 512;
 const UDP_TOTAL_TICKS: u64 = 1024;
 const PING_WAIT_CAP: u64 = 64;
 const UDP_WAIT_CAP: u64 = 512;
-/// FAB-02 (ADR-122): fabric listen window and port.
-/// The window is operator-opened (`fabric` command),
-/// bounded like the udp op; netsvc never listens in
-/// the background. The key is a build-time TEST key,
-/// published in source: it proves the authenticated
-/// path end to end and is not a secret. Real key
-/// provisioning/enrollment is deferred (ADR-122).
+/// FAB-02 (ADR-122) fabric listen window and port,
+/// hardened by SEC-01 (ADR-132): the window is
+/// operator-opened (`fabric` command), bounded like
+/// the udp op; netsvc never listens in the
+/// background. No key is compiled in: init loads
+/// the operator-provisioned key from the persistent
+/// object store and passes it in the op-5 request;
+/// without a provisioned key init refuses before
+/// any request reaches netsvc.
 const FABRIC_PORT: u16 = 7778;
 const FABRIC_TOTAL_TICKS: u64 = 1024;
-const FABRIC_TEST_KEY: [u8; 32] = *b"zyros-fabric-test-key-0000000001";
 
 /// Frame buffer and IPC scratch, in the RW segment
 /// because syscall copy-in requires a writable NX
@@ -116,7 +117,12 @@ static mut DROPS: u64 = 0;
 /// for this netsvc incarnation; a restart resets it
 /// (documented limit, ADR-122). peer_id 0 learns the
 /// first authenticated sender.
-static mut ENDPOINT: FabricEndpoint = FabricEndpoint::new(FABRIC_TEST_KEY, 0, 0);
+static mut ENDPOINT: FabricEndpoint = FabricEndpoint::new([0; 32], 0, 0, 0);
+/// SEC-01: the provisioned key currently loaded in
+/// ENDPOINT (zero = none yet). A different key in
+/// an op-5 request re-provisions the endpoint and
+/// forgets any established peer.
+static mut FABRIC_KEY: [u8; 32] = [0; 32];
 static mut FAB_IN: [u8; FABRIC_MAX_FRAME] = [0; FABRIC_MAX_FRAME];
 static mut FAB_OUT: [u8; FABRIC_MAX_FRAME] = [0; FABRIC_MAX_FRAME];
 static mut NODE_BUF: [u8; 256] = [0; 256];
@@ -158,6 +164,142 @@ fn next_hop(target: [u8; 4]) -> [u8; 4] {
     } else {
         gateway_ip()
     }
+}
+
+/// SEC-01 (ADR-132) randomness: HMAC-SHA-256 DRBG
+/// seeded from RDRAND when the CPU offers it, else
+/// from TSC/tick/MAC mixing (weaker, documented in
+/// ADR-132; QEMU qemu64 has no RDRAND). Outputs
+/// randomize TCP ISNs, DNS id/source port, DHCP xid
+/// and fabric session/challenge entropy, replacing
+/// the tick-derived predictable values.
+static mut RNG_STATE: [u8; 32] = [0; 32];
+static mut RNG_COUNTER: u64 = 0;
+static mut RNG_SEEDED: bool = false;
+
+fn rdrand64() -> Option<u64> {
+    // CPUID.01H:ECX bit 30 advertises RDRAND.
+    let ecx: u32;
+    // SAFETY: CPUID is unprivileged; rbx is preserved
+    // by the compiler around the instruction.
+    unsafe {
+        core::arch::asm!(
+            "push rbx",
+            "cpuid",
+            "pop rbx",
+            inout("eax") 1u32 => _,
+            out("ecx") ecx,
+            out("edx") _,
+            options(nomem, nostack)
+        );
+    }
+    if ecx & (1 << 30) == 0 {
+        return None;
+    }
+    for _ in 0..10 {
+        let value: u64;
+        let ok: u8;
+        // SAFETY: RDRAND advertised above; CF reports
+        // success. Ring-3 execution is permitted.
+        unsafe {
+            core::arch::asm!(
+                "rdrand {value}",
+                "setc {ok}",
+                value = out(reg) value,
+                ok = out(reg_byte) ok,
+                options(nomem, nostack)
+            );
+        }
+        if ok != 0 {
+            return Some(value);
+        }
+    }
+    None
+}
+
+fn tsc() -> u64 {
+    let lo: u32;
+    let hi: u32;
+    // SAFETY: RDTSC is unprivileged unless CR4.TSD;
+    // the kernel does not set TSD (ADR-132).
+    unsafe {
+        core::arch::asm!(
+            "rdtsc",
+            out("eax") lo,
+            out("edx") hi,
+            options(nomem, nostack)
+        );
+    }
+    (u64::from(hi) << 32) | u64::from(lo)
+}
+
+fn entropy64(salt: u64) -> u64 {
+    if let Some(value) = rdrand64() {
+        return value ^ salt.rotate_left(23);
+    }
+    // Fallback mixing (no RDRAND): TSC jitter, tick
+    // and MAC. Unpredictable to an off-path peer who
+    // cannot observe boot timing exactly, but not a
+    // substitute for hardware entropy (ADR-132).
+    let mut z = tsc()
+        ^ tick_now().rotate_left(31)
+        ^ salt
+        ^ u64::from_le_bytes([
+            mac()[0],
+            mac()[1],
+            mac()[2],
+            mac()[3],
+            mac()[4],
+            mac()[5],
+            0x5a,
+            0x02,
+        ]);
+    z ^= z >> 33;
+    z = z.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    z ^= z >> 33;
+    z = z.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    z ^ (z >> 33)
+}
+
+fn rng_seed() {
+    // SAFETY: single-threaded service statics.
+    unsafe {
+        if *addr_of_mut!(RNG_SEEDED) {
+            return;
+        }
+        let mut seed = [0u8; 32];
+        for index in 0..4 {
+            seed[index * 8..index * 8 + 8]
+                .copy_from_slice(&entropy64(0x5ec0_0001 + index as u64).to_le_bytes());
+        }
+        *addr_of_mut!(RNG_STATE) = hmac_sha256(&seed, b"zyros-netsvc-drbg-v1");
+        *addr_of_mut!(RNG_SEEDED) = true;
+    }
+}
+
+/// Next 64 DRBG bits; reseeds from fresh entropy
+/// every 1024 outputs and rekeys on every output.
+fn random_u64() -> u64 {
+    rng_seed();
+    // SAFETY: single-threaded service statics.
+    unsafe {
+        let counter = *addr_of_mut!(RNG_COUNTER) + 1;
+        *addr_of_mut!(RNG_COUNTER) = counter;
+        if counter % 1024 == 0 {
+            let fresh = entropy64(counter);
+            let state = *addr_of_mut!(RNG_STATE);
+            *addr_of_mut!(RNG_STATE) = hmac_sha256(&state, &fresh.to_le_bytes());
+        }
+        let state = *addr_of_mut!(RNG_STATE);
+        let block = hmac_sha256(&state, &counter.to_le_bytes());
+        *addr_of_mut!(RNG_STATE) = hmac_sha256(&state, b"zyros-netsvc-drbg-rekey");
+        u64::from_le_bytes(block[..8].try_into().unwrap())
+    }
+}
+
+/// Random ephemeral source port (49152..=65535).
+fn random_port() -> u16 {
+    49152 + (random_u64() % 16384) as u16
 }
 
 #[panic_handler]
@@ -700,7 +842,7 @@ fn parse_fabric_udp(len: usize) -> Option<(usize, [u8; 6], [u8; 4], u16, bool)> 
     // Source IP may equal ours: two native nodes share
     // the static address today, identity is the fabric
     // node id + MAC, not the IP (ADR-122 limit).
-    if len < 42 + 61
+    if len < 42 + 77
         || f[12..14] != [0x08, 0x00]
         || (f[0..6] != mac() && f[0..6] != [0xff; 6])
         || f[6] & 1 != 0
@@ -717,7 +859,7 @@ fn parse_fabric_udp(len: usize) -> Option<(usize, [u8; 6], [u8; 4], u16, bool)> 
     }
     let ip_total = usize::from(u16::from_be_bytes([f[16], f[17]]));
     let udp_len = usize::from(u16::from_be_bytes([f[38], f[39]]));
-    if ip_total < 20 + 8 + 61
+    if ip_total < 20 + 8 + 77
         || 14 + ip_total > len
         || udp_len != ip_total - 20
         || udp_len - 8 > FABRIC_MAX_FRAME
@@ -789,10 +931,21 @@ fn send_fabric_udp(len: usize, dst_mac: [u8; 6], dst_ip: [u8; 4], dst_port: u16)
 /// peer_health_code, drops_delta, timeout, present];
 /// timeout=1 means the window elapsed with no
 /// accepted frame.
-fn op_fabric() {
+fn op_fabric(key: [u8; 32]) {
     let drops_start = drops();
     // SAFETY: single-threaded service statics.
     let endpoint = unsafe { &mut *addr_of_mut!(ENDPOINT) };
+    // SEC-01: a changed provisioned key resets the
+    // endpoint (new random session, peer forgotten);
+    // the same key keeps the established session.
+    // SAFETY: single-threaded service statics.
+    if unsafe { *addr_of_mut!(FABRIC_KEY) } != key {
+        endpoint.reprovision(key, random_u64());
+        // SAFETY: single-threaded service statics.
+        unsafe {
+            *addr_of_mut!(FABRIC_KEY) = key;
+        }
+    }
     let accepted_start = endpoint.accepted;
     let rejected_start = endpoint.rejected;
     let mut timeout = 0u8;
@@ -829,7 +982,6 @@ fn op_fabric() {
         if summary.node_id != 0 {
             endpoint.own_id = summary.node_id;
         }
-        endpoint.seed_tx_nonce(tick);
         // Announce ourselves: broadcast Hello so a peer
         // node in its own window learns us and answers
         // unicast. A refused send is a counted drop.
@@ -839,23 +991,24 @@ fn op_fabric() {
         loop {
             match deadline.recv(UDP_WAIT_CAP) {
                 Wait::Frame(len) => match parse_fabric_udp(len) {
-                    Some((payload_len, src_mac, src_ip, src_port, broadcast)) => {
-                        let kind = fab_in()[5];
+                    Some((payload_len, src_mac, src_ip, src_port, _broadcast)) => {
                         let input: &[u8] = &fab_in()[..payload_len];
                         let out = fab_out();
                         let now = sdk::net_info(zyros_abi::NET_INFO_TICK).unwrap_or(tick);
-                        match endpoint.handle_summary(&input[..payload_len], &summary, now, out) {
+                        // SEC-01: fresh DRBG entropy per
+                        // frame freshens issued challenges;
+                        // replies (Challenge/Proof/Hello
+                        // confirm/ObserveResponse/Denied)
+                        // come from the endpoint itself.
+                        match endpoint.handle_summary(
+                            &input[..payload_len],
+                            &summary,
+                            now,
+                            random_u64(),
+                            out,
+                        ) {
                             Ok(Some(reply_len)) => {
                                 send_fabric_udp(reply_len, src_mac, src_ip, src_port)
-                            }
-                            Ok(None) if kind == 1 && broadcast => {
-                                // Broadcast Hello: answer
-                                // unicast with our own Hello
-                                // summary. Unicast Hello is
-                                // the answer; replying again
-                                // would ping-pong.
-                                let reply_len = endpoint.hello_summary(&summary, fab_out());
-                                send_fabric_udp(reply_len, src_mac, src_ip, src_port);
                             }
                             Ok(None) => {}
                             Err(_) => {}
@@ -1280,7 +1433,7 @@ fn op_tcp_server() {
             }
         }
     };
-    let isn = (tick_now() as u32) ^ 0x5a02_0000;
+    let isn = random_u64() as u32;
     let mut conn = TcpConn::new(syn.src_mac, syn.src_ip, syn.src_port, TCP_PORT);
     conn.snd_una = isn;
     conn.snd_nxt = isn;
@@ -1424,8 +1577,8 @@ fn op_tcp_client(target: [u8; 4], port: u16) {
     }
     // SAFETY: single-threaded service statics.
     let peer_mac = unsafe { *addr_of_mut!(CACHE_MAC) };
-    let isn = (tick_now() as u32) ^ 0x5a04_0000;
-    let mut conn = TcpConn::new(peer_mac, target, port, 49152);
+    let isn = random_u64() as u32;
+    let mut conn = TcpConn::new(peer_mac, target, port, random_port());
     conn.snd_una = isn;
     conn.snd_nxt = isn;
     conn.send_tracked(TCP_FLAG_SYN, &[]);
@@ -1509,7 +1662,8 @@ fn op_tcp_client(target: [u8; 4], port: u16) {
 const DHCP_CLIENT_PORT: u16 = 68;
 const DHCP_SERVER_PORT: u16 = 67;
 const DNS_PORT: u16 = 53;
-const DNS_CLIENT_PORT: u16 = 49153;
+/// SEC-01: DNS source port is random per query
+/// (see op_dns); no fixed client port remains.
 const DHCP_TOTAL_TICKS: u64 = 2048;
 const DNS_TOTAL_TICKS: u64 = 1024;
 const NET03_RTX_TICKS: u64 = 256;
@@ -1787,7 +1941,7 @@ fn op_dhcp() {
         dhcp_reply(RESULT_ABSENT, 0, drops_start, 0);
         return;
     }
-    let xid = (tick_now() as u32) ^ 0x5a03_0000 ^ u32::from(mac()[5]);
+    let xid = random_u64() as u32;
     let deadline = Deadline::start(DHCP_TOTAL_TICKS);
     let mut phase = 1u8; // 1 discover, 3 request
     let mut offered: Option<Lease> = None;
@@ -1971,7 +2125,10 @@ fn op_dns(name: &[u8]) {
         dns_reply(RESULT_TIMEOUT, [0; 4], drops_start, 1);
         return;
     };
-    let id = (tick_now() as u16) ^ 0x5a03;
+    // SEC-01: random query id and source port per
+    // exchange (was tick-derived id, fixed port).
+    let id = random_u64() as u16;
+    let client_port = random_port();
     let mut query = [0u8; 96];
     query[0..2].copy_from_slice(&id.to_be_bytes());
     query[2..4].copy_from_slice(&0x0100u16.to_be_bytes());
@@ -1990,14 +2147,14 @@ fn op_dns(name: &[u8]) {
         dst_mac,
         server,
         our_ip(),
-        DNS_CLIENT_PORT,
+        client_port,
         DNS_PORT,
         &query[..query_len],
     );
     let mut last_send = tick_now();
     let (result, address) = loop {
         match deadline.recv(64) {
-            Wait::Frame(len) => match parse_udp_in(len, DNS_PORT, DNS_CLIENT_PORT) {
+            Wait::Frame(len) => match parse_udp_in(len, DNS_PORT, client_port) {
                 Some((payload_len, _, src_ip)) if src_ip == server => {
                     match parse_dns(&udp_payload()[..payload_len], id) {
                         Ok(Some(address)) => break (RESULT_OK, address),
@@ -2014,7 +2171,7 @@ fn op_dns(name: &[u8]) {
                         dst_mac,
                         server,
                         our_ip(),
-                        DNS_CLIENT_PORT,
+                        client_port,
                         DNS_PORT,
                         &query[..query_len],
                     );
@@ -2078,7 +2235,10 @@ pub extern "C" fn _start(pid: u64, magic: u64) -> ! {
             Ok(len) if len >= 2 && req[0] == 0xe0 => len,
             _ => sdk::exit(95),
         };
-        if req[1] != 9 && req_len != 8 {
+        // SEC-01: op 5 carries the 32-byte provisioned
+        // fabric key in req[2..34]; op 9 carries the
+        // dns name; every other op is exactly 8 bytes.
+        if (req[1] == 5 && req_len != 34) || (req[1] != 5 && req[1] != 9 && req_len != 8) {
             sdk::exit(95);
         }
         match req[1] {
@@ -2086,7 +2246,7 @@ pub extern "C" fn _start(pid: u64, magic: u64) -> ! {
             2 => op_ping(req[2..6].try_into().unwrap()),
             3 => sdk::exit(0),
             4 => op_udp(),
-            5 => op_fabric(),
+            5 => op_fabric(req[2..34].try_into().unwrap()),
             6 => op_tcp_server(),
             7 => op_tcp_client(
                 req[2..6].try_into().unwrap(),

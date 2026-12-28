@@ -346,6 +346,9 @@ class SupervisorInitContractTests(unittest.TestCase):
                 "ping: replies=4/4 arp=ok drops=0 timeout=0\n",
             "TEMPLATE_UDP": "udp: echoes=0/4 drops=0 timeout=0\n",
             "REPLY_FABRIC_WAITING": "fabric: waiting port=7778\n",
+            "REPLY_FABRIC_KEY_STORED": "fabric: key provisioned\n",
+            "REPLY_FABRIC_NO_KEY": "fabric: no key provisioned\n",
+            "REPLY_FABRIC_KEY_ERROR": "fabric: key error\n",
             "TEMPLATE_FABRIC":
                 "fabric: accepted=0 rejected=0 peer=0 health=0 "
                 "drops=0 timeout=0\n",
@@ -617,22 +620,37 @@ class FsContractTests(unittest.TestCase):
             self.assertIn(name, agent)
 
     def test_fabric_contract_across_layers(self):
-        # FAB-02: operator code 36, init dispatch, ABI
+        # FAB-02 + SEC-01 (ADR-132): operator codes
+        # 36/43, init dispatch + provisioning, ABI
         # summary selector, endpoint in netsvc, kernel
-        # builds the summary, test key is not a secret.
+        # builds the summary, and no key is compiled
+        # into any layer.
         operator = read("src/process/operator.rs")
         self.assertIn("Self::Fabric => 36,", operator)
+        self.assertIn("Self::FabricKey => 43,", operator)
         self.assertIn('b"fabric" => OperatorCommand::Fabric,', operator)
+        self.assertIn("fabric_key_hex", operator)
         init = init_source()
         self.assertIn("36 => fabric_command(),", init)
-        self.assertIn("net_req(5, [0; 4])", init)
+        self.assertIn("43 => fabric_key_command(),", init)
+        self.assertIn("FABRIC_KEY_OBJECT", init)
+        self.assertIn("fabric: no key provisioned", init)
         abi = abi_consts()
         self.assertEqual(abi["NODE_OP_FABRIC"], 4)
         netsvc = read("userspace/netsvc/src/main.rs")
         for name in ("FabricEndpoint", "FABRIC_PORT: u16 = 7778",
-                     "zyros-fabric-test-key", "handle_summary",
-                     "hello_summary", "NODE_OP_FABRIC"):
+                     "handle_summary", "hello_summary",
+                     "NODE_OP_FABRIC", "reprovision",
+                     "random_u64", "rdrand"):
             self.assertIn(name, netsvc)
+        fabric = read("crates/zyros-device-model/src/fabric.rs")
+        for name in ("ZYF2", "SelfFrame", "WrongRecipient",
+                     "NotEstablished", "BadProof",
+                     "FabricKind::Challenge", "FabricKind::Proof"):
+            self.assertIn(name, fabric)
+        for source in (init, netsvc, fabric):
+            self.assertNotIn("zyros-fabric-test-key", source)
+            self.assertNotIn("FABRIC_TEST_KEY", source)
         syscall = read("src/execution/unified_guest/syscall.rs")
         self.assertIn("InventorySummary::of(&inventory)", syscall)
         self.assertIn("supervisor.pid(4) == pid", syscall)

@@ -95,6 +95,12 @@ pub enum OperatorCommand {
     /// server. Codes append after TcpClient.
     Dhcp,
     Dns,
+    /// SEC-01 (ADR-132): `fabric key <64 hex>`
+    /// provisions the fabric pre-shared key into the
+    /// persistent object store. No key is compiled
+    /// in; `fabric` without a provisioned key is
+    /// refused by init. Code appends after Dns.
+    FabricKey,
     Unknown,
     Empty,
 }
@@ -153,6 +159,7 @@ impl OperatorCommand {
             Self::TcpClient => 40,
             Self::Dhcp => 41,
             Self::Dns => 42,
+            Self::FabricKey => 43,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -204,6 +211,7 @@ impl OperatorCommand {
             Self::TcpClient => "tcp-client",
             Self::Dhcp => "dhcp",
             Self::Dns => "dns",
+            Self::FabricKey => "fabric-key",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -360,6 +368,20 @@ pub fn dns_name(line: &[u8]) -> Option<&[u8]> {
     Some(name)
 }
 
+/// SEC-01: the 64 lowercase hex digits of a
+/// `fabric key <hex>` provisioning line, exact shape.
+pub fn fabric_key_hex(line: &[u8]) -> Option<&[u8]> {
+    let hex = line.strip_prefix(b"fabric key ".as_slice())?;
+    if hex.len() != 64
+        || !hex
+            .iter()
+            .all(|&byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return None;
+    }
+    Some(hex)
+}
+
 /// Parse one completed console line. Leading/trailing ASCII
 /// spaces are ignored; the command must match exactly
 /// (`spawn` runs the ELF workload, `kill` runs the waiter
@@ -425,6 +447,7 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         _ if ping_target(trimmed).is_some() => OperatorCommand::Ping,
         _ if tcp_target(trimmed).is_some() => OperatorCommand::TcpClient,
         _ if dns_name(trimmed).is_some() => OperatorCommand::Dns,
+        _ if fabric_key_hex(trimmed).is_some() => OperatorCommand::FabricKey,
         _ if note_text(trimmed).is_some() => OperatorCommand::WriteNote,
         _ if fs_put_parts(trimmed).is_some() => OperatorCommand::FsPut,
         _ if fs_name_arg(trimmed, b"fs get ").is_some() => OperatorCommand::FsGet,
