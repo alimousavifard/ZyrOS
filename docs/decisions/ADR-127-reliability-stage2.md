@@ -1,6 +1,6 @@
 # ADR-127: Reliability stage 2 (REL-01..04)
 
-Status: proposed (local; acceptance after exact-commit CI)
+Status: accepted on main `52616f2` (PR #72, exact-commit CI green)
 
 ## Context
 

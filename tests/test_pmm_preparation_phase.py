@@ -9,13 +9,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
+PHASES = ROOT / "src" / "boot" / "orchestrator" / "phases.rs"  # REF-01 ADR-128
 PMM_PREPARATION = ROOT / "src" / "boot" / "orchestrator" / "pmm_preparation.rs"
 BUDDY_REHEARSAL = ROOT / "src" / "boot" / "orchestrator" / "buddy_rehearsal.rs"
 
 
 class PmmPreparationPhaseTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
+        self.orchestrator = (ORCHESTRATOR.read_text(encoding="utf-8") + PHASES.read_text(encoding="utf-8"))
         self.phase = PMM_PREPARATION.read_text(encoding="utf-8")
         self.rehearsal = BUDDY_REHEARSAL.read_text(encoding="utf-8")
 

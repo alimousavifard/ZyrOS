@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKSPACES = (ROOT / "src/boot/workspaces.rs").read_text(encoding="utf-8")
-ORCHESTRATOR = (ROOT / "src/boot/orchestrator/mod.rs").read_text(encoding="utf-8")
+ORCHESTRATOR = ((ROOT / "src/boot/orchestrator/mod.rs").read_text(encoding="utf-8") + (ROOT / "src/boot/orchestrator/phases.rs").read_text(encoding="utf-8"))
 CANDIDATE_PAGE_TABLE = (ROOT / "src/boot/orchestrator/candidate_page_table.rs").read_text(encoding="utf-8")
 WORKFLOW = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 

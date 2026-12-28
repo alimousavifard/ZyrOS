@@ -935,17 +935,29 @@ impl StoreState {
         self.record.seq.checked_add(1)
     }
 
+    /// REF-04 (ADR-128): the single next-record builder.
+    /// Every append path (boot, note, fs put/delete)
+    /// starts here: checked sequence advance, identity,
+    /// boot counter, note and objects preserved verbatim
+    /// from last-good; the caller then mutates only its
+    /// own fields. `None` on sequence exhaustion, so no
+    /// path can wrap to the invalid 0 or mint identity.
+    fn next_record(&self) -> Option<Record> {
+        Some(Record {
+            seq: self.next_seq()?,
+            ..self.record
+        })
+    }
+
     /// The record to append for the boot-counter increment:
     /// sequence and boot counter advance by one, note kept.
     /// `None` when either persisted counter is exhausted
     /// (FIX-STO-01): the caller skips the boot append and
     /// serves the last-good record instead of wrapping.
     pub fn boot_record(&self) -> Option<Record> {
-        Some(Record {
-            seq: self.next_seq()?,
-            boot_count: self.record.boot_count.checked_add(1)?,
-            ..self.record
-        })
+        let mut record = self.next_record()?;
+        record.boot_count = self.record.boot_count.checked_add(1)?;
+        Some(record)
     }
 
     /// Whether the mounted record already carries a node
@@ -978,15 +990,9 @@ impl StoreState {
         if !self.writable() || !note_is_valid(note) {
             return None;
         }
-        let mut record = Record {
-            seq: self.next_seq()?,
-            boot_count: self.record.boot_count,
-            node_id: self.record.node_id,
-            note_len: note.len(),
-            note: [0; NOTE_MAX_BYTES],
-            objects_len: self.record.objects_len,
-            objects: self.record.objects,
-        };
+        let mut record = self.next_record()?;
+        record.note_len = note.len();
+        record.note = [0; NOTE_MAX_BYTES];
         record.note[..note.len()].copy_from_slice(note);
         Some(record)
     }
@@ -1001,7 +1007,7 @@ impl StoreState {
         if !self.writable() {
             return Err(FsError::ReadOnly);
         }
-        let seq = self.next_seq().ok_or(FsError::SequenceExhausted)?;
+        let mut record = self.next_record().ok_or(FsError::SequenceExhausted)?;
         if !object_name_is_valid(name) {
             return Err(FsError::InvalidName);
         }
@@ -1050,12 +1056,9 @@ impl StoreState {
             objects[cursor + 2 + name.len()..end].copy_from_slice(data);
             cursor = end;
         }
-        Ok(Record {
-            seq,
-            objects_len: cursor,
-            objects,
-            ..self.record
-        })
+        record.objects_len = cursor;
+        record.objects = objects;
+        Ok(record)
     }
 
     /// FS-01: the record to append for `fs rm` (delete
@@ -1066,7 +1069,7 @@ impl StoreState {
         if !self.writable() {
             return Err(FsError::ReadOnly);
         }
-        let seq = self.next_seq().ok_or(FsError::SequenceExhausted)?;
+        let mut record = self.next_record().ok_or(FsError::SequenceExhausted)?;
         if !object_name_is_valid(name) {
             return Err(FsError::InvalidName);
         }
@@ -1075,12 +1078,9 @@ impl StoreState {
         }
         let count = self.record.object_count();
         if count == 1 {
-            return Ok(Record {
-                seq,
-                objects_len: 0,
-                objects: [0; OBJECT_REGION_BYTES],
-                ..self.record
-            });
+            record.objects_len = 0;
+            record.objects = [0; OBJECT_REGION_BYTES];
+            return Ok(record);
         }
         let mut objects = [0u8; OBJECT_REGION_BYTES];
         objects[0] = (count - 1) as u8;
@@ -1097,12 +1097,9 @@ impl StoreState {
             objects[cursor + 2 + entry_name.len()..end].copy_from_slice(entry_data);
             cursor = end;
         }
-        Ok(Record {
-            seq,
-            objects_len: cursor,
-            objects,
-            ..self.record
-        })
+        record.objects_len = cursor;
+        record.objects = objects;
+        Ok(record)
     }
 
     /// Commit an appended record after the device write and
@@ -1742,5 +1739,49 @@ mod tests {
         degraded.note_io_failure();
         assert_eq!(degraded.mount_state, MountState::ReadOnly);
         assert!(degraded.format_record(13).is_some());
+    }
+
+    #[test]
+    fn ref05_mixed_ops_preserve_fields_and_refusals_are_transactional() {
+        // REF-05 (ADR-128) behavioral state-transition
+        // test: boot -> note -> fs put -> fs delete ->
+        // note, committing each append and round-tripping
+        // through encode/decode; identity, boot counter
+        // and untouched fields survive every transition,
+        // and a refused op leaves state and seq unchanged.
+        let disk = RamDisk::new();
+        let mut state = StoreState::mount(&scan_slots(&disk.sectors));
+        let boot = state.boot_record_with_identity(0xbeef).unwrap();
+        let identity = boot.node_id;
+        assert_ne!(identity, 0);
+        state.commit_append(boot);
+        let note = state.note_record(b"keep-me").unwrap();
+        assert_eq!(note.seq, 2);
+        state.commit_append(note);
+        let put = state.fs_put_record(b"obj", b"data").unwrap();
+        assert_eq!(put.seq, 3);
+        assert_eq!(put.node_id, identity);
+        assert_eq!(put.boot_count, 1);
+        assert_eq!(put.note_bytes(), b"keep-me");
+        state.commit_append(put);
+        // Refusals are transactional: no seq advance.
+        assert_eq!(
+            state.fs_put_record(b"BAD NAME", b"x"),
+            Err(FsError::InvalidName)
+        );
+        assert_eq!(state.fs_delete_record(b"missing"), Err(FsError::NotFound));
+        assert_eq!(state.record.seq, 3);
+        let delete = state.fs_delete_record(b"obj").unwrap();
+        assert_eq!(delete.seq, 4);
+        assert_eq!(delete.object_count(), 0);
+        assert_eq!(delete.note_bytes(), b"keep-me");
+        let (class, decoded) = decode_sector(&encode_record(&delete));
+        assert_eq!(class, SlotClass::Valid);
+        assert_eq!(decoded, Some(delete));
+        state.commit_append(delete);
+        let note2 = state.note_record(b"second").unwrap();
+        assert_eq!(note2.seq, 5);
+        assert_eq!(note2.node_id, identity);
+        assert_eq!(note2.boot_count, 1);
     }
 }

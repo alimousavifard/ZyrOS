@@ -9,12 +9,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
+PHASES = ROOT / "src" / "boot" / "orchestrator" / "phases.rs"  # REF-01 ADR-128
 REHEARSAL = ROOT / "src" / "boot" / "orchestrator" / "buddy_rehearsal.rs"
 
 
 class BuddyRehearsalPhaseTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
+        self.orchestrator = (ORCHESTRATOR.read_text(encoding="utf-8") + PHASES.read_text(encoding="utf-8"))
         self.phase = REHEARSAL.read_text(encoding="utf-8")
 
     def test_phase_is_registered_and_called_at_the_original_boundary(self) -> None:

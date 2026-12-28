@@ -32,6 +32,17 @@ constants, so the two sides cannot drift. The
 bumps the package version and this document
 together.
 
+## Version numbers (REF-06, ADR-128)
+
+Four distinct numbers; do not conflate them:
+
+| Number | Value | Source of truth |
+|---|---|---|
+| Kernel package | `0.4.1` | root `Cargo.toml` |
+| ABI protocol | v0.20 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
+| `zyros-abi` package | `0.20.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
+| Entry ABI | v1 | `ENTRY_ABI_VERSION` in `crates/zyros-abi/src/numbers.rs` |
+
 ## Compatibility rules
 
 - **Append-only.** Syscall numbers, errno values and

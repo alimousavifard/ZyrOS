@@ -8,7 +8,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 class ApicDiscoveryContractTests(unittest.TestCase):
     def test_module_and_runtime_contract_are_validation_feature_only(self):
         interrupts = (ROOT / "src/arch/x86_64/interrupts.rs").read_text()
-        orchestrator = (ROOT / "src/boot/orchestrator/mod.rs").read_text()
+        orchestrator = ((ROOT / "src/boot/orchestrator/mod.rs").read_text() + (ROOT / "src/boot/orchestrator/phases.rs").read_text())
         self.assertRegex(
             interrupts,
             r'#\[cfg\(feature = "qemu-buddy-page-table-test"\)\]\s*pub mod apic_discovery;',

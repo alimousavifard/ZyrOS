@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
+PHASES = ROOT / "src" / "boot" / "orchestrator" / "phases.rs"  # REF-01 ADR-128
 MACHINE_INVENTORY = (
     ROOT / "src" / "boot" / "orchestrator" / "machine_inventory.rs"
 )
@@ -16,7 +17,7 @@ MACHINE_INVENTORY = (
 
 class MachineInventoryPhaseTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
+        self.orchestrator = (ORCHESTRATOR.read_text(encoding="utf-8") + PHASES.read_text(encoding="utf-8"))
         self.inventory = MACHINE_INVENTORY.read_text(encoding="utf-8")
 
     def test_machine_inventory_module_is_registered_and_called_in_order(self) -> None:

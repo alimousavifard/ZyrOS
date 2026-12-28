@@ -1,4 +1,14 @@
-## Reliability stage 2 — REL-01..04 (ADR-127, proposed)
+## Reliability stage 3 — REF-01..06 (ADR-128, proposed)
+
+Behavior-preserving refactors: orchestrator phases
+split (`mod.rs` 4920 -> 171 lines + `phases.rs`),
+schedpol/unified geometry and snapshot splits via
+`#[path]` re-export, central storage next-record
+builder, behavioral state-transition test, ABI
+version table. Function-size limits remain (see
+ADR-128). Acceptance after exact-commit CI.
+
+## Reliability stage 2 — REL-01..04 (ADR-127, accepted `52616f2`)
 
 Independent agent ack arms, central service registry,
 memory boundary matrix, fabric test stabilization.

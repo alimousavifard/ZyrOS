@@ -9,14 +9,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
+PHASES = ROOT / "src" / "boot" / "orchestrator" / "phases.rs"  # REF-01 ADR-128
 
 
 class CapturedBootStateTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.source = ORCHESTRATOR.read_text(encoding="utf-8")
+        self.source = (ORCHESTRATOR.read_text(encoding="utf-8") + PHASES.read_text(encoding="utf-8"))
 
     def test_captured_state_carries_the_validated_boot_inputs(self) -> None:
-        self.assertIn("struct CapturedBootState {", self.source)
+        self.assertIn("pub(super) struct CapturedBootState {", self.source)
         for field in (
             "workspaces: BootWorkspaces",
             "boot_info: boot::BootInfoSnapshot",
@@ -28,7 +29,7 @@ class CapturedBootStateTests(unittest.TestCase):
 
     def test_post_boot_info_phase_remains_non_inlined_and_typed(self) -> None:
         self.assertIn(
-            "#[inline(never)]\nfn run_after_boot_info(captured_boot_state: CapturedBootState) -> !",
+            "#[inline(never)]\npub(super) fn run_after_boot_info(captured_boot_state: CapturedBootState) -> !",
             self.source,
         )
         self.assertIn(
@@ -49,7 +50,7 @@ class CapturedBootStateTests(unittest.TestCase):
         handoff = self.source.index(
             "let captured_boot_state = CapturedBootState {"
         )
-        call = self.source.index("run_after_boot_info(captured_boot_state)")
+        call = self.source.index("phases::run_after_boot_info(captured_boot_state)")
         self.assertLess(capture, handoff)
         self.assertLess(handoff, call)
         self.assertIn('"post_boot_info_capture"', self.source)

@@ -10,23 +10,24 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
+PHASES = ROOT / "src" / "boot" / "orchestrator" / "phases.rs"  # REF-01 ADR-128
 CANDIDATE_PAGE_TABLE = ROOT / "src" / "boot" / "orchestrator" / "candidate_page_table.rs"
 
 
 class BootPhaseSplitTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.source = ORCHESTRATOR.read_text(encoding="utf-8")
+        cls.source = (ORCHESTRATOR.read_text(encoding="utf-8") + PHASES.read_text(encoding="utf-8"))
         cls.candidate_phase = CANDIDATE_PAGE_TABLE.read_text(encoding="utf-8")
         cls.run_start = cls.source.index("pub(crate) fn run() -> ! {")
         handoff = re.search(
-            r"(?m)^[ \t]*run_after_boot_info\(\s*captured_boot_state\s*\)[ \t]*$",
+            r"(?m)^[ \t]*phases::run_after_boot_info\(\s*captured_boot_state\s*\)[ \t]*$",
             cls.source[cls.run_start :],
         )
         if handoff is None:
             raise AssertionError("typed CapturedBootState handoff call was not found")
         cls.handoff_call = cls.run_start + handoff.start()
-        cls.helper_marker = "#[inline(never)]\nfn run_after_boot_info("
+        cls.helper_marker = "#[inline(never)]\npub(super) fn run_after_boot_info("
         cls.helper_start = cls.source.index(cls.helper_marker)
 
     def test_early_run_frame_does_not_own_late_page_table_pool(self) -> None:

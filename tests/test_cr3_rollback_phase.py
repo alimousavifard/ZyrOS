@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src/boot/orchestrator/mod.rs"
+PHASES = ROOT / "src/boot/orchestrator/phases.rs"  # REF-01 ADR-128
 PHASE = ROOT / "src/boot/orchestrator/cr3_rollback.rs"
 RETENTION = ROOT / "src/boot/orchestrator/cr3_retention_audit.rs"
 TERMINAL = ROOT / "src/boot/orchestrator/terminal_checks.rs"
@@ -17,7 +18,7 @@ METADATA_CHECKER = ROOT / "scripts/check-project-metadata.py"
 
 class Cr3RollbackPhaseTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
+        self.orchestrator = (ORCHESTRATOR.read_text(encoding="utf-8") + PHASES.read_text(encoding="utf-8"))
         self.phase = PHASE.read_text(encoding="utf-8")
         self.retention = RETENTION.read_text(encoding="utf-8")
         self.terminal = TERMINAL.read_text(encoding="utf-8")

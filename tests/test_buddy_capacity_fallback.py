@@ -25,7 +25,7 @@ class BuddyCapacityFallbackTests(unittest.TestCase):
         self.assertIn(".map_err(|_| BuddyBatchPreflightError::Preparation)?", source)
 
     def test_final_fallback_reconstructs_and_probes_the_same_pmm_domain(self) -> None:
-        orchestrator = (ROOT / "src/boot/orchestrator/mod.rs").read_text(encoding="utf-8")
+        orchestrator = ((ROOT / "src/boot/orchestrator/mod.rs").read_text(encoding="utf-8") + (ROOT / "src/boot/orchestrator/phases.rs").read_text(encoding="utf-8"))
         fallback = (
             ROOT / "src/boot/orchestrator/buddy_capacity_fallback.rs"
         ).read_text(encoding="utf-8")
@@ -56,7 +56,7 @@ class BuddyCapacityFallbackTests(unittest.TestCase):
 
     def test_fallback_workspace_is_reserved_and_audited(self) -> None:
         workspaces = (ROOT / "src/boot/workspaces.rs").read_text(encoding="utf-8")
-        orchestrator = (ROOT / "src/boot/orchestrator/mod.rs").read_text(encoding="utf-8")
+        orchestrator = ((ROOT / "src/boot/orchestrator/mod.rs").read_text(encoding="utf-8") + (ROOT / "src/boot/orchestrator/phases.rs").read_text(encoding="utf-8"))
         mapping_inventory = (
             ROOT / "src/boot/orchestrator/critical_mapping_inventory.rs"
         ).read_text(encoding="utf-8")
@@ -73,7 +73,7 @@ class BuddyCapacityFallbackTests(unittest.TestCase):
 
     def test_each_metadata_workspace_has_a_dedicated_qemu_fault_injection(self) -> None:
         cargo = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
-        orchestrator = (ROOT / "src/boot/orchestrator/mod.rs").read_text(encoding="utf-8")
+        orchestrator = ((ROOT / "src/boot/orchestrator/mod.rs").read_text(encoding="utf-8") + (ROOT / "src/boot/orchestrator/phases.rs").read_text(encoding="utf-8"))
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         qemu = (ROOT / "scripts/test-qemu.sh").read_text(encoding="utf-8")
         stack = (ROOT / "scripts/check-stack-telemetry.py").read_text(encoding="utf-8")
@@ -96,7 +96,7 @@ class BuddyCapacityFallbackTests(unittest.TestCase):
         self.assertIn("post_pmm_capacity_fallback", stack)
 
     def test_non_capacity_errors_remain_fail_closed(self) -> None:
-        source = (ROOT / "src/boot/orchestrator/mod.rs").read_text(encoding="utf-8")
+        source = ((ROOT / "src/boot/orchestrator/mod.rs").read_text(encoding="utf-8") + (ROOT / "src/boot/orchestrator/phases.rs").read_text(encoding="utf-8"))
         fallback_module = (
             ROOT / "src/boot/orchestrator/buddy_capacity_fallback.rs"
         ).read_text(encoding="utf-8")
