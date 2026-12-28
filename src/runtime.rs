@@ -578,7 +578,7 @@ pub const BUDDY_DELTA_FRAMES: u64 = ARENA_FRAMES
 /// no net frames are claimed.
 pub const BUDDY_DELTA_ABSENT_FRAMES: u64 = BUDDY_DELTA_FRAMES - NET_DMA_FRAMES;
 /// Operational Buddy delta with the NIC present: no worker
-/// stacks are claimed (104); the arena, retained stack
+/// stacks are claimed; the arena, retained stack
 /// window tables, init and device DMA frames remain (105).
 pub const OPERATIONAL_BUDDY_DELTA_FRAMES: u64 =
     BUDDY_DELTA_FRAMES - WORKERS * STACK_FRAMES_PER_WORKER;
