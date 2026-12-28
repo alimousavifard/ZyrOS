@@ -15,6 +15,10 @@ forced SYN-ACK retransmit, client echo, bounded
 timeout window). No socket API, DHCP, DNS or IPv6.
 Acceptance after exact-commit CI; CI wiring of the
 guest proof needs the manual workflow package.
+TCP grew init text to 4 pages (INIT_FRAMES 14 -> 15,
+buddy delta +1) and netsvc to 8 segment pages
+(frame quota 16 -> 17); serial production proof
+passes with buddy_delta=89.
 
 ## Reliability stage 3 — REF-01..06 (ADR-128, accepted `e41150c`)
 
