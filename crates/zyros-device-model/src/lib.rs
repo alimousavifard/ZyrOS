@@ -503,6 +503,7 @@ pub struct NativeFacts {
 /// fixed order (cpu, ram, blk, com1, lapic, net) so two
 /// boots of the same machine inventory identically apart
 /// from health/detail.
+#[inline(never)]
 pub fn native_inventory(facts: &NativeFacts) -> Inventory {
     let identity = Identity {
         id: facts.node_id,
@@ -935,6 +936,7 @@ impl EvidenceManifest {
     /// integers, length-prefixed strings, explicit
     /// discriminants. Bounded; the static cause/decision
     /// vocabularies fit with wide margin.
+    #[inline(never)]
     fn encode(&self, out: &mut [u8; 384]) -> usize {
         struct Writer<'a> {
             out: &'a mut [u8; 384],
@@ -986,6 +988,7 @@ impl EvidenceManifest {
     /// The manifest with `manifest_hash` computed over
     /// its real contents. Callers build the manifest
     /// with a zero hash and seal it at finalization.
+    #[inline(never)]
     pub fn sealed(mut self) -> Self {
         let mut buffer = [0u8; 384];
         let len = self.encode(&mut buffer);
@@ -1142,6 +1145,7 @@ pub const fn content_hash(bytes: &[u8]) -> [u8; 32] {
 /// write, network and power are denied (no rule, fail
 /// closed). The agent has no ambient authority beyond
 /// restarting a supervised service it diagnosed.
+#[inline(never)]
 pub fn agent_policy() -> Policy {
     let mut policy = Policy::empty(
         AGENT_POLICY_EPOCH,
@@ -1324,6 +1328,10 @@ impl CycleDiagnosis {
 /// operator-stopped services are returned as
 /// `skipped` for audit; only when nothing is allowed
 /// does the first denied diagnosis become primary.
+// #[inline(never)]: keep diagnosis/evidence frames
+// out of the kernel dispatcher/boot call chain
+// (32 KiB bootstrap-stack headroom gate).
+#[inline(never)]
 pub fn diagnose_cycle(
     observations: &[ServiceObservation],
     policy: &Policy,
@@ -1457,6 +1465,7 @@ pub fn diagnose_cycle(
 
 /// Primary diagnosis of one cycle; see
 /// `diagnose_cycle` for the skipped denials.
+#[inline(never)]
 pub fn diagnose(
     observations: &[ServiceObservation],
     policy: &Policy,

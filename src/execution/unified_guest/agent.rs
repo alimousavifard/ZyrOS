@@ -116,6 +116,7 @@ impl AgentState {
     /// state, cause, decision, denial, ticks, policy
     /// and the live counters (dropped includes audit
     /// ring overwrites, so loss is never hidden).
+    #[inline(never)]
     fn manifest(
         &self,
         facts: &TaskFacts,
@@ -152,6 +153,7 @@ impl AgentState {
         .sealed()
     }
 
+    #[inline(never)]
     fn set_result(
         &mut self,
         facts: &TaskFacts,
@@ -186,9 +188,15 @@ fn agent_state() -> &'static mut AgentState {
     unsafe { &mut *AGENT.0.get() }
 }
 
+// FIX-AGT stack gate: agent entry points are
+// #[inline(never)] so their frames stay out of the
+// dispatcher/boot call chain; inlining them dropped
+// bootstrap-stack headroom below the 32 KiB gate in
+// the unified-sched profile.
 /// Build the native inventory from live kernel state.
 /// Shared by the D-01 `device` line and the agent cycle
 /// observation, so both report identical facts.
+#[inline(never)]
 pub(super) fn native_inventory_of(context: &UnifiedContext) -> Inventory {
     let mut services = [(0u64, "", WorkloadState::Idle, 0u64, 0u64); 5];
     for (index, svc) in services.iter_mut().enumerate() {
@@ -235,6 +243,7 @@ pub(super) fn native_inventory_of(context: &UnifiedContext) -> Inventory {
     })
 }
 
+#[inline(never)]
 fn observations(context: &UnifiedContext) -> [ServiceObservation; 5] {
     let mut out = [ServiceObservation {
         id: 0,
@@ -278,6 +287,7 @@ fn observations(context: &UnifiedContext) -> [ServiceObservation; 5] {
     out
 }
 
+#[inline(never)]
 fn record_agent(
     state: &AgentState,
     diagnosis: &Diagnosis,
@@ -345,6 +355,7 @@ fn record_restart_line(action: &str, service: u64, pid: u64, audit: u64, tick: u
 /// `Completed` is recorded only here, on ack/heartbeat
 /// confirmation; timeout and exit-before-confirm fail
 /// closed with real evidence either way.
+#[inline(never)]
 fn finalize_pending(
     state: &mut AgentState,
     pending: PendingConfirmation,
@@ -445,6 +456,7 @@ fn finalize_pending(
 /// window expiring times it out. The service itself
 /// is never killed by the agent; only the task's
 /// recorded outcome fails closed.
+#[inline(never)]
 fn resolve_confirmation(context: &UnifiedContext, now: u64) {
     let state = agent_state();
     let Some(pending) = state.pending else {
@@ -489,6 +501,7 @@ fn resolve_confirmation(context: &UnifiedContext, now: u64) {
 /// resolution runs regardless. A steady primary
 /// diagnosis is neither recorded nor audited again,
 /// but newly skipped denials are audited even then.
+#[inline(never)]
 pub(super) fn agent_check(context: &mut UnifiedContext) {
     if !context.production || context.validation {
         return;
@@ -688,6 +701,7 @@ pub(super) fn agent_check(context: &mut UnifiedContext) {
 /// is not recovery success) and ack consumption is
 /// armed for services that ack their start to init
 /// (net/kill); oksvc confirms by first heartbeat.
+#[inline(never)]
 pub(super) fn agent_note_spawn_committed(service: u64, pid: u64) {
     let state = agent_state();
     if state.expect_ack_service != service || service == 0 {
@@ -732,6 +746,7 @@ pub(super) fn agent_note_spawn_committed(service: u64, pid: u64) {
 /// agent's restart, the task fails with evidence; the
 /// supervisor already marked the service Failed and
 /// the agent budget/cooldown bound any retry.
+#[inline(never)]
 pub(super) fn agent_note_spawn_refused(service: u64) {
     let state = agent_state();
     if state.expect_ack_service != service || service == 0 {
@@ -764,6 +779,7 @@ pub(super) fn agent_note_spawn_refused(service: u64) {
 /// reply. The ack confirms the pending task
 /// (FIX-AGT-03); a late ack after timeout is consumed
 /// and counted dropped.
+#[inline(never)]
 pub(super) fn agent_ack_consume(pid: u64, tag: u8) -> bool {
     let state = agent_state();
     if state.ack_pid == 0 || state.ack_pid != pid || state.ack_tag != tag {
@@ -797,6 +813,7 @@ pub(super) fn agent_ack_consume(pid: u64, tag: u8) -> bool {
 /// task, exactly like a start ack. Periodic beats
 /// after confirmation (or after timeout) are ordinary
 /// heartbeats and change nothing here.
+#[inline(never)]
 pub(super) fn agent_note_heartbeat(service: u64, pid: u64) {
     let state = agent_state();
     let Some(pending) = state.pending else {
@@ -818,6 +835,7 @@ pub(super) fn agent_note_heartbeat(service: u64, pid: u64) {
 /// Format the operator `agent` line into the 256-byte
 /// node frame, including tracked service pids so init
 /// can resync after an agent restart.
+#[inline(never)]
 pub(super) fn format_agent_line(
     context: &UnifiedContext,
     out: &mut [u8; NODE_LINE_BYTES],
