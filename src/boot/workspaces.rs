@@ -32,20 +32,20 @@ impl BootWorkspaceAcquireError {
     }
 }
 
-const MEMORY_RESERVATION_CAPACITY: usize = 1024;
+const MEMORY_RESERVATION_CAPACITY: usize = 8192;
 const PMM_FREE_STORAGE_CAPACITY: usize = 640;
 const PMM_RESTORED_FREE_STORAGE_CAPACITY: usize = 640;
 pub(crate) const PMM_BUDDY_FALLBACK_STORAGE_CAPACITY: usize = 640;
 const ACTIVE_PAGE_TABLE_FRAME_CAPACITY: usize = 128;
 pub(crate) const CRITICAL_TABLE_FRAME_CAPACITY: usize = 512;
 
-const BUDDY_FREE_BLOCK_STORAGE_CAPACITY: usize = 65_536;
-const BUDDY_BITMAP_STORAGE_CAPACITY: usize = 2_048;
+const BUDDY_FREE_BLOCK_STORAGE_CAPACITY: usize = 1_048_576;
+const BUDDY_BITMAP_STORAGE_CAPACITY: usize = 16_384;
 const BUDDY_ZONE_PLAN_CAPACITY: usize = 128;
 const BUDDY_ZONE_CLAIM_WORD_CAPACITY: usize =
     (BUDDY_ZONE_PLAN_CAPACITY + usize::BITS as usize - 1) / usize::BITS as usize;
 pub(crate) const BUDDY_DESCRIPTOR_STORAGE_WORDS: usize = 8_192;
-const CRITICAL_MAPPING_CAPACITY: usize = 1_024;
+const CRITICAL_MAPPING_CAPACITY: usize = 8_192;
 
 #[repr(C, align(4096))]
 struct BuddyDescriptorStorage([MaybeUninit<u64>; BUDDY_DESCRIPTOR_STORAGE_WORDS]);
@@ -102,8 +102,9 @@ const _: () = assert!(
         >= CRITICAL_TABLE_FRAME_TOKEN_STORAGE_BYTES
 );
 
-// The 256 MiB QEMU profile fits these bounded Buddy capacities. Larger maps
-// retain PMM as the active allocator until a dynamic metadata arena exists.
+// MEM-01: these bounded Buddy capacities cover maps up to 4 GiB
+// (1,048,576 frames). Larger maps retain PMM as the active allocator
+// until a dynamic metadata arena exists; see ADR-123.
 #[used]
 #[link_section = ".bss.zyros_buddy_prepared_descriptors"]
 static mut ZYROS_BUDDY_PREPARED_DESCRIPTOR_STORAGE: BuddyDescriptorStorage =

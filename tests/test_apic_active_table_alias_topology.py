@@ -84,7 +84,7 @@ class ActiveTableAliasTopologyDiagnosticTests(unittest.TestCase):
 
     def test_active_table_nx_uses_global_safe_local_invlpg_and_bounded_stack_storage(self):
         source = (ROOT / "src/arch/x86_64/buddy_page_table.rs").read_text()
-        self.assertIn("const MAX_ACTIVE_TABLE_NX_FRAMES: usize = 16;", source)
+        self.assertIn("const MAX_ACTIVE_TABLE_NX_FRAMES: usize = 24;", source)
         start = source.index("fn hhdm_nx_invalidation_plan(")
         end = source.index("fn rollback_hhdm_nx_transaction(", start)
         planner = source[start:end]

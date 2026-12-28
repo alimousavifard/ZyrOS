@@ -10,6 +10,20 @@ accepted only after exact-commit CI passes; see
 
 ## [Unreleased]
 
+### Fixed
+
+- MEM-01 RAM sizes above 256 MiB (ADR-123,
+  implemented locally on `6eeaa58`; exact-commit CI
+  is the acceptance gate): Buddy free-block/bitmap
+  metadata sized for 4 GiB (1,048,576 frames) with
+  coupled reservation and critical-mapping
+  capacities, fixing the `buddy-capacity` runtime
+  skip that left >256 MiB boots without init or
+  console. Guest proof at 64M/256M/512M/4G in
+  `scripts/test_memory_sizes.py`. Above 4 GiB the
+  explicit capacity fallback remains until a
+  dynamic metadata arena exists.
+
 ### Added
 
 - FAB-01 authenticated two-node fabric link

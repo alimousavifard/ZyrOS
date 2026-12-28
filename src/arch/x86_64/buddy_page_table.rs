@@ -39,9 +39,12 @@ const MAX_TABLE_FRAMES: usize = 5;
 const MAX_ACTIVE_TRANSACTION_TABLE_FRAMES: usize = 4;
 const MAX_PHYSICAL_ALIAS_RECORDS: usize = 128;
 // Active page-table NX mutation is deliberately bounded to a small, stack-local
-// transaction. CI #313 observed eleven active table frames; larger roots fail
-// closed instead of consuming unbounded bootstrap-stack space.
-const MAX_ACTIVE_TABLE_NX_FRAMES: usize = 16;
+// transaction. CI #313 observed eleven active table frames; MEM-01 (ADR-123)
+// grew the kernel image BSS by about 15 MiB, which raised the active table
+// count to eighteen. The bound stays at 24: 32 pushed bootstrap-stack
+// headroom below the 32 KiB gate in the unified-sched profile. Larger roots
+// fail closed instead of consuming unbounded bootstrap-stack space.
+const MAX_ACTIVE_TABLE_NX_FRAMES: usize = 24;
 const BUDDY_FREE_BLOCK_SLOTS: usize = 16;
 const TEST_MAPPING_VIRTUAL_ADDRESS: u64 = 0x0000_4000_0000_0000;
 const PRESENT: u64 = 1 << 0;
@@ -2296,7 +2299,7 @@ fn commit_active_table_hhdm_nx_transition(
     );
 
     if active_tables.is_empty() || active_tables.len() > MAX_ACTIVE_TABLE_NX_FRAMES {
-        return Err("active-table NX transaction frame count exceeds the fixed 16-frame bound");
+        return Err("active-table NX transaction frame count exceeds the fixed 24-frame bound");
     }
     if activation::interrupts_enabled() || !paging_build::nx_is_enabled() {
         return Err("active-table NX transaction requires IF=0 and EFER.NXE enabled");

@@ -125,7 +125,7 @@ class RuntimeWorkspaceObservationTests(unittest.TestCase):
             for item in report["cross_profile_workspace_summary"]
         }
         self.assertEqual(summary["buddy-free-blocks"]["max_observed"], 1024)
-        self.assertEqual(summary["buddy-free-blocks"]["capacity"], 65536)
+        self.assertEqual(summary["buddy-free-blocks"]["capacity"], 1048576)
         self.assertEqual(summary["pmm-free"]["max_observed"], 5)
         self.assertEqual(summary["buddy-alias-inventory"]["max_observed"], 2)
         self.assertNotIn("buddy-alias-inventory", report["profiles"][0]["workspaces"])

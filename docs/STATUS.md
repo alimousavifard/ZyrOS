@@ -1,3 +1,28 @@
+## MEM-01 — RAM sizes above 256 MiB (implemented locally on `6eeaa58`)
+
+[ADR-123](decisions/ADR-123-memory-size-support.md)
+documents MEM-01. External review reproduced the
+>256 MiB boot failure (`[RT-SKIP]
+class=buddy-capacity`, no init/console); root cause
+was Buddy metadata sized for exactly 65,536 frames.
+Free-block slots 65,536 -> 1,048,576 and bitmap
+2,048 -> 16,384 words cover 4 GiB; reservation and
+critical-mapping capacities 1,024 -> 8,192 follow
+the larger kernel image (one record/mapping per
+image page). Registry capacities and Python pins
+updated. Supported RAM is 64 MiB to 4 GiB; above
+4 GiB the explicit capacity fallback remains until
+a dynamic metadata arena exists. BSS grows ~15 MiB,
+so 64 MiB boots report 11,759 usable frames.
+Local evidence: reproduced at 512 MiB before the
+fix; `scripts/test_memory_sizes.py` clean at
+64M/256M/512M/4G (health frames 11,759 / 60,911 /
+126,447 / 1,043,948, terminal clean, exit 33);
+Python 851 OK; metadata pass; fmt pass; serial
+production clean. RAM-size proof is local/manual
+until Mimo's manual `ci.yml` package; exact-commit
+CI (34 profiles) is the gate.
+
 ## AGT-01 — first real agent (implemented locally on `9fcaf51`)
 
 [ADR-120](decisions/ADR-120-first-agent.md)

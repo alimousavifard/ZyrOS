@@ -13,7 +13,7 @@
       "lifecycle": "Buddy allocator lifetime; retained while allocator state is active.",
       "criticality": "allocator-critical",
       "review_priority": "P0",
-      "capacity": 65536,
+      "capacity": 1048576,
       "element_size_bytes": 16,
       "optimization_hypothesis": "Validate the 16-byte explicit-occupancy slot representation; consider device-profile-derived metadata budgets only with proven worst-case bounds and the deterministic PMM fallback.",
       "safety_constraints": [
@@ -162,7 +162,7 @@
       "lifecycle": "Reservation registry lifetime; ownership and overlap evidence may be consumed by PMM/Buddy handoff.",
       "criticality": "boot-critical",
       "review_priority": "P1",
-      "capacity": 1024,
+      "capacity": 8192,
       "element_size_bytes": 32,
       "optimization_hypothesis": "Measure peak occupied reservation slots by boot profile and identify duplicate or short-lived reservation classes before changing capacity.",
       "safety_constraints": [
@@ -202,7 +202,7 @@
       "lifecycle": "Boot address-space preparation and activation.",
       "criticality": "boot-critical",
       "review_priority": "P1",
-      "capacity": 1024,
+      "capacity": 8192,
       "element_size_bytes": 16,
       "optimization_hypothesis": "Record actual mapping high-water and identify whether capacity is dominated by duplicate role entries or true unique pages.",
       "safety_constraints": [
@@ -222,7 +222,7 @@
       "lifecycle": "Buddy allocator lifetime.",
       "criticality": "allocator-critical",
       "review_priority": "P1",
-      "capacity": 2048,
+      "capacity": 16384,
       "element_size_bytes": 8,
       "optimization_hypothesis": "Derive the number of tracked bits from the admitted zone/frame count and validate whether the current capacity is intentionally two bits per frame.",
       "safety_constraints": [
@@ -306,7 +306,7 @@
       "lifecycle": "Boot address-space preparation and activation.",
       "criticality": "boot-critical",
       "review_priority": "P1",
-      "capacity": 1024,
+      "capacity": 8192,
       "element_size_bytes": 8,
       "optimization_hypothesis": "Measure peak page count and determine whether this workspace can share a proven non-overlapping lifetime with another boot scratch buffer.",
       "safety_constraints": [
