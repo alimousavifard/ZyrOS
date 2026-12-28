@@ -1,11 +1,11 @@
 # ADR-126: Reliability stage 1 rest — memory-core test compat, storage counter exhaustion, ABI docs sync, CI wiring package (FIX-MEM-01, FIX-STO-01, FIX-CI-01)
 
-Status: FIX-MEM-01 and FIX-STO-01 implemented
-locally; exact-commit CI is the gate. FIX-CI-01 is
-prepared as a manual `ci.yml` package (the GitHub
-App cannot push workflow files) and is not claimed
-CI-wired until Mimo applies it and a run on that
-exact workflow passes.
+Status: accepted. FIX-MEM-01/FIX-STO-01 merged
+`082ef44` (PR #70, exact-commit CI green);
+FIX-CI-01 applied to `ci.yml` in `72735e0` and
+that exact commit's CI run passed with the new
+device-model and guest-proof steps. Released in
+0.4.1.
 
 ## Context
 

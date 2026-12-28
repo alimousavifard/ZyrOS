@@ -1,4 +1,23 @@
-## FIX-MEM-01 / FIX-STO-01 / FIX-CI-01 — reliability stage 1 rest (implemented locally; CI package manual)
+## Release 0.4.1 — reliability and correctness
+
+STO-01 accepted `5ebd780`, FIX-AGT-01..04
+accepted `818bc3c`, FIX-MEM-01/FIX-STO-01
+accepted `082ef44`, FIX-CI-01 applied `72735e0`
+with exact-commit CI green on the new
+device-model and guest-proof steps; kernel
+package version bumped to `0.4.1` for this
+checkpoint. Live QEMU ISO only, not an
+installer; see release notes. Honest limits
+unchanged from 0.4.0: Fabric authentication and
+replay guard only (public test key,
+trust-on-first-use, no encryption, remote
+Observe only); the agent's only action is a
+policy-bounded supervised restart, now confirmed
+by ack/heartbeat before completion; RAM support
+is 64 MiB to 4 GiB; format erases only the 16
+storage slots (no secure erase, no backup).
+
+## FIX-MEM-01 / FIX-STO-01 / FIX-CI-01 — reliability stage 1 rest (accepted `082ef44` / `72735e0`)
 
 [ADR-126](decisions/ADR-126-reliability-stage1-rest.md)
 documents the rest of the v0.4.1 stage-1 fixes:
@@ -10,9 +29,9 @@ classed, never wraps to invalid 0; fs answers
 `-ENOSPC` `class=exhausted`, boot append skipped
 degraded); `zyros-abi` package synced to ABI
 v0.20 (`0.20.0`). FIX-CI-01 device-model + guest
-proof CI wiring is a prepared manual `ci.yml`
-package, not yet applied or claimed. Exact-commit
-CI is the acceptance gate for the code fixes.
+proof CI wiring applied in `72735e0`; exact-commit
+CI green. Accepted on main `082ef44` (PR #70)
+and `72735e0`.
 
 ## FIX-AGT-01..04 — agent reliability (accepted `818bc3c`)
 
@@ -3933,7 +3952,7 @@ result is claimed. Exact-commit CI remains the acceptance authority.
 # ZyrOS engineering status
 
 **Snapshot date:** 2026-12-16
-**Kernel package version:** `0.4.0`
+**Kernel package version:** `0.4.1`
 **Status:** experimental development; no stable or generally usable OS release.
 
 ## 1. Validation snapshot

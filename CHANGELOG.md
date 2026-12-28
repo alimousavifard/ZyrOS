@@ -8,7 +8,9 @@ accepted only after exact-commit CI passes; see
 [docs/STATUS.md](docs/STATUS.md) for the full evidence record and
 [docs/decisions/](docs/decisions/README.md) for architecture decisions.
 
-## [Unreleased]
+## [0.4.1] — Reliability and correctness
+
+Release: <https://github.com/alimousavifard/ZyrOS/releases/tag/v0.4.1>
 
 ### Fixed
 
@@ -23,10 +25,10 @@ accepted only after exact-commit CI passes; see
   `class=exhausted`) instead of wrapping to the
   invalid 0; `zyros-abi` package version and
   description synced to ABI v0.20 (`0.20.0`).
-  FIX-CI-01 (device-model tests + agent/fabric/
-  memory/fs/quota/storage-recovery guest proofs in
-  CI) is prepared as a manual `ci.yml` package;
-  not CI-wired until applied.
+  FIX-CI-01 wires device-model tests + agent/
+  fabric/memory/fs/quota/storage-recovery guest
+  proofs into CI (`72735e0`, exact-commit CI
+  green).
 
 - FIX-AGT-01..04 agent reliability (ADR-125): a
   policy-denied restart candidate no longer blocks
