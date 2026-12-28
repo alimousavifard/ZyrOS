@@ -1,4 +1,22 @@
-## Reliability stage 3 — REF-01..06 (ADR-128, proposed)
+## NET-02 — bounded TCP in netsvc (ADR-129, proposed)
+
+First TCP: operator `tcp` echo listen window
+(port 7779, at most 1024 echoed bytes) and
+`tcp <ipv4>:<port>` client exchange (fixed 32-byte
+pattern, verified echo), both in ring-3 netsvc over
+the kernel frame pipe. Single connection, MSS 512,
+window 1024, in-order only, tracked SYN/data/FIN
+retransmit every 128 ticks, one 3072-tick overall
+deadline, classed result ok/timeout/reset/absent.
+Kernel `src/net.rs` gains the TCP segment codec and
+classed drops; guest proof
+`scripts/test_tcp_guest.py` (raw-Ethernet host peer,
+forced SYN-ACK retransmit, client echo, bounded
+timeout window). No socket API, DHCP, DNS or IPv6.
+Acceptance after exact-commit CI; CI wiring of the
+guest proof needs the manual workflow package.
+
+## Reliability stage 3 — REF-01..06 (ADR-128, accepted `e41150c`)
 
 Behavior-preserving refactors: orchestrator phases
 split (`mod.rs` 4920 -> 171 lines + `phases.rs`),
@@ -6,7 +24,7 @@ schedpol/unified geometry and snapshot splits via
 `#[path]` re-export, central storage next-record
 builder, behavioral state-transition test, ABI
 version table. Function-size limits remain (see
-ADR-128). Acceptance after exact-commit CI.
+ADR-128). Accepted on main `e41150c`.
 
 ## Reliability stage 2 — REL-01..04 (ADR-127, accepted `52616f2`)
 

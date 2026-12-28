@@ -80,6 +80,13 @@ pub enum OperatorCommand {
     /// after Fabric.
     Format,
     FormatConfirm,
+    /// NET-02 (ADR-129): `tcp` opens one bounded
+    /// netsvc TCP echo listen window (port 7779);
+    /// `tcp <a.b.c.d>:<port>` runs one bounded TCP
+    /// client exchange (connect, pattern, verified
+    /// echo, close). Codes append after FormatConfirm.
+    TcpServer,
+    TcpClient,
     Unknown,
     Empty,
 }
@@ -134,6 +141,8 @@ impl OperatorCommand {
             Self::Fabric => 36,
             Self::Format => 37,
             Self::FormatConfirm => 38,
+            Self::TcpServer => 39,
+            Self::TcpClient => 40,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -181,6 +190,8 @@ impl OperatorCommand {
             Self::Fabric => "fabric",
             Self::Format => "format",
             Self::FormatConfirm => "format-confirm",
+            Self::TcpServer => "tcp-server",
+            Self::TcpClient => "tcp-client",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -255,7 +266,12 @@ pub fn fs_name_arg<'a>(line: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
 /// each, no leading zeros unless the octet is exactly `0`,
 /// each at most 255. Takes the already-trimmed line.
 pub fn ping_target(line: &[u8]) -> Option<[u8; 4]> {
-    let rest = line.strip_prefix(b"ping ".as_slice())?;
+    ipv4_target(line.strip_prefix(b"ping ".as_slice())?)
+}
+
+/// Dotted-quad parse shared by `ping` and `tcp`
+/// targets: exact shape, no leading zeros.
+fn ipv4_target(rest: &[u8]) -> Option<[u8; 4]> {
     let mut target = [0u8; 4];
     let mut parts = rest.split(|&byte| byte == b'.');
     for octet in target.iter_mut() {
@@ -280,6 +296,30 @@ pub fn ping_target(line: &[u8]) -> Option<[u8; 4]> {
         return None;
     }
     Some(target)
+}
+
+/// The (IPv4, port) target of a `tcp <a.b.c.d>:<port>`
+/// line (NET-02, ADR-129): exact shape, port 1..=65535
+/// with no leading zeros. Takes the trimmed line.
+pub fn tcp_target(line: &[u8]) -> Option<([u8; 4], u16)> {
+    let rest = line.strip_prefix(b"tcp ".as_slice())?;
+    let split = rest.iter().position(|&byte| byte == b':')?;
+    let (addr, port) = (&rest[..split], &rest[split + 1..]);
+    if port.is_empty()
+        || port.len() > 5
+        || !port.iter().all(|byte| byte.is_ascii_digit())
+        || (port.len() > 1 && port[0] == b'0')
+    {
+        return None;
+    }
+    let mut value = 0u32;
+    for &byte in port {
+        value = value * 10 + u32::from(byte - b'0');
+    }
+    if value == 0 || value > 65535 {
+        return None;
+    }
+    Some((ipv4_target(addr)?, value as u16))
 }
 
 /// Parse one completed console line. Leading/trailing ASCII
@@ -327,6 +367,7 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         b"fabric" => OperatorCommand::Fabric,
         b"format" => OperatorCommand::Format,
         b"format confirm" => OperatorCommand::FormatConfirm,
+        b"tcp" => OperatorCommand::TcpServer,
         b"svc start fault" => svc_command(ServiceControlOp::Start, 1),
         b"svc stop fault" => svc_command(ServiceControlOp::Stop, 1),
         b"svc restart fault" => svc_command(ServiceControlOp::Restart, 1),
@@ -343,6 +384,7 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         b"svc stop kill" => svc_command(ServiceControlOp::Stop, 5),
         b"svc restart kill" => svc_command(ServiceControlOp::Restart, 5),
         _ if ping_target(trimmed).is_some() => OperatorCommand::Ping,
+        _ if tcp_target(trimmed).is_some() => OperatorCommand::TcpClient,
         _ if note_text(trimmed).is_some() => OperatorCommand::WriteNote,
         _ if fs_put_parts(trimmed).is_some() => OperatorCommand::FsPut,
         _ if fs_name_arg(trimmed, b"fs get ").is_some() => OperatorCommand::FsGet,

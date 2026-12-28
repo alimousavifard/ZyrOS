@@ -23,7 +23,13 @@
 //!   op 3 stop -> exit 0; op 5 fabric -> one bounded
 //!   FAB-02 listen window on UDP 7778 (ADR-122),
 //!   reply `[0xe4, accepted, rejected, peer, health,
-//!   drops, timeout, present]`. The timeout byte is the
+//!   drops, timeout, present]`; op 6 tcp-server ->
+//!   one bounded echo connection on port 7779, op 7
+//!   tcp-client -> connect/pattern/verified-echo/
+//!   close to req[2..6]:req[6..8], both reply
+//!   `[0xe5, result, bytes_lo, bytes_hi, rtx, drops,
+//!   timeout, present]` (NET-02, ADR-129). The
+//!   timeout byte is the
 //!   NET-01 append (0, or 1 when the overall deadline
 //!   expired: the ETIMEDOUT class);
 //! - inbound ARP/ICMP echo requests addressed to the
@@ -850,6 +856,596 @@ fn op_status() {
     send_ipc();
 }
 
+/// NET-02 (ADR-129): bounded TCP in netsvc. One
+/// connection per operator window, in the ring-3
+/// service like the rest of the stack: the kernel
+/// still owns only the device/DMA frame pipe.
+/// Profile: MSS 512, window 1024, no options beyond
+/// MSS on SYN, no SACK/timestamps/window scaling,
+/// in-order delivery only (out-of-order data is
+/// dropped with a duplicate ACK, never buffered),
+/// one tracked unacked segment retransmitted every
+/// 128 ticks inside one overall 3072-tick deadline.
+/// Server echoes at most 1024 bytes; client sends a
+/// fixed 32-byte pattern and verifies the echo.
+const TCP_PORT: u16 = 7779;
+const TCP_TOTAL_TICKS: u64 = 3072;
+const TCP_RTX_TICKS: u64 = 128;
+const TCP_MSS: usize = 512;
+const TCP_WINDOW: u16 = 1024;
+const TCP_MAX_ECHO: usize = 1024;
+const TCP_FLAG_FIN: u8 = 0x01;
+const TCP_FLAG_SYN: u8 = 0x02;
+const TCP_FLAG_RST: u8 = 0x04;
+const TCP_FLAG_PSH: u8 = 0x08;
+const TCP_FLAG_ACK: u8 = 0x10;
+const TCP_CLIENT_PATTERN: &[u8; 32] = b"ZYROS-TCP-ECHO-0123456789abcdef!";
+/// Result classes in the 0xe5 reply.
+const TCP_RESULT_OK: u8 = 0;
+const TCP_RESULT_TIMEOUT: u8 = 1;
+const TCP_RESULT_RESET: u8 = 2;
+const TCP_RESULT_ABSENT: u8 = 3;
+
+static mut TCP_TX: [u8; TCP_MSS] = [0; TCP_MSS];
+static mut TCP_RX: [u8; TCP_MSS] = [0; TCP_MSS];
+
+fn tcp_tx() -> &'static mut [u8; TCP_MSS] {
+    // SAFETY: single-threaded service statics.
+    unsafe { &mut *addr_of_mut!(TCP_TX) }
+}
+
+fn tcp_rx() -> &'static mut [u8; TCP_MSS] {
+    // SAFETY: single-threaded service statics.
+    unsafe { &mut *addr_of_mut!(TCP_RX) }
+}
+
+fn tick_now() -> u64 {
+    sdk::net_info(zyros_abi::NET_INFO_TICK).unwrap_or(0)
+}
+
+/// Wrapping sequence comparison (serial arithmetic).
+fn seq_lt(a: u32, b: u32) -> bool {
+    (a.wrapping_sub(b) as i32) < 0
+}
+
+fn seq_le(a: u32, b: u32) -> bool {
+    a == b || seq_lt(a, b)
+}
+
+struct TcpSeg {
+    src_mac: [u8; 6],
+    src_ip: [u8; 4],
+    src_port: u16,
+    dst_port: u16,
+    seq: u32,
+    ack: u32,
+    flags: u8,
+    payload_len: usize,
+}
+
+/// Validate one inbound TCP segment addressed to us
+/// (ethernet/IPv4 shape, protocol 6, both checksums,
+/// header offset, flag profile, nonzero ports).
+/// Payload up to TCP_MSS is copied to TCP_RX; a
+/// longer payload reports its length without copying
+/// (the caller drops it with a duplicate ACK: the
+/// advertised MSS bounds conforming peers).
+fn parse_tcp(len: usize) -> Option<TcpSeg> {
+    let f = frame();
+    if len < 54
+        || f[12..14] != [0x08, 0x00]
+        || f[0..6] != mac()
+        || f[6] & 1 != 0
+        || f[6..12] == mac()
+        || f[14] != 0x45
+        || f[23] != 6
+        || f[30..34] != OUR_IP
+        || f[26] == 0
+        || f[26] >= 224
+        || f[26..30] == OUR_IP
+    {
+        return None;
+    }
+    let ip_total = usize::from(u16::from_be_bytes([f[16], f[17]]));
+    if ip_total < 40 || 14 + ip_total > len || checksum(&f[14..34]) != 0 {
+        return None;
+    }
+    let seg = &f[34..14 + ip_total];
+    let header_len = usize::from(seg[12] >> 4) * 4;
+    let flags = seg[13];
+    if header_len < 20
+        || header_len > seg.len()
+        || seg[12] & 0x0e != 0
+        || flags & 0xe0 != 0
+        || (flags & TCP_FLAG_SYN != 0 && flags & TCP_FLAG_FIN != 0)
+        || seg[0..2] == [0, 0]
+        || seg[2..4] == [0, 0]
+    {
+        return None;
+    }
+    let mut pseudo = [0u8; 12];
+    pseudo[0..4].copy_from_slice(&f[26..30]);
+    pseudo[4..8].copy_from_slice(&f[30..34]);
+    pseudo[9] = 6;
+    pseudo[10..12].copy_from_slice(&(seg.len() as u16).to_be_bytes());
+    if seg[16..18] == [0, 0] || checksum2(&pseudo, seg) != 0 {
+        return None;
+    }
+    let payload_len = seg.len() - header_len;
+    if payload_len <= TCP_MSS {
+        tcp_rx()[..payload_len].copy_from_slice(&seg[header_len..]);
+    }
+    Some(TcpSeg {
+        src_mac: f[6..12].try_into().unwrap(),
+        src_ip: f[26..30].try_into().unwrap(),
+        src_port: u16::from_be_bytes([seg[0], seg[1]]),
+        dst_port: u16::from_be_bytes([seg[2], seg[3]]),
+        seq: u32::from_be_bytes([seg[4], seg[5], seg[6], seg[7]]),
+        ack: u32::from_be_bytes([seg[8], seg[9], seg[10], seg[11]]),
+        flags,
+        payload_len,
+    })
+}
+
+/// One bounded TCP connection (server or client).
+struct TcpConn {
+    peer_mac: [u8; 6],
+    peer_ip: [u8; 4],
+    peer_port: u16,
+    local_port: u16,
+    snd_una: u32,
+    snd_nxt: u32,
+    rcv_nxt: u32,
+    /// Tracked unacked segment for retransmit.
+    unacked_flags: u8,
+    unacked_seq: u32,
+    unacked_len: usize,
+    unacked_end: u32,
+    last_send_tick: u64,
+    rtx: u64,
+}
+
+impl TcpConn {
+    fn new(peer_mac: [u8; 6], peer_ip: [u8; 4], peer_port: u16, local_port: u16) -> Self {
+        Self {
+            peer_mac,
+            peer_ip,
+            peer_port,
+            local_port,
+            snd_una: 0,
+            snd_nxt: 0,
+            rcv_nxt: 0,
+            unacked_flags: 0,
+            unacked_seq: 0,
+            unacked_len: 0,
+            unacked_end: 0,
+            last_send_tick: 0,
+            rtx: 0,
+        }
+    }
+
+    /// Build and send one segment; payload bytes come
+    /// from `payload` (at most TCP_MSS).
+    fn send_seg(&mut self, flags: u8, seq: u32, payload: &[u8]) {
+        let syn = flags & TCP_FLAG_SYN != 0;
+        let header_len = if syn { 24 } else { 20 };
+        let total = 14 + 20 + header_len + payload.len();
+        let f = frame();
+        f[..total].fill(0);
+        f[0..6].copy_from_slice(&self.peer_mac);
+        f[6..12].copy_from_slice(&mac());
+        f[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+        f[14] = 0x45;
+        f[16..18].copy_from_slice(&((20 + header_len + payload.len()) as u16).to_be_bytes());
+        f[18..20].copy_from_slice(&0x5a04u16.to_be_bytes());
+        f[22] = 64;
+        f[23] = 6;
+        f[26..30].copy_from_slice(&OUR_IP);
+        f[30..34].copy_from_slice(&self.peer_ip);
+        put_checksum(f, 24, 14, 20);
+        f[34..36].copy_from_slice(&self.local_port.to_be_bytes());
+        f[36..38].copy_from_slice(&self.peer_port.to_be_bytes());
+        f[38..42].copy_from_slice(&seq.to_be_bytes());
+        let ack = if flags & TCP_FLAG_ACK != 0 {
+            self.rcv_nxt
+        } else {
+            0
+        };
+        f[42..46].copy_from_slice(&ack.to_be_bytes());
+        f[46] = ((header_len / 4) as u8) << 4;
+        f[47] = flags;
+        f[48..50].copy_from_slice(&TCP_WINDOW.to_be_bytes());
+        if syn {
+            f[54] = 2;
+            f[55] = 4;
+            f[56..58].copy_from_slice(&(TCP_MSS as u16).to_be_bytes());
+        }
+        f[34 + header_len..total].copy_from_slice(payload);
+        let mut pseudo = [0u8; 12];
+        pseudo[0..4].copy_from_slice(&OUR_IP);
+        pseudo[4..8].copy_from_slice(&self.peer_ip);
+        pseudo[9] = 6;
+        pseudo[10..12].copy_from_slice(&((header_len + payload.len()) as u16).to_be_bytes());
+        let mut value = checksum2(&pseudo, &frame()[34..total]);
+        if value == 0 {
+            value = 0xffff;
+        }
+        frame()[50..52].copy_from_slice(&value.to_be_bytes());
+        send_frame(total);
+        self.last_send_tick = tick_now();
+    }
+
+    /// Send a segment that must be retransmitted until
+    /// ACKed (SYN, data, FIN): payload is staged in
+    /// TCP_TX and snd_nxt advances past it.
+    fn send_tracked(&mut self, flags: u8, payload: &[u8]) {
+        tcp_tx()[..payload.len()].copy_from_slice(payload);
+        let seq = self.snd_nxt;
+        let staged: &[u8] = &tcp_tx()[..payload.len()];
+        // Copy out of the static before send_seg borrows
+        // the frame buffer (distinct statics, but keep
+        // the borrow simple and bounded).
+        let mut buf = [0u8; TCP_MSS];
+        buf[..payload.len()].copy_from_slice(staged);
+        self.send_seg(flags, seq, &buf[..payload.len()]);
+        let span = payload.len() as u32
+            + u32::from(flags & TCP_FLAG_SYN != 0)
+            + u32::from(flags & TCP_FLAG_FIN != 0);
+        self.snd_nxt = seq.wrapping_add(span);
+        self.unacked_flags = flags;
+        self.unacked_seq = seq;
+        self.unacked_len = payload.len();
+        self.unacked_end = self.snd_nxt;
+    }
+
+    fn send_ack(&mut self) {
+        let seq = self.snd_nxt;
+        self.send_seg(TCP_FLAG_ACK, seq, &[]);
+    }
+
+    fn send_rst(&mut self, seq: u32) {
+        self.send_seg(TCP_FLAG_RST | TCP_FLAG_ACK, seq, &[]);
+    }
+
+    /// Process an ACK field; true when it newly
+    /// acknowledges tracked data.
+    fn note_ack(&mut self, seg: &TcpSeg) -> bool {
+        if seg.flags & TCP_FLAG_ACK == 0 {
+            return false;
+        }
+        if seq_lt(self.snd_una, seg.ack) && seq_le(seg.ack, self.snd_nxt) {
+            self.snd_una = seg.ack;
+            if self.unacked_flags != 0 && seq_le(self.unacked_end, seg.ack) {
+                self.unacked_flags = 0;
+                self.unacked_len = 0;
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    fn retransmit_if_due(&mut self) {
+        if self.unacked_flags == 0 {
+            return;
+        }
+        if tick_now().saturating_sub(self.last_send_tick) < TCP_RTX_TICKS {
+            return;
+        }
+        let mut buf = [0u8; TCP_MSS];
+        buf[..self.unacked_len].copy_from_slice(&tcp_tx()[..self.unacked_len]);
+        let (flags, seq, len) = (self.unacked_flags, self.unacked_seq, self.unacked_len);
+        self.send_seg(flags, seq, &buf[..len]);
+        self.rtx += 1;
+    }
+
+    fn matches(&self, seg: &TcpSeg) -> bool {
+        seg.src_ip == self.peer_ip
+            && seg.src_port == self.peer_port
+            && seg.dst_port == self.local_port
+    }
+}
+
+/// Wait for the next TCP segment for `conn` (or any
+/// segment when `conn` is None, the listen phase),
+/// answering ARP/ICMP meanwhile and retransmitting
+/// the tracked segment on schedule. None on overall
+/// deadline expiry.
+fn tcp_wait(deadline: &Deadline, conn: Option<&mut TcpConn>) -> Option<TcpSeg> {
+    let mut conn = conn;
+    loop {
+        if let Some(c) = conn.as_deref_mut() {
+            c.retransmit_if_due();
+        }
+        match deadline.recv(64) {
+            Wait::Frame(len) => match parse_tcp(len) {
+                Some(seg) => {
+                    let wanted = match conn.as_deref() {
+                        Some(c) => c.matches(&seg),
+                        None => seg.dst_port == TCP_PORT,
+                    };
+                    if wanted {
+                        return Some(seg);
+                    }
+                    note_drop();
+                }
+                None => handle_inbound(len),
+            },
+            Wait::Again => {}
+            Wait::Timeout => return None,
+        }
+    }
+}
+
+fn tcp_reply(result: u8, bytes: usize, rtx: u64, drops_start: u64, timeout: u8) {
+    let msg = ipc();
+    msg[0] = 0xe5;
+    msg[1] = result;
+    msg[2] = (bytes & 0xff) as u8;
+    msg[3] = (bytes >> 8) as u8;
+    msg[4] = rtx.min(255) as u8;
+    msg[5] = (drops() - drops_start) as u8;
+    msg[6] = timeout;
+    msg[7] = u8::from(present());
+    send_ipc();
+}
+
+/// NET-02 server window: accept one connection on
+/// TCP_PORT, echo in-order data (at most
+/// TCP_MAX_ECHO bytes), close on peer FIN. The
+/// overall deadline bounds listen + connection; a
+/// close whose final ACK never arrives still counts
+/// as success once the echo was ACKed (grace), which
+/// the reply timeout byte does not hide: result=0
+/// with the echoed byte count is the claim.
+fn op_tcp_server() {
+    let drops_start = drops();
+    if !present() {
+        tcp_reply(TCP_RESULT_ABSENT, 0, 0, drops_start, 0);
+        return;
+    }
+    let deadline = Deadline::start(TCP_TOTAL_TICKS);
+    // Listen phase: first SYN wins; anything else to
+    // the port is reset (bounded, classed).
+    let syn = loop {
+        match tcp_wait(&deadline, None) {
+            Some(seg) => {
+                if seg.flags & TCP_FLAG_SYN != 0
+                    && seg.flags & TCP_FLAG_ACK == 0
+                    && seg.payload_len == 0
+                {
+                    break seg;
+                }
+                let mut rst = TcpConn::new(seg.src_mac, seg.src_ip, seg.src_port, TCP_PORT);
+                rst.rcv_nxt = seg.seq.wrapping_add(1);
+                rst.send_rst(seg.ack);
+            }
+            None => {
+                tcp_reply(TCP_RESULT_TIMEOUT, 0, 0, drops_start, 1);
+                return;
+            }
+        }
+    };
+    let isn = (tick_now() as u32) ^ 0x5a02_0000;
+    let mut conn = TcpConn::new(syn.src_mac, syn.src_ip, syn.src_port, TCP_PORT);
+    conn.snd_una = isn;
+    conn.snd_nxt = isn;
+    conn.rcv_nxt = syn.seq.wrapping_add(1);
+    conn.send_tracked(TCP_FLAG_SYN | TCP_FLAG_ACK, &[]);
+    let mut echoed = 0usize;
+    let mut established = false;
+    let mut closing = false;
+    let mut peer_fin = false;
+    let mut close_grace_end = u64::MAX;
+    let result = loop {
+        if closing && tick_now() >= close_grace_end {
+            break TCP_RESULT_OK;
+        }
+        let Some(seg) = tcp_wait(&deadline, Some(&mut conn)) else {
+            break if closing {
+                TCP_RESULT_OK
+            } else {
+                TCP_RESULT_TIMEOUT
+            };
+        };
+        if seg.flags & TCP_FLAG_RST != 0 {
+            break TCP_RESULT_RESET;
+        }
+        conn.note_ack(&seg);
+        if conn.snd_una == isn.wrapping_add(1) {
+            established = true;
+        }
+        if closing {
+            if conn.unacked_flags == 0 {
+                break TCP_RESULT_OK;
+            }
+            continue;
+        }
+        // Retransmitted SYN (our SYN-ACK was lost):
+        // resend it; the tracked segment is the SYN-ACK
+        // until the handshake ACK clears it.
+        if seg.flags & TCP_FLAG_SYN != 0 && seg.seq.wrapping_add(1) == conn.rcv_nxt {
+            if conn.unacked_flags & TCP_FLAG_SYN != 0 {
+                conn.last_send_tick = 0;
+                conn.retransmit_if_due();
+            }
+            continue;
+        }
+        let mut progressed = false;
+        if seg.payload_len > 0 {
+            if established
+                && seg.seq == conn.rcv_nxt
+                && seg.payload_len <= TCP_MSS
+                && conn.unacked_flags == 0
+            {
+                if echoed + seg.payload_len > TCP_MAX_ECHO {
+                    conn.send_rst(conn.snd_nxt);
+                    break TCP_RESULT_RESET;
+                }
+                let mut buf = [0u8; TCP_MSS];
+                buf[..seg.payload_len].copy_from_slice(&tcp_rx()[..seg.payload_len]);
+                conn.rcv_nxt = conn.rcv_nxt.wrapping_add(seg.payload_len as u32);
+                echoed += seg.payload_len;
+                conn.send_tracked(TCP_FLAG_ACK | TCP_FLAG_PSH, &buf[..seg.payload_len]);
+                progressed = true;
+            } else {
+                // Duplicate, out-of-order, oversize or
+                // unacked-echo backpressure: duplicate
+                // ACK of the in-order point; the peer
+                // retransmits what we still need.
+                conn.send_ack();
+                continue;
+            }
+        }
+        if seg.flags & TCP_FLAG_FIN != 0
+            && seg.seq.wrapping_add(seg.payload_len as u32) == conn.rcv_nxt
+            && !peer_fin
+        {
+            conn.rcv_nxt = conn.rcv_nxt.wrapping_add(1);
+            peer_fin = true;
+            progressed = true;
+        }
+        // Send our FIN only once the tracked echo is
+        // ACKed, so retransmit never loses echo bytes
+        // behind the FIN.
+        if peer_fin && !closing && conn.unacked_flags == 0 {
+            conn.send_tracked(TCP_FLAG_ACK | TCP_FLAG_FIN, &[]);
+            closing = true;
+            close_grace_end = tick_now().saturating_add(512);
+            progressed = true;
+        } else if peer_fin && !closing {
+            conn.send_ack();
+        }
+        if !progressed && seg.payload_len == 0 && seg.flags & TCP_FLAG_FIN == 0 {
+            // Pure ACK / window update: nothing to send.
+        }
+    };
+    let timeout = u8::from(result == TCP_RESULT_TIMEOUT);
+    tcp_reply(result, echoed, conn.rtx, drops_start, timeout);
+}
+
+/// NET-02 client exchange: ARP the next hop (target
+/// on-subnet, else the slirp gateway), connect,
+/// send the fixed pattern, verify the exact echo,
+/// close. Every phase shares the overall deadline;
+/// SYN/data/FIN retransmit on schedule.
+fn op_tcp_client(target: [u8; 4], port: u16) {
+    let drops_start = drops();
+    if !present() || port == 0 {
+        tcp_reply(TCP_RESULT_ABSENT, 0, 0, drops_start, 0);
+        return;
+    }
+    let deadline = Deadline::start(TCP_TOTAL_TICKS);
+    let hop = if target[..3] == OUR_IP[..3] {
+        target
+    } else {
+        [10, 0, 2, 2]
+    };
+    // ARP resolve the next hop (single-entry cache).
+    // SAFETY: single-threaded service statics.
+    let cached = unsafe { *addr_of_mut!(CACHE_VALID) && *addr_of_mut!(CACHE_IP) == hop };
+    if !cached {
+        let mut resolved = false;
+        'arp: loop {
+            build_arp(1, [0xff; 6], [0; 6], hop);
+            send_frame(60);
+            loop {
+                match deadline.recv(PING_WAIT_CAP) {
+                    Wait::Frame(len) => {
+                        if handle_arp_reply(len, hop) {
+                            resolved = true;
+                            break 'arp;
+                        }
+                        handle_inbound(len);
+                    }
+                    Wait::Again => continue 'arp,
+                    Wait::Timeout => break 'arp,
+                }
+            }
+        }
+        if !resolved {
+            tcp_reply(TCP_RESULT_TIMEOUT, 0, 0, drops_start, 1);
+            return;
+        }
+    }
+    // SAFETY: single-threaded service statics.
+    let peer_mac = unsafe { *addr_of_mut!(CACHE_MAC) };
+    let isn = (tick_now() as u32) ^ 0x5a04_0000;
+    let mut conn = TcpConn::new(peer_mac, target, port, 49152);
+    conn.snd_una = isn;
+    conn.snd_nxt = isn;
+    conn.send_tracked(TCP_FLAG_SYN, &[]);
+    let mut verified = 0usize;
+    let mut phase = 0u8; // 0 handshake, 1 echo, 2 closing
+    let mut close_grace_end = u64::MAX;
+    let result = loop {
+        if phase == 2 && tick_now() >= close_grace_end {
+            break TCP_RESULT_OK;
+        }
+        let Some(seg) = tcp_wait(&deadline, Some(&mut conn)) else {
+            break if phase == 2 {
+                TCP_RESULT_OK
+            } else {
+                TCP_RESULT_TIMEOUT
+            };
+        };
+        if seg.flags & TCP_FLAG_RST != 0 {
+            break TCP_RESULT_RESET;
+        }
+        match phase {
+            0 => {
+                if seg.flags & TCP_FLAG_SYN != 0
+                    && seg.flags & TCP_FLAG_ACK != 0
+                    && seg.ack == isn.wrapping_add(1)
+                {
+                    conn.note_ack(&seg);
+                    conn.rcv_nxt = seg.seq.wrapping_add(1);
+                    conn.send_ack();
+                    conn.send_tracked(TCP_FLAG_ACK | TCP_FLAG_PSH, TCP_CLIENT_PATTERN);
+                    phase = 1;
+                }
+            }
+            1 => {
+                conn.note_ack(&seg);
+                if seg.payload_len > 0 {
+                    if seg.seq == conn.rcv_nxt && seg.payload_len <= TCP_MSS {
+                        let take = seg.payload_len.min(TCP_CLIENT_PATTERN.len() - verified);
+                        if tcp_rx()[..take] != TCP_CLIENT_PATTERN[verified..verified + take] {
+                            conn.send_rst(conn.snd_nxt);
+                            break TCP_RESULT_RESET;
+                        }
+                        verified += take;
+                        conn.rcv_nxt = conn.rcv_nxt.wrapping_add(seg.payload_len as u32);
+                        if verified == TCP_CLIENT_PATTERN.len() {
+                            conn.send_tracked(TCP_FLAG_ACK | TCP_FLAG_FIN, &[]);
+                            phase = 2;
+                            close_grace_end = tick_now().saturating_add(512);
+                        } else {
+                            conn.send_ack();
+                        }
+                    } else {
+                        conn.send_ack();
+                    }
+                }
+            }
+            _ => {
+                conn.note_ack(&seg);
+                if seg.flags & TCP_FLAG_FIN != 0 && seg.seq == conn.rcv_nxt {
+                    conn.rcv_nxt = conn.rcv_nxt.wrapping_add(1);
+                    conn.send_ack();
+                    break TCP_RESULT_OK;
+                }
+                if conn.unacked_flags == 0 && verified == TCP_CLIENT_PATTERN.len() {
+                    // Our FIN is ACKed; peer FIN may still
+                    // come inside the grace window.
+                }
+            }
+        }
+    };
+    let timeout = u8::from(result == TCP_RESULT_TIMEOUT);
+    tcp_reply(result, verified, conn.rtx, drops_start, timeout);
+}
+
 #[no_mangle]
 pub extern "C" fn _start(pid: u64, magic: u64) -> ! {
     if !sdk::verify_entry(pid, magic) || sdk::getpid() != pid {
@@ -902,6 +1498,11 @@ pub extern "C" fn _start(pid: u64, magic: u64) -> ! {
             3 => sdk::exit(0),
             4 => op_udp(),
             5 => op_fabric(),
+            6 => op_tcp_server(),
+            7 => op_tcp_client(
+                req[2..6].try_into().unwrap(),
+                u16::from_be_bytes([req[6], req[7]]),
+            ),
             _ => sdk::exit(95),
         }
     }
