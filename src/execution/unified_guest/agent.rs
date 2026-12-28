@@ -26,12 +26,23 @@
 //! `AwaitingConfirmation`, timeout/exit fails closed;
 //! evidence manifests seal the real operation fields
 //! and counters, never a constant outcome string.
+//!
+//! INT-01 (ADR-131): every new diagnosis is planned
+//! through the Intelligence Core (goal -> bounded
+//! registry-tool plan -> atomic policy preflight)
+//! before execution, and outcomes are recorded in
+//! bounded episodic memory. A restart remedy that
+//! already failed for the same service+cause is
+//! escalated to the operator, never repeated.
 
 use super::*;
 use core::cell::UnsafeCell;
+use zyros_device_model::intelligence::{
+    authorize_plan, plan_for, AgentMemory, MemoryKind, Plan, PlanDecision, TOOL_REGISTRY,
+};
 use zyros_device_model::{
     agent_policy, diagnose_cycle, native_inventory, AgentAction, AuditKind, AuditLog,
-    ConfirmationOutcome, DenialProvenance, Diagnosis, DiagnosisKey, EvidenceManifest,
+    ConfirmationOutcome, DenialProvenance, DenialReason, Diagnosis, DiagnosisKey, EvidenceManifest,
     ExecutionResult, HealthState, Inventory, NativeFacts, PendingConfirmation, ServiceObservation,
     TaskState, WorkloadState, AGENT_CYCLE_TICKS, MAX_AUDIT_EVENTS, MAX_SKIPPED_DIAGNOSES,
 };
@@ -93,6 +104,9 @@ struct AgentState {
     /// Spawn committed, health not yet confirmed.
     pending: Option<PendingConfirmation>,
     pending_run_id: u64,
+    /// INT-01 episodic memory and latest plan.
+    memory: AgentMemory,
+    last_plan: Option<Plan>,
 }
 
 impl AgentState {
@@ -117,6 +131,8 @@ impl AgentState {
             queued_task: None,
             pending: None,
             pending_run_id: 0,
+            memory: AgentMemory::new(),
+            last_plan: None,
         }
     }
 
@@ -324,6 +340,16 @@ fn record_agent(
         serial::write_str(" policy_epoch=");
         serial::write_dec_u64(denial.policy_epoch);
     }
+    if let Some(plan) = state.last_plan {
+        serial::write_str(" plan=");
+        serial::write_str(plan.decision.as_str());
+        serial::write_str("/");
+        serial::write_dec_u64(plan.step_count as u64);
+        serial::write_str(" why=");
+        serial::write_str(plan.rationale.as_str());
+        serial::write_str(" mem=");
+        serial::write_dec_u64(state.memory.written);
+    }
     serial::write_str(" detail=");
     serial::write_str(detail);
     serial::write_str(" audit=");
@@ -386,6 +412,15 @@ fn finalize_pending(
         },
         started_tick: pending.queued_tick,
     };
+    state.memory.record(
+        now,
+        match outcome {
+            ConfirmationOutcome::Confirmed => MemoryKind::RestartConfirmed,
+            _ => MemoryKind::RestartFailed,
+        },
+        pending.service_id,
+        pending.cause,
+    );
     match outcome {
         ConfirmationOutcome::Confirmed => {
             state.set_result(
@@ -589,6 +624,12 @@ pub(super) fn agent_check(context: &mut UnifiedContext) {
         }
     }
     let diagnosis = cycle.primary;
+    // INT-01: plan before acting. The plan is a pure
+    // function of diagnosis + episodic memory; the
+    // restart branch below executes only an authorized
+    // Execute plan and escalates a failed remedy.
+    let plan = plan_for(&diagnosis, &state.memory);
+    state.last_plan = Some(plan);
     let key = diagnosis.key();
     if state.last_key == Some(key) {
         return;
@@ -607,6 +648,12 @@ pub(super) fn agent_check(context: &mut UnifiedContext) {
             }
         }
         AgentAction::Denied(denial) => {
+            state.memory.record(
+                now,
+                MemoryKind::Denied,
+                diagnosis.service_id,
+                diagnosis.cause,
+            );
             state.denials += 1;
             state.audit.push(
                 now,
@@ -646,6 +693,72 @@ pub(super) fn agent_check(context: &mut UnifiedContext) {
         }
         AgentAction::Restart => {
             let id = diagnosis.service_id;
+            // INT-01 gate: escalate a remedy memory shows
+            // already failed, and atomically preflight
+            // every plan step against policy before the
+            // side effect. Either refusal is a recorded
+            // denial with provenance, never a restart.
+            let gate_denial = if plan.decision == PlanDecision::Escalated {
+                Some(DenialProvenance {
+                    reason: DenialReason::RemedyFailed,
+                    capability: zyros_device_model::Capability::ServiceControl,
+                    policy_epoch: policy.epoch,
+                    policy_hash: policy.hash,
+                    presented_epoch: zyros_device_model::AGENT_POLICY_EPOCH,
+                })
+            } else {
+                authorize_plan(&plan, &policy).err()
+            };
+            if let Some(denial) = gate_denial {
+                state.memory.record(
+                    now,
+                    if denial.reason == DenialReason::RemedyFailed {
+                        MemoryKind::Escalated
+                    } else {
+                        MemoryKind::Denied
+                    },
+                    id,
+                    diagnosis.cause,
+                );
+                state.denials += 1;
+                state
+                    .audit
+                    .push(now, AuditKind::PolicyDenied, id, Some(denial));
+                let task_id = state.next_task_id;
+                state.next_task_id += 1;
+                let facts = TaskFacts {
+                    task_id,
+                    run_id: state.cycles,
+                    diagnosis,
+                    started_tick: now,
+                };
+                state.set_result(
+                    &facts,
+                    TaskState::Denied,
+                    -1,
+                    Some(denial),
+                    0,
+                    diagnosis.state,
+                    if denial.reason == DenialReason::RemedyFailed {
+                        "escalated-remedy-failed"
+                    } else {
+                        "plan-denied"
+                    },
+                    now,
+                );
+                record_agent(
+                    state,
+                    &diagnosis,
+                    node_health,
+                    if denial.reason == DenialReason::RemedyFailed {
+                        "escalated"
+                    } else {
+                        "plan-denied"
+                    },
+                    now,
+                );
+                return;
+            }
             let def = Supervisor::def(id).unwrap_or_else(|| fail("agent-def", id));
             match context.supervisor.control(id, ServiceControlOp::Start, now) {
                 Ok(_) => {
@@ -662,6 +775,9 @@ pub(super) fn agent_check(context: &mut UnifiedContext) {
                         diagnosis,
                         started_tick: now,
                     };
+                    state
+                        .memory
+                        .record(now, MemoryKind::RestartQueued, id, diagnosis.cause);
                     state.queued_task = Some(facts);
                     state.set_result(
                         &facts,
@@ -779,6 +895,12 @@ pub(super) fn agent_note_spawn_refused(service: u64) {
     let now = exceptions::userpreempt::tick_cell();
     state.errors += 1;
     if let Some(facts) = state.queued_task.take() {
+        state.memory.record(
+            now,
+            MemoryKind::RestartFailed,
+            service,
+            facts.diagnosis.cause,
+        );
         state.set_result(
             &facts,
             TaskState::Failed,
@@ -947,6 +1069,23 @@ pub(super) fn format_agent_line(
     }
     line.push(b" errors=");
     line.dec(state.errors);
+    // INT-01 operator visibility: latest plan shape,
+    // episodic memory depth, registered tool count.
+    line.push(b" plan=");
+    match state.last_plan {
+        Some(plan) => {
+            line.push(plan.decision.as_str().as_bytes());
+            line.push(b"/");
+            line.dec(plan.step_count as u64);
+            line.push(b":");
+            line.push(plan.rationale.as_str().as_bytes());
+        }
+        None => line.push(b"none/0"),
+    }
+    line.push(b" mem=");
+    line.dec(state.memory.written);
+    line.push(b" tools=");
+    line.dec(TOOL_REGISTRY.len() as u64);
     line.push(b"\n");
     line.len
 }

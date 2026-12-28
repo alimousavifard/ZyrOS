@@ -1,6 +1,6 @@
 # ADR-130: DHCP client and DNS resolver in netsvc (NET-03)
 
-Status: proposed (local; acceptance after exact-commit CI)
+Status: accepted on main `dec5443` (PR #75, exact-commit CI green)
 
 ## Context
 

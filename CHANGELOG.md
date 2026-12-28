@@ -12,7 +12,19 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
-- NET-03 DHCP + DNS (ADR-130): operator `dhcp`
+- INT-01 Intelligence Core foundation (ADR-131):
+  deterministic goal planner over the agent
+  diagnosis, six-tool registry (single
+  side-effecting, confirmation-requiring
+  `restart-service`), structural plan validation,
+  atomic policy preflight, bounded 32-event
+  episodic memory with failed-remedy escalation
+  (`remedy-failed`) instead of repeating an
+  ineffective restart, operator `agent` line
+  `plan=/mem=/tools=` visibility. No ABI change,
+  no new agent authority, no language model yet.
+
+- NET-03 DHCP + DNS (ADR-130, accepted `dec5443`): operator `dhcp`
   DORA exchange applying the lease (address/mask/
   gateway/DNS) to the netsvc configuration with
   mask-based next-hop selection, and `dns <name>`

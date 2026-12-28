@@ -1,4 +1,23 @@
-## NET-03 — DHCP + DNS in netsvc (ADR-130, proposed)
+## INT-01 — Intelligence Core foundation (ADR-131, proposed)
+
+Deterministic planner over the AGT-01 diagnosis:
+goal `maintain-node-health`, six registered tools
+(only `restart-service` has a side effect and it
+requires ack/heartbeat confirmation), bounded plans
+with rationale classes, structural plan validation
+and atomic policy preflight before any side effect.
+Bounded 32-event episodic memory records diagnoses,
+denials, queued/confirmed/failed restarts and
+escalations; a remedy that already failed for the
+same service+cause is escalated to the operator
+(`remedy-failed`) instead of repeated, recurrence
+after a confirmed remedy is named. Operator `agent`
+line gains `plan=/mem=/tools=6`; `[RT-AGENT]` gains
+plan/why/mem. No ABI change, no new authority, no
+language model yet. AGENT static 3256 -> 4664 bytes.
+Acceptance after exact-commit CI.
+
+## NET-03 — DHCP + DNS in netsvc (ADR-130, accepted `dec5443`)
 
 Operator `dhcp` (41) runs one bounded DORA
 exchange in ring-3 netsvc and applies the lease

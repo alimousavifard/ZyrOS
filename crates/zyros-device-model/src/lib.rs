@@ -34,6 +34,7 @@
 #![no_std]
 
 pub mod fabric;
+pub mod intelligence;
 
 #[cfg(test)]
 extern crate std;
@@ -779,6 +780,11 @@ pub enum DenialReason {
     /// AGT-01: a dependency of the service is not
     /// running, so a restart would be refused.
     DependencyDown,
+    /// INT-01 (ADR-131): episodic memory shows this
+    /// restart remedy already failed for the same
+    /// service and cause; escalate to the operator
+    /// instead of repeating it.
+    RemedyFailed,
 }
 
 impl DenialReason {
@@ -792,6 +798,7 @@ impl DenialReason {
             Self::AgentBudget => "agent-budget",
             Self::Cooldown => "cooldown",
             Self::DependencyDown => "dependency-down",
+            Self::RemedyFailed => "remedy-failed",
         }
     }
 }

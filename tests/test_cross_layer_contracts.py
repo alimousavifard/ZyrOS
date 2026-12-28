@@ -590,6 +590,32 @@ class FsContractTests(unittest.TestCase):
         dispatcher = read("src/execution/unified_guest/dispatcher.rs")
         self.assertIn("with_context(agent_check)", dispatcher)
 
+    def test_intelligence_core_contract_across_layers(self):
+        # INT-01 (ADR-131): planner, bounded episodic
+        # memory and tool registry in the model crate;
+        # kernel agent plans + preflights before the
+        # side effect and records outcomes in memory;
+        # operator line exposes plan/mem/tools.
+        intel = read("crates/zyros-device-model/src/intelligence.rs")
+        for name in ("Goal::MaintainNodeHealth", "TOOL_REGISTRY",
+                     "MAX_PLAN_STEPS", "MAX_MEMORY_EVENTS",
+                     "fn plan_for", "fn validate_plan",
+                     "fn authorize_plan", "remedy_failed",
+                     "PlanDecision::Escalated",
+                     "requires_confirmation"):
+            self.assertIn(name, intel)
+        model = read("crates/zyros-device-model/src/lib.rs")
+        self.assertIn("pub mod intelligence;", model)
+        self.assertIn("RemedyFailed", model)
+        agent = read("src/execution/unified_guest/agent.rs")
+        for name in ("plan_for(&diagnosis, &state.memory)",
+                     "authorize_plan(&plan, &policy)",
+                     "MemoryKind::RestartConfirmed",
+                     "MemoryKind::RestartFailed",
+                     "MemoryKind::Escalated",
+                     "plan=", "mem=", "tools="):
+            self.assertIn(name, agent)
+
     def test_fabric_contract_across_layers(self):
         # FAB-02: operator code 36, init dispatch, ABI
         # summary selector, endpoint in netsvc, kernel
