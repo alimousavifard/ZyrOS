@@ -57,6 +57,12 @@
 //!   recorded on the parsed datagram), port (source or
 //!   destination port 0). Padding past the UDP length
 //!   is ignored.
+//! - DHCP (NET-03, ADR-130): truncated (< 240 B),
+//!   fields (op/htype/hlen, cookie, xid, chaddr,
+//!   yiaddr, message type, option shape).
+//! - DNS (NET-03, ADR-130): truncated (< 12 B),
+//!   fields (id, QR/opcode/rcode, counts, question
+//!   and answer shape, compression pointers).
 //! - TCP (NET-02, ADR-129): truncated (< 20 B), data
 //!   offset (< 5 words or past the segment), flags
 //!   (reserved/URG/ECE/CWR bits, or SYN+FIN together),
@@ -124,6 +130,26 @@ pub const TCP_FLAG_SYN: u8 = 0x02;
 pub const TCP_FLAG_RST: u8 = 0x04;
 pub const TCP_FLAG_PSH: u8 = 0x08;
 pub const TCP_FLAG_ACK: u8 = 0x10;
+/// NET-03 DHCP client/server UDP ports (ADR-130).
+pub const DHCP_CLIENT_PORT: u16 = 68;
+/// NET-03 DHCP server UDP port (ADR-130).
+pub const DHCP_SERVER_PORT: u16 = 67;
+/// NET-03 DNS UDP port (ADR-130).
+pub const DNS_PORT: u16 = 53;
+/// NET-03 default DNS server before any lease
+/// (slirp resolver address).
+pub const DEFAULT_DNS_IP: Ipv4 = [10, 0, 2, 3];
+/// DHCP message types in option 53.
+pub const DHCP_DISCOVER: u8 = 1;
+pub const DHCP_OFFER: u8 = 2;
+pub const DHCP_REQUEST: u8 = 3;
+pub const DHCP_ACK: u8 = 5;
+pub const DHCP_NAK: u8 = 6;
+/// DHCP fixed BOOTP part plus magic cookie.
+pub const DHCP_FIXED_BYTES: usize = 240;
+/// DNS A-record type and IN class.
+pub const DNS_TYPE_A: u16 = 1;
+pub const DNS_CLASS_IN: u16 = 1;
 /// Static node IPv4 address (slirp default subnet).
 pub const DEFAULT_IP: Ipv4 = [10, 0, 2, 15];
 /// Static gateway IPv4 address (slirp gateway).
@@ -230,12 +256,17 @@ pub enum DropClass {
     TcpChecksum,
     /// TCP source or destination port is zero.
     TcpPort,
+    /// DHCP fixed fields, cookie, xid, chaddr,
+    /// yiaddr, message type or option shape invalid.
+    DhcpFields,
+    /// DNS header, question or answer shape invalid.
+    DnsFields,
 }
 
 impl DropClass {
     /// Every class, in declaration order; index base for
     /// `DropCounters`.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 29] = [
         Self::Truncated,
         Self::Oversize,
         Self::Ethertype,
@@ -263,6 +294,8 @@ impl DropClass {
         Self::TcpFlags,
         Self::TcpChecksum,
         Self::TcpPort,
+        Self::DhcpFields,
+        Self::DnsFields,
     ];
 
     /// Stable class name for records and fixtures.
@@ -295,6 +328,8 @@ impl DropClass {
             Self::TcpFlags => "tcp-flags",
             Self::TcpChecksum => "tcp-checksum",
             Self::TcpPort => "tcp-port",
+            Self::DhcpFields => "dhcp-fields",
+            Self::DnsFields => "dns-fields",
         }
     }
 
@@ -857,6 +892,258 @@ pub fn build_tcp_frame(
         &bytes[..segment_len],
         out,
     )
+}
+
+/// One DHCP lease as offered/acked to this node
+/// (NET-03, ADR-130). Zero fields mean the server
+/// did not supply that option; the caller keeps its
+/// previous/default value for those.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DhcpLease {
+    pub message_type: u8,
+    pub address: Ipv4,
+    pub mask: Ipv4,
+    pub gateway: Ipv4,
+    pub dns: Ipv4,
+    pub server: Ipv4,
+    pub lease_secs: u32,
+}
+
+/// Parse one DHCP server message (Offer/Ack/Nak)
+/// addressed to `mac` under transaction `xid`.
+/// Fixed check order: truncated, then fields. The
+/// option walk is bounded by the payload; pad/end
+/// options and unknown options are skipped, a
+/// malformed option length is a fields drop.
+pub fn parse_dhcp_reply(payload: &[u8], xid: u32, mac: &Mac) -> Result<DhcpLease, DropClass> {
+    if payload.len() < DHCP_FIXED_BYTES {
+        return Err(DropClass::Truncated);
+    }
+    if payload[0] != 2
+        || payload[1] != 1
+        || payload[2] != 6
+        || payload[4..8] != xid.to_be_bytes()
+        || payload[28..34] != *mac
+        || payload[236..240] != [99, 130, 83, 99]
+    {
+        return Err(DropClass::DhcpFields);
+    }
+    let address: Ipv4 = payload[16..20].try_into().unwrap();
+    let mut lease = DhcpLease {
+        message_type: 0,
+        address,
+        mask: [0; 4],
+        gateway: [0; 4],
+        dns: [0; 4],
+        server: [0; 4],
+        lease_secs: 0,
+    };
+    let mut at = DHCP_FIXED_BYTES;
+    while at < payload.len() {
+        let code = payload[at];
+        if code == 0 {
+            at += 1;
+            continue;
+        }
+        if code == 255 {
+            break;
+        }
+        if at + 1 >= payload.len() {
+            return Err(DropClass::DhcpFields);
+        }
+        let len = usize::from(payload[at + 1]);
+        if at + 2 + len > payload.len() {
+            return Err(DropClass::DhcpFields);
+        }
+        let value = &payload[at + 2..at + 2 + len];
+        match code {
+            53 if len == 1 => lease.message_type = value[0],
+            1 if len >= 4 => lease.mask = value[..4].try_into().unwrap(),
+            3 if len >= 4 => lease.gateway = value[..4].try_into().unwrap(),
+            6 if len >= 4 => lease.dns = value[..4].try_into().unwrap(),
+            51 if len == 4 => {
+                lease.lease_secs = u32::from_be_bytes(value.try_into().unwrap());
+            }
+            54 if len >= 4 => lease.server = value[..4].try_into().unwrap(),
+            _ => {}
+        }
+        at += 2 + len;
+    }
+    if !matches!(lease.message_type, DHCP_OFFER | DHCP_ACK | DHCP_NAK)
+        || (lease.message_type != DHCP_NAK
+            && (address == [0; 4] || address[0] == 0 || address[0] >= 224))
+    {
+        return Err(DropClass::DhcpFields);
+    }
+    Ok(lease)
+}
+
+/// Build one DHCP client message (Discover when
+/// `requested` is zero, Request otherwise) into
+/// `out`; returns the message length (300 bytes,
+/// the BOOTP minimum many servers expect). The
+/// broadcast flag is set: before a lease the node
+/// has no unicast address a server can rely on.
+pub fn build_dhcp_message(
+    message_type: u8,
+    xid: u32,
+    mac: &Mac,
+    requested: &Ipv4,
+    server: &Ipv4,
+    out: &mut [u8],
+) -> Result<usize, BuildError> {
+    const LEN: usize = 300;
+    if out.len() < LEN {
+        return Err(BuildError::BufferTooSmall);
+    }
+    out[..LEN].fill(0);
+    out[0] = 1; // BOOTREQUEST
+    out[1] = 1; // Ethernet
+    out[2] = 6;
+    out[4..8].copy_from_slice(&xid.to_be_bytes());
+    out[10] = 0x80; // broadcast flag
+    out[28..34].copy_from_slice(mac);
+    out[236..240].copy_from_slice(&[99, 130, 83, 99]);
+    let mut at = DHCP_FIXED_BYTES;
+    let mut option = |out: &mut [u8], code: u8, value: &[u8]| {
+        out[at] = code;
+        out[at + 1] = value.len() as u8;
+        out[at + 2..at + 2 + value.len()].copy_from_slice(value);
+        at += 2 + value.len();
+    };
+    option(out, 53, &[message_type]);
+    if *requested != [0; 4] {
+        option(out, 50, requested);
+    }
+    if *server != [0; 4] {
+        option(out, 54, server);
+    }
+    // Parameter request list: mask, router, DNS,
+    // lease time.
+    option(out, 55, &[1, 3, 6, 51]);
+    out[at] = 255;
+    Ok(LEN)
+}
+
+/// Validate a DNS hostname for the resolver: the
+/// operator shape (lowercase labels, see
+/// `dns_name` in the operator model), duplicated
+/// here so the net model stays standalone.
+pub fn dns_name_is_valid(name: &[u8]) -> bool {
+    if name.is_empty() || name.len() > 63 {
+        return false;
+    }
+    name.split(|&byte| byte == b'.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && label.first() != Some(&b'-')
+            && label.last() != Some(&b'-')
+            && label
+                .iter()
+                .all(|&byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    })
+}
+
+/// Build one DNS A-record query for `name` under
+/// transaction `id` (recursion desired, one
+/// question) into `out`; returns the length.
+pub fn build_dns_query(id: u16, name: &[u8], out: &mut [u8]) -> Result<usize, BuildError> {
+    if !dns_name_is_valid(name) {
+        return Err(BuildError::BadPort);
+    }
+    let len = 12 + name.len() + 2 + 4;
+    if out.len() < len {
+        return Err(BuildError::BufferTooSmall);
+    }
+    out[..len].fill(0);
+    write_u16(out, 0, id);
+    write_u16(out, 2, 0x0100); // RD
+    write_u16(out, 4, 1); // QDCOUNT
+    let mut at = 12;
+    for label in name.split(|&byte| byte == b'.') {
+        out[at] = label.len() as u8;
+        out[at + 1..at + 1 + label.len()].copy_from_slice(label);
+        at += 1 + label.len();
+    }
+    out[at] = 0;
+    write_u16(out, at + 1, DNS_TYPE_A);
+    write_u16(out, at + 3, DNS_CLASS_IN);
+    Ok(len)
+}
+
+/// Skip one DNS name at `at` (labels or one
+/// compression pointer; pointers are not followed,
+/// they only need their two bytes skipped).
+/// Returns the offset just past the name.
+fn skip_dns_name(payload: &[u8], mut at: usize) -> Option<usize> {
+    loop {
+        let len = *payload.get(at)?;
+        if len == 0 {
+            return Some(at + 1);
+        }
+        if len & 0xc0 == 0xc0 {
+            // Pointer: second byte must exist and the
+            // target must stay inside the message.
+            let target = (usize::from(len & 0x3f) << 8) | usize::from(*payload.get(at + 1)?);
+            if target >= payload.len() {
+                return None;
+            }
+            return Some(at + 2);
+        }
+        if len & 0xc0 != 0 || at + 1 + usize::from(len) > payload.len() {
+            return None;
+        }
+        at += 1 + usize::from(len);
+    }
+}
+
+/// Parse one DNS response for transaction `id` and
+/// return the first A record. `Ok(None)` is a
+/// well-formed response with no A answer (NXDOMAIN
+/// or empty answer section): a classed negative,
+/// not a drop. Malformed shapes are `DnsFields`.
+pub fn parse_dns_a_response(payload: &[u8], id: u16) -> Result<Option<Ipv4>, DropClass> {
+    if payload.len() < 12 {
+        return Err(DropClass::Truncated);
+    }
+    let flags = read_u16(payload, 2);
+    if read_u16(payload, 0) != id || flags & 0x8000 == 0 || flags & 0x7800 != 0 {
+        return Err(DropClass::DnsFields);
+    }
+    let rcode = flags & 0x000f;
+    let questions = usize::from(read_u16(payload, 4));
+    let answers = usize::from(read_u16(payload, 6));
+    if questions > 1 || answers > 16 {
+        return Err(DropClass::DnsFields);
+    }
+    let mut at = 12;
+    for _ in 0..questions {
+        at = skip_dns_name(payload, at).ok_or(DropClass::DnsFields)?;
+        if at + 4 > payload.len() {
+            return Err(DropClass::DnsFields);
+        }
+        at += 4;
+    }
+    if rcode != 0 {
+        return Ok(None);
+    }
+    for _ in 0..answers {
+        at = skip_dns_name(payload, at).ok_or(DropClass::DnsFields)?;
+        if at + 10 > payload.len() {
+            return Err(DropClass::DnsFields);
+        }
+        let kind = read_u16(payload, at);
+        let class = read_u16(payload, at + 2);
+        let rdlen = usize::from(read_u16(payload, at + 8));
+        if at + 10 + rdlen > payload.len() {
+            return Err(DropClass::DnsFields);
+        }
+        if kind == DNS_TYPE_A && class == DNS_CLASS_IN && rdlen == 4 {
+            return Ok(Some(payload[at + 10..at + 14].try_into().unwrap()));
+        }
+        at += 10 + rdlen;
+    }
+    Ok(None)
 }
 
 /// Why a frame could not be built.
@@ -2664,6 +2951,135 @@ mod tests {
                 &mut out
             ),
             Err(BuildError::BadPort)
+        );
+    }
+
+    #[test]
+    fn dhcp_offer_ack_and_drops() {
+        // NET-03 (ADR-130): build a Discover, answer
+        // it with a crafted Offer, parse the lease;
+        // xid/chaddr/cookie mutations are fields drops.
+        let mut out = [0u8; 512];
+        let len = build_dhcp_message(
+            DHCP_DISCOVER,
+            0x5a03_0001,
+            &OUR_MAC,
+            &[0; 4],
+            &[0; 4],
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(len, 300);
+        assert_eq!(out[0], 1);
+        assert_eq!(&out[28..34], &OUR_MAC);
+        let mut offer = [0u8; 300];
+        offer[0] = 2;
+        offer[1] = 1;
+        offer[2] = 6;
+        offer[4..8].copy_from_slice(&0x5a03_0001u32.to_be_bytes());
+        offer[16..20].copy_from_slice(&[10, 0, 2, 20]);
+        offer[28..34].copy_from_slice(&OUR_MAC);
+        offer[236..240].copy_from_slice(&[99, 130, 83, 99]);
+        let mut at = DHCP_FIXED_BYTES;
+        for (code, value) in [
+            (53u8, &[DHCP_OFFER][..]),
+            (1, &[255, 255, 255, 0][..]),
+            (3, &[10, 0, 2, 2][..]),
+            (6, &[10, 0, 2, 53][..]),
+            (51, &3600u32.to_be_bytes()[..]),
+            (54, &[10, 0, 2, 2][..]),
+        ] {
+            offer[at] = code;
+            offer[at + 1] = value.len() as u8;
+            offer[at + 2..at + 2 + value.len()].copy_from_slice(value);
+            at += 2 + value.len();
+        }
+        offer[at] = 255;
+        let lease = parse_dhcp_reply(&offer, 0x5a03_0001, &OUR_MAC).unwrap();
+        assert_eq!(lease.message_type, DHCP_OFFER);
+        assert_eq!(lease.address, [10, 0, 2, 20]);
+        assert_eq!(lease.mask, [255, 255, 255, 0]);
+        assert_eq!(lease.gateway, [10, 0, 2, 2]);
+        assert_eq!(lease.dns, [10, 0, 2, 53]);
+        assert_eq!(lease.server, [10, 0, 2, 2]);
+        assert_eq!(lease.lease_secs, 3600);
+        assert_eq!(
+            parse_dhcp_reply(&offer[..239], 0x5a03_0001, &OUR_MAC),
+            Err(DropClass::Truncated)
+        );
+        assert_eq!(
+            parse_dhcp_reply(&offer, 0x5a03_0002, &OUR_MAC),
+            Err(DropClass::DhcpFields)
+        );
+        let mut mutated = offer;
+        mutated[236] = 0;
+        assert_eq!(
+            parse_dhcp_reply(&mutated, 0x5a03_0001, &OUR_MAC),
+            Err(DropClass::DhcpFields)
+        );
+        // Request carries requested address + server.
+        let len = build_dhcp_message(
+            DHCP_REQUEST,
+            0x5a03_0001,
+            &OUR_MAC,
+            &[10, 0, 2, 20],
+            &[10, 0, 2, 2],
+            &mut out,
+        )
+        .unwrap();
+        assert!(out[..len].windows(4).any(|w| w == [10, 0, 2, 20]));
+    }
+
+    #[test]
+    fn dns_query_and_a_response() {
+        // NET-03 (ADR-130): query build, A answer via
+        // compression pointer, NXDOMAIN negative,
+        // malformed shapes are fields drops.
+        let mut out = [0u8; 128];
+        let len = build_dns_query(0x5a03, b"example.test", &mut out).unwrap();
+        assert_eq!(&out[12..26], b"\x07example\x04test\x00");
+        assert_eq!(read_u16(&out, 2), 0x0100);
+        assert!(build_dns_query(1, b"BAD.test", &mut out).is_err());
+        assert!(dns_name_is_valid(b"a-b.example-1.test"));
+        assert!(!dns_name_is_valid(b"-bad.test"));
+        // Response: echo the question, one A answer
+        // with a pointer to the question name.
+        let mut resp = [0u8; 128];
+        resp[..len].copy_from_slice(&out[..len]);
+        write_u16(&mut resp, 2, 0x8180);
+        write_u16(&mut resp, 6, 1);
+        let mut at = len;
+        resp[at] = 0xc0;
+        resp[at + 1] = 12;
+        write_u16(&mut resp, at + 2, DNS_TYPE_A);
+        write_u16(&mut resp, at + 4, DNS_CLASS_IN);
+        resp[at + 6..at + 10].copy_from_slice(&300u32.to_be_bytes());
+        write_u16(&mut resp, at + 10, 4);
+        resp[at + 12..at + 16].copy_from_slice(&[93, 184, 216, 34]);
+        at += 16;
+        assert_eq!(
+            parse_dns_a_response(&resp[..at], 0x5a03),
+            Ok(Some([93, 184, 216, 34]))
+        );
+        assert_eq!(
+            parse_dns_a_response(&resp[..at], 0x5a04),
+            Err(DropClass::DnsFields)
+        );
+        // NXDOMAIN: rcode 3, no answers.
+        write_u16(&mut resp, 2, 0x8183);
+        write_u16(&mut resp, 6, 0);
+        assert_eq!(parse_dns_a_response(&resp[..len], 0x5a03), Ok(None));
+        assert_eq!(
+            parse_dns_a_response(&resp[..11], 0x5a03),
+            Err(DropClass::Truncated)
+        );
+        // Answer rdlen past the message.
+        write_u16(&mut resp, 2, 0x8180);
+        write_u16(&mut resp, 6, 1);
+        write_u16(&mut resp, len + 10, 64);
+        assert_eq!(
+            parse_dns_a_response(&resp[..at], 0x5a03),
+            Err(DropClass::DnsFields)
         );
     }
 }

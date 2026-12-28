@@ -366,9 +366,10 @@ pub const SERVICE_TABLE: [ServiceDef; 5] = [
         heartbeat: false,
         validation_only: false,
         // NET-01: Rust ELF image (multi-page), like oksvc.
-        // NET-02 TCP grew it to 8 segment pages:
-        // claim 17 frames.
-        frame_quota: 17,
+        // NET-02 TCP grew it to 8 segment pages
+        // (claim 17); NET-03 DHCP/DNS grew it to 11
+        // segment pages: claim 20 frames.
+        frame_quota: 20,
         ipc_quota: 4,
         depends_on: 0,
         heartbeat_window_ticks: 0,

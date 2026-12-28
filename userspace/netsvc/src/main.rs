@@ -28,7 +28,14 @@
 //!   tcp-client -> connect/pattern/verified-echo/
 //!   close to req[2..6]:req[6..8], both reply
 //!   `[0xe5, result, bytes_lo, bytes_hi, rtx, drops,
-//!   timeout, present]` (NET-02, ADR-129). The
+//!   timeout, present]` (NET-02, ADR-129); op 8 dhcp
+//!   -> one DORA exchange, lease applied to the
+//!   service config, reply `[0xe6, result, ip, gw,
+//!   dns, lease_secs_be, drops, timeout, present]`
+//!   (21 bytes); op 9 dns -> A-record resolve of the
+//!   name in req[2..], reply `[0xe7, result, ip,
+//!   drops, timeout, present]` (9 bytes) (NET-03,
+//!   ADR-130). The
 //!   timeout byte is the
 //!   NET-01 append (0, or 1 when the overall deadline
 //!   expired: the ETIMEDOUT class);
@@ -64,7 +71,15 @@ use zyros_device_model::fabric::{
 };
 use zyros_device_model::HealthState;
 
-const OUR_IP: [u8; 4] = [10, 0, 2, 15];
+/// Static defaults before any DHCP lease (slirp
+/// subnet); NET-03 (ADR-130) a lease replaces them
+/// in the config statics below for this netsvc
+/// incarnation. A restart returns to the defaults
+/// (documented limit: no lease persistence).
+const DEFAULT_IP: [u8; 4] = [10, 0, 2, 15];
+const DEFAULT_MASK: [u8; 4] = [255, 255, 255, 0];
+const DEFAULT_GATEWAY: [u8; 4] = [10, 0, 2, 2];
+const DEFAULT_DNS: [u8; 4] = [10, 0, 2, 3];
 const MAX_FRAME: usize = 1514;
 const CHAN_REQ: u64 = 3;
 /// Overall operator-command bounds (ticks, 1 tick =
@@ -105,6 +120,45 @@ static mut ENDPOINT: FabricEndpoint = FabricEndpoint::new(FABRIC_TEST_KEY, 0, 0)
 static mut FAB_IN: [u8; FABRIC_MAX_FRAME] = [0; FABRIC_MAX_FRAME];
 static mut FAB_OUT: [u8; FABRIC_MAX_FRAME] = [0; FABRIC_MAX_FRAME];
 static mut NODE_BUF: [u8; 256] = [0; 256];
+/// NET-03 lease configuration (ADR-130).
+static mut CFG_IP: [u8; 4] = DEFAULT_IP;
+static mut CFG_MASK: [u8; 4] = DEFAULT_MASK;
+static mut CFG_GATEWAY: [u8; 4] = DEFAULT_GATEWAY;
+static mut CFG_DNS: [u8; 4] = DEFAULT_DNS;
+
+fn our_ip() -> [u8; 4] {
+    // SAFETY: single-threaded service statics.
+    unsafe { *addr_of_mut!(CFG_IP) }
+}
+
+fn cfg_mask() -> [u8; 4] {
+    // SAFETY: single-threaded service statics.
+    unsafe { *addr_of_mut!(CFG_MASK) }
+}
+
+fn gateway_ip() -> [u8; 4] {
+    // SAFETY: single-threaded service statics.
+    unsafe { *addr_of_mut!(CFG_GATEWAY) }
+}
+
+fn dns_ip() -> [u8; 4] {
+    // SAFETY: single-threaded service statics.
+    unsafe { *addr_of_mut!(CFG_DNS) }
+}
+
+/// On-subnet test under the configured mask: the
+/// next hop is the target itself on-subnet, else
+/// the configured gateway (NET-03; NET-02 used a
+/// fixed /24 + slirp gateway).
+fn next_hop(target: [u8; 4]) -> [u8; 4] {
+    let (ip, mask) = (our_ip(), cfg_mask());
+    let same = (0..4).all(|i| target[i] & mask[i] == ip[i] & mask[i]);
+    if same {
+        target
+    } else {
+        gateway_ip()
+    }
+}
 
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
@@ -297,7 +351,7 @@ fn build_arp(opcode: u16, dst_mac: [u8; 6], target_mac: [u8; 6], target_ip: [u8;
     f[19] = 4;
     f[20..22].copy_from_slice(&opcode.to_be_bytes());
     f[22..28].copy_from_slice(&mac());
-    f[28..32].copy_from_slice(&OUR_IP);
+    f[28..32].copy_from_slice(&our_ip());
     f[32..38].copy_from_slice(&target_mac);
     f[38..42].copy_from_slice(&target_ip);
 }
@@ -312,7 +366,7 @@ fn check_ipv4_icmp(len: usize) -> bool {
         return false;
     }
     let total = usize::from(u16::from_be_bytes([f[16], f[17]]));
-    if total < 28 || total + 14 > len || f[23] != 1 || f[30..34] != OUR_IP {
+    if total < 28 || total + 14 > len || f[23] != 1 || f[30..34] != our_ip() {
         return false;
     }
     if checksum(&f[14..34]) != 0 {
@@ -337,7 +391,7 @@ fn handle_inbound(len: usize) {
             || f[18] != 6
             || f[19] != 4
             || f[20..22] != [0, 1]
-            || f[38..42] != OUR_IP
+            || f[38..42] != our_ip()
         {
             note_drop();
             return;
@@ -350,7 +404,7 @@ fn handle_inbound(len: usize) {
         f[32..38].copy_from_slice(&sender_mac);
         f[38..42].copy_from_slice(&sender_ip);
         f[22..28].copy_from_slice(&mac());
-        f[28..32].copy_from_slice(&OUR_IP);
+        f[28..32].copy_from_slice(&our_ip());
         // The blob answered with a fixed 60-byte frame.
         send_frame(60);
         return;
@@ -363,7 +417,7 @@ fn handle_inbound(len: usize) {
         let src_ip: [u8; 4] = f[26..30].try_into().unwrap();
         f[0..6].copy_from_slice(&src_mac);
         f[6..12].copy_from_slice(&mac());
-        f[26..30].copy_from_slice(&OUR_IP);
+        f[26..30].copy_from_slice(&our_ip());
         f[30..34].copy_from_slice(&src_ip);
         f[34] = 0;
         let total = usize::from(u16::from_be_bytes([f[16], f[17]]));
@@ -387,7 +441,7 @@ fn handle_arp_reply(len: usize, target: [u8; 4]) -> bool {
         || f[19] != 4
         || f[20..22] != [0, 2]
         || f[28..32] != target
-        || f[38..42] != OUR_IP
+        || f[38..42] != our_ip()
     {
         return false;
     }
@@ -429,7 +483,7 @@ fn build_echo(target: [u8; 4], seq: u16) {
     f[18..20].copy_from_slice(&(0x5a00 + seq).to_be_bytes());
     f[22] = 64;
     f[23] = 1;
-    f[26..30].copy_from_slice(&OUR_IP);
+    f[26..30].copy_from_slice(&our_ip());
     f[30..34].copy_from_slice(&target);
     put_checksum(f, 24, 14, 20);
     f[34] = 8;
@@ -532,10 +586,10 @@ fn handle_udp_echo(len: usize, seq: u16) -> bool {
         || f[20] & 0xbf != 0
         || f[22] == 0
         || f[23] != 17
-        || f[30..34] != OUR_IP
+        || f[30..34] != our_ip()
         || f[26] == 0
         || f[26] >= 224
-        || f[26..30] == OUR_IP
+        || f[26..30] == our_ip()
         || f[34..36] == [0, 0]
         || f[36..38] != 7777u16.to_be_bytes()
         || f[38..40] != 40u16.to_be_bytes()
@@ -567,7 +621,7 @@ fn handle_udp_echo(len: usize, seq: u16) -> bool {
     let src_port: [u8; 2] = f[34..36].try_into().unwrap();
     f[0..6].copy_from_slice(&src_mac);
     f[6..12].copy_from_slice(&mac());
-    f[26..30].copy_from_slice(&OUR_IP);
+    f[26..30].copy_from_slice(&our_ip());
     f[30..34].copy_from_slice(&src_ip);
     f[34..36].copy_from_slice(&7777u16.to_be_bytes());
     f[36..38].copy_from_slice(&src_port);
@@ -653,7 +707,7 @@ fn parse_fabric_udp(len: usize) -> Option<(usize, [u8; 6], [u8; 4], u16, bool)> 
         || f[6..12] == mac()
         || f[14] != 0x45
         || f[23] != 17
-        || (f[30..34] != OUR_IP && f[30..34] != [255; 4])
+        || (f[30..34] != our_ip() && f[30..34] != [255; 4])
         || f[26] == 0
         || f[26] >= 224
         || f[34..36] == [0, 0]
@@ -705,7 +759,7 @@ fn send_fabric_udp(len: usize, dst_mac: [u8; 6], dst_ip: [u8; 4], dst_port: u16)
     f[18..20].copy_from_slice(&0x5a02u16.to_be_bytes());
     f[22] = 64;
     f[23] = 17;
-    f[26..30].copy_from_slice(&OUR_IP);
+    f[26..30].copy_from_slice(&our_ip());
     f[30..34].copy_from_slice(&dst_ip);
     put_checksum(f, 24, 14, 20);
     f[34..36].copy_from_slice(&FABRIC_PORT.to_be_bytes());
@@ -713,7 +767,7 @@ fn send_fabric_udp(len: usize, dst_mac: [u8; 6], dst_ip: [u8; 4], dst_port: u16)
     f[38..40].copy_from_slice(&((8 + len) as u16).to_be_bytes());
     f[42..42 + len].copy_from_slice(&fab_out()[..len]);
     let mut pseudo = [0u8; 12];
-    pseudo[0..4].copy_from_slice(&OUR_IP);
+    pseudo[0..4].copy_from_slice(&our_ip());
     pseudo[4..8].copy_from_slice(&dst_ip);
     pseudo[9] = 17;
     pseudo[10..12].copy_from_slice(&((8 + len) as u16).to_be_bytes());
@@ -939,10 +993,10 @@ fn parse_tcp(len: usize) -> Option<TcpSeg> {
         || f[6..12] == mac()
         || f[14] != 0x45
         || f[23] != 6
-        || f[30..34] != OUR_IP
+        || f[30..34] != our_ip()
         || f[26] == 0
         || f[26] >= 224
-        || f[26..30] == OUR_IP
+        || f[26..30] == our_ip()
     {
         return None;
     }
@@ -1040,7 +1094,7 @@ impl TcpConn {
         f[18..20].copy_from_slice(&0x5a04u16.to_be_bytes());
         f[22] = 64;
         f[23] = 6;
-        f[26..30].copy_from_slice(&OUR_IP);
+        f[26..30].copy_from_slice(&our_ip());
         f[30..34].copy_from_slice(&self.peer_ip);
         put_checksum(f, 24, 14, 20);
         f[34..36].copy_from_slice(&self.local_port.to_be_bytes());
@@ -1062,7 +1116,7 @@ impl TcpConn {
         }
         f[34 + header_len..total].copy_from_slice(payload);
         let mut pseudo = [0u8; 12];
-        pseudo[0..4].copy_from_slice(&OUR_IP);
+        pseudo[0..4].copy_from_slice(&our_ip());
         pseudo[4..8].copy_from_slice(&self.peer_ip);
         pseudo[9] = 6;
         pseudo[10..12].copy_from_slice(&((header_len + payload.len()) as u16).to_be_bytes());
@@ -1336,7 +1390,7 @@ fn op_tcp_client(target: [u8; 4], port: u16) {
         return;
     }
     let deadline = Deadline::start(TCP_TOTAL_TICKS);
-    let hop = if target[..3] == OUR_IP[..3] {
+    let hop = if target[..3] == our_ip()[..3] {
         target
     } else {
         [10, 0, 2, 2]
@@ -1446,6 +1500,534 @@ fn op_tcp_client(target: [u8; 4], port: u16) {
     tcp_reply(result, verified, conn.rtx, drops_start, timeout);
 }
 
+/// NET-03 (ADR-130): DHCP client + DNS A resolver
+/// in netsvc, bounded like every other op: one
+/// overall deadline per command, retransmits inside
+/// it, classed results, no background renewal (the
+/// operator re-runs `dhcp`; lease expiry is not
+/// tracked across the window, documented limit).
+const DHCP_CLIENT_PORT: u16 = 68;
+const DHCP_SERVER_PORT: u16 = 67;
+const DNS_PORT: u16 = 53;
+const DNS_CLIENT_PORT: u16 = 49153;
+const DHCP_TOTAL_TICKS: u64 = 2048;
+const DNS_TOTAL_TICKS: u64 = 1024;
+const NET03_RTX_TICKS: u64 = 256;
+const RESULT_OK: u8 = 0;
+const RESULT_TIMEOUT: u8 = 1;
+const RESULT_REFUSED: u8 = 2;
+const RESULT_ABSENT: u8 = 3;
+
+fn udp_payload() -> &'static mut [u8; 512] {
+    // NET-03 reuses the TCP receive staging buffer:
+    // ops are sequential, never concurrent, and a
+    // separate 512-byte static would push the image
+    // over the ELF memory quota.
+    tcp_rx()
+}
+
+/// Send one UDP datagram with an explicit source
+/// address (DHCP before a lease sends from
+/// 0.0.0.0 to broadcast).
+fn send_udp(
+    dst_mac: [u8; 6],
+    dst_ip: [u8; 4],
+    src_ip: [u8; 4],
+    src_port: u16,
+    dst_port: u16,
+    payload: &[u8],
+) {
+    let total = 14 + 20 + 8 + payload.len();
+    let f = frame();
+    f[..total].fill(0);
+    f[0..6].copy_from_slice(&dst_mac);
+    f[6..12].copy_from_slice(&mac());
+    f[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+    f[14] = 0x45;
+    f[16..18].copy_from_slice(&((20 + 8 + payload.len()) as u16).to_be_bytes());
+    f[18..20].copy_from_slice(&0x5a03u16.to_be_bytes());
+    f[22] = 64;
+    f[23] = 17;
+    f[26..30].copy_from_slice(&src_ip);
+    f[30..34].copy_from_slice(&dst_ip);
+    put_checksum(f, 24, 14, 20);
+    f[34..36].copy_from_slice(&src_port.to_be_bytes());
+    f[36..38].copy_from_slice(&dst_port.to_be_bytes());
+    f[38..40].copy_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
+    f[42..42 + payload.len()].copy_from_slice(payload);
+    let mut pseudo = [0u8; 12];
+    pseudo[0..4].copy_from_slice(&src_ip);
+    pseudo[4..8].copy_from_slice(&dst_ip);
+    pseudo[9] = 17;
+    pseudo[10..12].copy_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
+    let mut value = checksum2(&pseudo, &frame()[34..total]);
+    if value == 0 {
+        value = 0xffff;
+    }
+    frame()[40..42].copy_from_slice(&value.to_be_bytes());
+    send_frame(total);
+}
+
+/// Validate one inbound UDP datagram for the
+/// awaited port pair; payload (at most 512 bytes)
+/// is copied to UDP_PAYLOAD. Destination may be
+/// our address or broadcast (DHCP replies before a
+/// lease); source must be a unicast non-self host.
+fn parse_udp_in(len: usize, src_port: u16, dst_port: u16) -> Option<(usize, [u8; 6], [u8; 4])> {
+    let f = frame();
+    if len < 42
+        || f[12..14] != [0x08, 0x00]
+        || (f[0..6] != mac() && f[0..6] != [0xff; 6])
+        || f[6] & 1 != 0
+        || f[6..12] == mac()
+        || f[14] != 0x45
+        || f[23] != 17
+        || (f[30..34] != our_ip() && f[30..34] != [255; 4])
+        || f[26] == 0
+        || f[26] >= 224
+        || f[34..36] != src_port.to_be_bytes()
+        || f[36..38] != dst_port.to_be_bytes()
+    {
+        return None;
+    }
+    let ip_total = usize::from(u16::from_be_bytes([f[16], f[17]]));
+    let udp_len = usize::from(u16::from_be_bytes([f[38], f[39]]));
+    if ip_total < 28
+        || 14 + ip_total > len
+        || udp_len != ip_total - 20
+        || udp_len - 8 > 512
+        || checksum(&f[14..34]) != 0
+    {
+        return None;
+    }
+    if f[40..42] != [0, 0] {
+        let mut pseudo = [0u8; 12];
+        pseudo[0..4].copy_from_slice(&f[26..30]);
+        pseudo[4..8].copy_from_slice(&f[30..34]);
+        pseudo[9] = 17;
+        pseudo[10..12].copy_from_slice(&f[38..40]);
+        if checksum2(&pseudo, &f[34..14 + ip_total]) != 0 {
+            return None;
+        }
+    }
+    let payload_len = udp_len - 8;
+    let src_mac: [u8; 6] = f[6..12].try_into().unwrap();
+    let src_ip: [u8; 4] = f[26..30].try_into().unwrap();
+    udp_payload()[..payload_len].copy_from_slice(&f[42..42 + payload_len]);
+    Some((payload_len, src_mac, src_ip))
+}
+
+/// ARP-resolve the next hop for `target` inside
+/// `deadline` (single-entry cache, retransmit on
+/// per-wait expiry). None on deadline expiry.
+fn resolve_next_hop(target: [u8; 4], deadline: &Deadline) -> Option<[u8; 6]> {
+    let hop = next_hop(target);
+    // SAFETY: single-threaded service statics.
+    if unsafe { *addr_of_mut!(CACHE_VALID) && *addr_of_mut!(CACHE_IP) == hop } {
+        // SAFETY: single-threaded service statics.
+        return Some(unsafe { *addr_of_mut!(CACHE_MAC) });
+    }
+    'arp: loop {
+        build_arp(1, [0xff; 6], [0; 6], hop);
+        send_frame(60);
+        loop {
+            match deadline.recv(PING_WAIT_CAP) {
+                Wait::Frame(len) => {
+                    if handle_arp_reply(len, hop) {
+                        // SAFETY: single-threaded statics.
+                        return Some(unsafe { *addr_of_mut!(CACHE_MAC) });
+                    }
+                    handle_inbound(len);
+                }
+                Wait::Again => continue 'arp,
+                Wait::Timeout => return None,
+            }
+        }
+    }
+}
+
+struct Lease {
+    message_type: u8,
+    address: [u8; 4],
+    mask: [u8; 4],
+    gateway: [u8; 4],
+    dns: [u8; 4],
+    server: [u8; 4],
+    lease_secs: u32,
+}
+
+/// Parse one DHCP Offer/Ack/Nak for `xid` (mirror
+/// of the kernel model `parse_dhcp_reply`).
+fn parse_dhcp(payload: &[u8], xid: u32) -> Option<Lease> {
+    if payload.len() < 240
+        || payload[0] != 2
+        || payload[1] != 1
+        || payload[2] != 6
+        || payload[4..8] != xid.to_be_bytes()
+        || payload[28..34] != mac()
+        || payload[236..240] != [99, 130, 83, 99]
+    {
+        return None;
+    }
+    let mut lease = Lease {
+        message_type: 0,
+        address: payload[16..20].try_into().unwrap(),
+        mask: [0; 4],
+        gateway: [0; 4],
+        dns: [0; 4],
+        server: [0; 4],
+        lease_secs: 0,
+    };
+    let mut at = 240;
+    while at < payload.len() {
+        let code = payload[at];
+        if code == 0 {
+            at += 1;
+            continue;
+        }
+        if code == 255 {
+            break;
+        }
+        if at + 1 >= payload.len() {
+            return None;
+        }
+        let len = usize::from(payload[at + 1]);
+        if at + 2 + len > payload.len() {
+            return None;
+        }
+        let value = &payload[at + 2..at + 2 + len];
+        match code {
+            53 if len == 1 => lease.message_type = value[0],
+            1 if len >= 4 => lease.mask = value[..4].try_into().unwrap(),
+            3 if len >= 4 => lease.gateway = value[..4].try_into().unwrap(),
+            6 if len >= 4 => lease.dns = value[..4].try_into().unwrap(),
+            51 if len == 4 => {
+                lease.lease_secs = u32::from_be_bytes(value.try_into().unwrap());
+            }
+            54 if len >= 4 => lease.server = value[..4].try_into().unwrap(),
+            _ => {}
+        }
+        at += 2 + len;
+    }
+    if !matches!(lease.message_type, 2 | 5 | 6)
+        || (lease.message_type != 6
+            && (lease.address == [0; 4] || lease.address[0] == 0 || lease.address[0] >= 224))
+    {
+        return None;
+    }
+    Some(lease)
+}
+
+/// Build and broadcast one DHCP client message
+/// (300-byte BOOTP minimum, broadcast flag set).
+fn send_dhcp(message_type: u8, xid: u32, requested: [u8; 4], server: [u8; 4]) {
+    let mut buf = [0u8; 300];
+    buf[0] = 1;
+    buf[1] = 1;
+    buf[2] = 6;
+    buf[4..8].copy_from_slice(&xid.to_be_bytes());
+    buf[10] = 0x80;
+    buf[28..34].copy_from_slice(&mac());
+    buf[236..240].copy_from_slice(&[99, 130, 83, 99]);
+    let mut at = 240;
+    let mut option = |buf: &mut [u8; 300], code: u8, value: &[u8]| {
+        buf[at] = code;
+        buf[at + 1] = value.len() as u8;
+        buf[at + 2..at + 2 + value.len()].copy_from_slice(value);
+        at += 2 + value.len();
+    };
+    option(&mut buf, 53, &[message_type]);
+    if requested != [0; 4] {
+        option(&mut buf, 50, &requested);
+    }
+    if server != [0; 4] {
+        option(&mut buf, 54, &server);
+    }
+    option(&mut buf, 55, &[1, 3, 6, 51]);
+    buf[at] = 255;
+    send_udp(
+        [0xff; 6],
+        [255; 4],
+        [0; 4],
+        DHCP_CLIENT_PORT,
+        DHCP_SERVER_PORT,
+        &buf,
+    );
+}
+
+fn dhcp_reply(result: u8, lease_secs: u32, drops_start: u64, timeout: u8) {
+    // SAFETY: single-threaded service statics.
+    let buf = unsafe { &mut *addr_of_mut!(NODE_BUF) };
+    buf[0] = 0xe6;
+    buf[1] = result;
+    buf[2..6].copy_from_slice(&our_ip());
+    buf[6..10].copy_from_slice(&gateway_ip());
+    buf[10..14].copy_from_slice(&dns_ip());
+    buf[14..18].copy_from_slice(&lease_secs.to_be_bytes());
+    buf[18] = (drops() - drops_start) as u8;
+    buf[19] = timeout;
+    buf[20] = u8::from(present());
+    if sdk::send(zyros_abi::CHAN_CONSOLE_IN, &buf[..21]) != Ok(21) {
+        sdk::exit(95);
+    }
+}
+
+/// NET-03 DHCP: one bounded DORA exchange. The
+/// first Offer wins; the Request names it; an Ack
+/// applies address/mask/gateway/DNS to the config
+/// (options the server omitted keep their current
+/// values), clears the ARP cache (the subnet may
+/// have changed) and announces the new address
+/// with a gratuitous ARP. Nak is the refused
+/// result; expiry is timeout; neither disturbs the
+/// previous configuration.
+fn op_dhcp() {
+    let drops_start = drops();
+    if !present() {
+        dhcp_reply(RESULT_ABSENT, 0, drops_start, 0);
+        return;
+    }
+    let xid = (tick_now() as u32) ^ 0x5a03_0000 ^ u32::from(mac()[5]);
+    let deadline = Deadline::start(DHCP_TOTAL_TICKS);
+    let mut phase = 1u8; // 1 discover, 3 request
+    let mut offered: Option<Lease> = None;
+    send_dhcp(1, xid, [0; 4], [0; 4]);
+    let mut last_send = tick_now();
+    let (result, lease_secs) = loop {
+        match deadline.recv(64) {
+            Wait::Frame(len) => match parse_udp_in(len, DHCP_SERVER_PORT, DHCP_CLIENT_PORT) {
+                Some((payload_len, _, _)) => {
+                    // Parse in place: send_dhcp writes
+                    // the frame buffer, not this staging
+                    // buffer, so the lease fields stay
+                    // valid across the Request send.
+                    match parse_dhcp(&udp_payload()[..payload_len], xid) {
+                        Some(lease) if phase == 1 && lease.message_type == 2 => {
+                            send_dhcp(3, xid, lease.address, lease.server);
+                            last_send = tick_now();
+                            offered = Some(lease);
+                            phase = 3;
+                        }
+                        Some(lease) if phase == 3 && lease.message_type == 5 => {
+                            // Apply the lease.
+                            // SAFETY: single-threaded statics.
+                            unsafe {
+                                *addr_of_mut!(CFG_IP) = lease.address;
+                                if lease.mask != [0; 4] {
+                                    *addr_of_mut!(CFG_MASK) = lease.mask;
+                                }
+                                if lease.gateway != [0; 4] {
+                                    *addr_of_mut!(CFG_GATEWAY) = lease.gateway;
+                                }
+                                if lease.dns != [0; 4] {
+                                    *addr_of_mut!(CFG_DNS) = lease.dns;
+                                }
+                                *addr_of_mut!(CACHE_VALID) = false;
+                            }
+                            build_arp(1, [0xff; 6], mac(), our_ip());
+                            send_frame(60);
+                            break (RESULT_OK, lease.lease_secs);
+                        }
+                        Some(lease) if lease.message_type == 6 => {
+                            break (RESULT_REFUSED, 0);
+                        }
+                        _ => note_drop(),
+                    }
+                }
+                None => handle_inbound(len),
+            },
+            Wait::Again => {
+                if tick_now().saturating_sub(last_send) >= NET03_RTX_TICKS {
+                    match (&offered, phase) {
+                        (Some(lease), 3) => {
+                            send_dhcp(3, xid, lease.address, lease.server);
+                        }
+                        _ => send_dhcp(1, xid, [0; 4], [0; 4]),
+                    }
+                    last_send = tick_now();
+                }
+            }
+            Wait::Timeout => break (RESULT_TIMEOUT, 0),
+        }
+    };
+    let timeout = u8::from(result == RESULT_TIMEOUT);
+    dhcp_reply(result, lease_secs, drops_start, timeout);
+}
+
+fn dns_name_valid(name: &[u8]) -> bool {
+    if name.is_empty() || name.len() > 63 {
+        return false;
+    }
+    name.split(|&byte| byte == b'.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && label.first() != Some(&b'-')
+            && label.last() != Some(&b'-')
+            && label
+                .iter()
+                .all(|&byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    })
+}
+
+fn skip_dns_name(payload: &[u8], mut at: usize) -> Option<usize> {
+    loop {
+        let len = *payload.get(at)?;
+        if len == 0 {
+            return Some(at + 1);
+        }
+        if len & 0xc0 == 0xc0 {
+            let target = (usize::from(len & 0x3f) << 8) | usize::from(*payload.get(at + 1)?);
+            if target >= payload.len() {
+                return None;
+            }
+            return Some(at + 2);
+        }
+        if len & 0xc0 != 0 || at + 1 + usize::from(len) > payload.len() {
+            return None;
+        }
+        at += 1 + usize::from(len);
+    }
+}
+
+/// Parse a DNS response for `id`: Some(ip) first A
+/// record, None well-formed negative (NXDOMAIN /
+/// no A answer); Err(()) malformed (mirror of the
+/// kernel model `parse_dns_a_response`).
+fn parse_dns(payload: &[u8], id: u16) -> Result<Option<[u8; 4]>, ()> {
+    if payload.len() < 12 {
+        return Err(());
+    }
+    let flags = u16::from_be_bytes([payload[2], payload[3]]);
+    if u16::from_be_bytes([payload[0], payload[1]]) != id
+        || flags & 0x8000 == 0
+        || flags & 0x7800 != 0
+    {
+        return Err(());
+    }
+    let questions = usize::from(u16::from_be_bytes([payload[4], payload[5]]));
+    let answers = usize::from(u16::from_be_bytes([payload[6], payload[7]]));
+    if questions > 1 || answers > 16 {
+        return Err(());
+    }
+    let mut at = 12;
+    for _ in 0..questions {
+        at = skip_dns_name(payload, at).ok_or(())?;
+        if at + 4 > payload.len() {
+            return Err(());
+        }
+        at += 4;
+    }
+    if flags & 0x000f != 0 {
+        return Ok(None);
+    }
+    for _ in 0..answers {
+        at = skip_dns_name(payload, at).ok_or(())?;
+        if at + 10 > payload.len() {
+            return Err(());
+        }
+        let kind = u16::from_be_bytes([payload[at], payload[at + 1]]);
+        let class = u16::from_be_bytes([payload[at + 2], payload[at + 3]]);
+        let rdlen = usize::from(u16::from_be_bytes([payload[at + 8], payload[at + 9]]));
+        if at + 10 + rdlen > payload.len() {
+            return Err(());
+        }
+        if kind == 1 && class == 1 && rdlen == 4 {
+            return Ok(Some(payload[at + 10..at + 14].try_into().unwrap()));
+        }
+        at += 10 + rdlen;
+    }
+    Ok(None)
+}
+
+fn dns_reply(result: u8, address: [u8; 4], drops_start: u64, timeout: u8) {
+    // SAFETY: single-threaded service statics.
+    let buf = unsafe { &mut *addr_of_mut!(NODE_BUF) };
+    buf[0] = 0xe7;
+    buf[1] = result;
+    buf[2..6].copy_from_slice(&address);
+    buf[6] = (drops() - drops_start) as u8;
+    buf[7] = timeout;
+    buf[8] = u8::from(present());
+    if sdk::send(zyros_abi::CHAN_CONSOLE_IN, &buf[..9]) != Ok(9) {
+        sdk::exit(95);
+    }
+}
+
+/// NET-03 DNS: resolve one A record through the
+/// configured DNS server (lease value, else the
+/// slirp default). ARP-resolves the next hop,
+/// retransmits the query inside one overall
+/// deadline, validates id/flags/question/answers
+/// before trusting the address.
+fn op_dns(name: &[u8]) {
+    let drops_start = drops();
+    if !present() || !dns_name_valid(name) {
+        dns_reply(RESULT_ABSENT, [0; 4], drops_start, 0);
+        return;
+    }
+    let server = dns_ip();
+    let deadline = Deadline::start(DNS_TOTAL_TICKS);
+    let Some(dst_mac) = resolve_next_hop(server, &deadline) else {
+        dns_reply(RESULT_TIMEOUT, [0; 4], drops_start, 1);
+        return;
+    };
+    let id = (tick_now() as u16) ^ 0x5a03;
+    let mut query = [0u8; 96];
+    query[0..2].copy_from_slice(&id.to_be_bytes());
+    query[2..4].copy_from_slice(&0x0100u16.to_be_bytes());
+    query[4..6].copy_from_slice(&1u16.to_be_bytes());
+    let mut at = 12;
+    for label in name.split(|&byte| byte == b'.') {
+        query[at] = label.len() as u8;
+        query[at + 1..at + 1 + label.len()].copy_from_slice(label);
+        at += 1 + label.len();
+    }
+    query[at] = 0;
+    query[at + 1..at + 3].copy_from_slice(&1u16.to_be_bytes());
+    query[at + 3..at + 5].copy_from_slice(&1u16.to_be_bytes());
+    let query_len = at + 5;
+    send_udp(
+        dst_mac,
+        server,
+        our_ip(),
+        DNS_CLIENT_PORT,
+        DNS_PORT,
+        &query[..query_len],
+    );
+    let mut last_send = tick_now();
+    let (result, address) = loop {
+        match deadline.recv(64) {
+            Wait::Frame(len) => match parse_udp_in(len, DNS_PORT, DNS_CLIENT_PORT) {
+                Some((payload_len, _, src_ip)) if src_ip == server => {
+                    match parse_dns(&udp_payload()[..payload_len], id) {
+                        Ok(Some(address)) => break (RESULT_OK, address),
+                        Ok(None) => break (RESULT_REFUSED, [0; 4]),
+                        Err(()) => note_drop(),
+                    }
+                }
+                Some(_) => note_drop(),
+                None => handle_inbound(len),
+            },
+            Wait::Again => {
+                if tick_now().saturating_sub(last_send) >= NET03_RTX_TICKS {
+                    send_udp(
+                        dst_mac,
+                        server,
+                        our_ip(),
+                        DNS_CLIENT_PORT,
+                        DNS_PORT,
+                        &query[..query_len],
+                    );
+                    last_send = tick_now();
+                }
+            }
+            Wait::Timeout => break (RESULT_TIMEOUT, [0; 4]),
+        }
+    };
+    let timeout = u8::from(result == RESULT_TIMEOUT);
+    dns_reply(result, address, drops_start, timeout);
+}
+
 #[no_mangle]
 pub extern "C" fn _start(pid: u64, magic: u64) -> ! {
     if !sdk::verify_entry(pid, magic) || sdk::getpid() != pid {
@@ -1469,7 +2051,7 @@ pub extern "C" fn _start(pid: u64, magic: u64) -> ! {
             // target). A refused send (link down) is a
             // counted drop, not a death (NET-01): the
             // service still acks and serves status.
-            build_arp(1, [0xff; 6], mac(), OUR_IP);
+            build_arp(1, [0xff; 6], mac(), our_ip());
             send_frame(60);
         }
         Err(error) if error.0 == ENOENT => {}
@@ -1489,7 +2071,14 @@ pub extern "C" fn _start(pid: u64, magic: u64) -> ! {
     // IPC recv cap must equal the 128-byte frame.
     let mut req = [0u8; 128];
     loop {
-        if sdk::recv(CHAN_REQ, &mut req) != Ok(8) || req[0] != 0xe0 {
+        // NET-03: the dns op carries the name in
+        // req[2..], so requests are variable-length;
+        // every other op keeps the exact 8-byte shape.
+        let req_len = match sdk::recv(CHAN_REQ, &mut req) {
+            Ok(len) if len >= 2 && req[0] == 0xe0 => len,
+            _ => sdk::exit(95),
+        };
+        if req[1] != 9 && req_len != 8 {
             sdk::exit(95);
         }
         match req[1] {
@@ -1503,6 +2092,16 @@ pub extern "C" fn _start(pid: u64, magic: u64) -> ! {
                 req[2..6].try_into().unwrap(),
                 u16::from_be_bytes([req[6], req[7]]),
             ),
+            8 => op_dhcp(),
+            9 => {
+                let mut name = [0u8; 63];
+                let name_len = req_len - 2;
+                if name_len > name.len() {
+                    sdk::exit(95);
+                }
+                name[..name_len].copy_from_slice(&req[2..req_len]);
+                op_dns(&name[..name_len]);
+            }
             _ => sdk::exit(95),
         }
     }

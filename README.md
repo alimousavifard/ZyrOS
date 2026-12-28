@@ -105,11 +105,14 @@ AD-05+06 (ADR-098) is accepted (PR #37, exact-commit CI green, merged `a09df2d`)
 AD-07 (ADR-099) is accepted at exact commit `94b9e65` by CI Run [#474](https://github.com/alimousavifard/ZyrOS/actions/runs/51980094239): an independent Rust `no_std` userspace workspace, a multi-page W^X ELF loaded as a normal-boot workload, per-process memory quota enforcement (`-ENOMEM`) and proportional frame allocation. The hello program verifies its memory and process identity, writes `rust-ok`, and exits with code 43. At that point init and the existing services remained embedded blobs; they have since migrated to Rust userspace (oksvc, netsvc, and init itself in USR-01).
 
 Unreleased since 0.4.1: reliability stage 2/3
-(ADR-127/128) and NET-02 bounded TCP in netsvc
-(ADR-129, operator `tcp` echo window and
-`tcp <ipv4>:<port>` verified-echo client;
-single connection, retransmit, bounded deadline;
-no socket API/DHCP/DNS/IPv6).
+(ADR-127/128), NET-02 bounded TCP in netsvc
+(ADR-129, accepted `b496d6f`, operator `tcp`
+echo window and `tcp <ipv4>:<port>`
+verified-echo client) and NET-03 DHCP + DNS
+(ADR-130, operator `dhcp` lease applied to the
+netsvc configuration and `dns <name>` A-record
+resolution; no socket API/IPv6, no DHCP renewal
+or DNS caching).
 
 Since 0.4.0 (release 0.4.1): disk recovery (STO-01, operator `format confirm` for recovery mounts only, degraded no-disk boot, ABI v0.20) and the reliability stage-1 fixes from external review of 0.4.0 — agent denied candidates no longer block recovery of other services, restart completion requires ack/heartbeat confirmation, evidence manifests seal real operation data (FIX-AGT-01..04, ADR-125), memory-core test compatibility and checked storage counters (FIX-MEM-01/FIX-STO-01, ADR-126), and device-model plus guest-proof tests wired into CI (FIX-CI-01).
 

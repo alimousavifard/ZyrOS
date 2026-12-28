@@ -87,6 +87,14 @@ pub enum OperatorCommand {
     /// echo, close). Codes append after FormatConfirm.
     TcpServer,
     TcpClient,
+    /// NET-03 (ADR-130): `dhcp` runs one bounded
+    /// DHCP DORA exchange in netsvc and applies the
+    /// lease (address/mask/gateway/DNS) to the
+    /// service configuration; `dns <name>` resolves
+    /// one A record through the configured DNS
+    /// server. Codes append after TcpClient.
+    Dhcp,
+    Dns,
     Unknown,
     Empty,
 }
@@ -143,6 +151,8 @@ impl OperatorCommand {
             Self::FormatConfirm => 38,
             Self::TcpServer => 39,
             Self::TcpClient => 40,
+            Self::Dhcp => 41,
+            Self::Dns => 42,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -192,6 +202,8 @@ impl OperatorCommand {
             Self::FormatConfirm => "format-confirm",
             Self::TcpServer => "tcp-server",
             Self::TcpClient => "tcp-client",
+            Self::Dhcp => "dhcp",
+            Self::Dns => "dns",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -322,6 +334,32 @@ pub fn tcp_target(line: &[u8]) -> Option<([u8; 4], u16)> {
     Some((ipv4_target(addr)?, value as u16))
 }
 
+/// The hostname of a `dns <name>` line (NET-03,
+/// ADR-130): 1..=63 bytes of dot-separated labels,
+/// each 1..=63 bytes of `[a-z0-9-]`, never starting
+/// or ending with a hyphen or dot. Lowercase only,
+/// matching the operator command shape; the netsvc
+/// resolver re-validates before building the query.
+pub fn dns_name(line: &[u8]) -> Option<&[u8]> {
+    let name = line.strip_prefix(b"dns ".as_slice())?;
+    if name.is_empty() || name.len() > 63 {
+        return None;
+    }
+    for label in name.split(|&byte| byte == b'.') {
+        if label.is_empty()
+            || label.len() > 63
+            || label.first() == Some(&b'-')
+            || label.last() == Some(&b'-')
+            || !label
+                .iter()
+                .all(|&byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        {
+            return None;
+        }
+    }
+    Some(name)
+}
+
 /// Parse one completed console line. Leading/trailing ASCII
 /// spaces are ignored; the command must match exactly
 /// (`spawn` runs the ELF workload, `kill` runs the waiter
@@ -368,6 +406,7 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         b"format" => OperatorCommand::Format,
         b"format confirm" => OperatorCommand::FormatConfirm,
         b"tcp" => OperatorCommand::TcpServer,
+        b"dhcp" => OperatorCommand::Dhcp,
         b"svc start fault" => svc_command(ServiceControlOp::Start, 1),
         b"svc stop fault" => svc_command(ServiceControlOp::Stop, 1),
         b"svc restart fault" => svc_command(ServiceControlOp::Restart, 1),
@@ -385,6 +424,7 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         b"svc restart kill" => svc_command(ServiceControlOp::Restart, 5),
         _ if ping_target(trimmed).is_some() => OperatorCommand::Ping,
         _ if tcp_target(trimmed).is_some() => OperatorCommand::TcpClient,
+        _ if dns_name(trimmed).is_some() => OperatorCommand::Dns,
         _ if note_text(trimmed).is_some() => OperatorCommand::WriteNote,
         _ if fs_put_parts(trimmed).is_some() => OperatorCommand::FsPut,
         _ if fs_name_arg(trimmed, b"fs get ").is_some() => OperatorCommand::FsGet,

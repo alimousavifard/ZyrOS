@@ -2562,6 +2562,37 @@ once=stopped/0/nonzero-exit net=running/0/none kill=idle/0/none\n"
         );
         assert_eq!(OperatorCommand::TcpClient.code(), 40);
         assert_eq!(OperatorCommand::TcpClient.as_str(), "tcp-client");
+        // NET-03: dhcp lease + dns A-record resolve.
+        assert_eq!(parse_operator_command(b"dhcp"), OperatorCommand::Dhcp);
+        assert_eq!(OperatorCommand::Dhcp.code(), 41);
+        assert_eq!(OperatorCommand::Dhcp.as_str(), "dhcp");
+        assert_eq!(
+            parse_operator_command(b"dns example.test"),
+            OperatorCommand::Dns
+        );
+        assert_eq!(OperatorCommand::Dns.code(), 42);
+        assert_eq!(OperatorCommand::Dns.as_str(), "dns");
+        assert_eq!(
+            dns_name(b"dns a-b.example-1.test"),
+            Some(b"a-b.example-1.test".as_slice())
+        );
+        for bad in [
+            b"dns".as_slice(),
+            b"dns ".as_slice(),
+            b"dns -bad.test".as_slice(),
+            b"dns bad-.test".as_slice(),
+            b"dns bad..test".as_slice(),
+            b"dns BAD.test".as_slice(),
+            b"dns bad_test".as_slice(),
+            b"dns .bad.test".as_slice(),
+            b"dns bad.test.".as_slice(),
+        ] {
+            assert_eq!(
+                parse_operator_command(bad),
+                OperatorCommand::Unknown,
+                "{bad:?}"
+            );
+        }
         assert_eq!(
             tcp_target(b"tcp 10.0.2.2:40001"),
             Some(([10, 0, 2, 2], 40001))
