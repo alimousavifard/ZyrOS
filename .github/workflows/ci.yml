@@ -14,7 +14,7 @@ jobs:
   build-and-boot:
     name: Build kernel and boot-test in QEMU
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     steps:
       - name: Check out source
@@ -309,6 +309,12 @@ jobs:
         shell: bash
         run: cargo clippy --manifest-path platform/Cargo.toml --workspace --all-targets --locked --target x86_64-unknown-linux-gnu
 
+      - name: Test device model on host (FIX-CI-01, ADR-126)
+        shell: bash
+        run: |
+          cargo test --locked -p zyros-device-model --target x86_64-unknown-linux-gnu
+          cargo check --locked -p zyros-device-model --target x86_64-unknown-none
+
       - name: Build kernel
         shell: bash
         run: bash ./scripts/build.sh
@@ -384,6 +390,30 @@ jobs:
 
       - name: Exercise default serial write, read and shutdown
         run: python3 scripts/test_serial_runtime.py
+
+      # FIX-CI-01 (ADR-126): guest proofs boot the serial
+      # ISO built above (build/zyros.iso). Sequential:
+      # fabric scripts bind fixed UDP ports.
+      - name: Agent recovery guest proof (FIX-CI-01)
+        run: python3 scripts/test_agent_guest.py
+
+      - name: Named-object fs guest proof (FIX-CI-01)
+        run: python3 scripts/test_fs_guest.py
+
+      - name: Storage quota guest proof (FIX-CI-01)
+        run: python3 scripts/test_quota_guest.py
+
+      - name: Storage recovery guest proof (FIX-CI-01)
+        run: python3 scripts/test_storage_recovery_guest.py
+
+      - name: Fabric guest proof (FIX-CI-01)
+        run: python3 scripts/test_fabric_guest.py
+
+      - name: Fabric two-node guest proof (FIX-CI-01)
+        run: python3 scripts/test_fabric_two_node.py
+
+      - name: Memory capacity guest proof (FIX-CI-01)
+        run: python3 scripts/test_memory_sizes.py
 
       - name: Build normal QEMU telemetry kernel
         shell: bash
