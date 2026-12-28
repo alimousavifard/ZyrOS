@@ -194,6 +194,12 @@ pub enum FsError {
     Full,
     /// Delete of a name that is not present.
     NotFound,
+    /// FIX-STO-01 (ADR-126): the persisted sequence
+    /// counter is exhausted (`u64::MAX`); appending
+    /// would wrap to the invalid sequence 0, so the
+    /// append refuses and nothing is written. The
+    /// syscall surface answers `-ENOSPC`.
+    SequenceExhausted,
 }
 
 /// Object name contract: 1..=16 bytes, first byte
@@ -919,14 +925,27 @@ impl StoreState {
         self.mount_state
     }
 
+    /// FIX-STO-01 (ADR-126): the sequence number the
+    /// next append would carry, or `None` when the
+    /// persisted counter is exhausted. Sequence 0 is
+    /// invalid on decode, so wrapping `u64::MAX + 1`
+    /// would write a record the next mount classes
+    /// corrupt; every append path refuses instead.
+    fn next_seq(&self) -> Option<u64> {
+        self.record.seq.checked_add(1)
+    }
+
     /// The record to append for the boot-counter increment:
     /// sequence and boot counter advance by one, note kept.
-    pub fn boot_record(&self) -> Record {
-        Record {
-            seq: self.record.seq + 1,
-            boot_count: self.record.boot_count + 1,
+    /// `None` when either persisted counter is exhausted
+    /// (FIX-STO-01): the caller skips the boot append and
+    /// serves the last-good record instead of wrapping.
+    pub fn boot_record(&self) -> Option<Record> {
+        Some(Record {
+            seq: self.next_seq()?,
+            boot_count: self.record.boot_count.checked_add(1)?,
             ..self.record
-        }
+        })
     }
 
     /// Whether the mounted record already carries a node
@@ -940,8 +959,8 @@ impl StoreState {
     /// existing identity is always preserved verbatim, so
     /// the identity is stable across reboots and torn
     /// appends fall back to the last-good identity.
-    pub fn boot_record_with_identity(&self, generated: u64) -> Record {
-        let mut record = self.boot_record();
+    pub fn boot_record_with_identity(&self, generated: u64) -> Option<Record> {
+        let mut record = self.boot_record()?;
         // FIX-02: identity is generated only on a writable
         // mount (fresh disk or v1 upgrade). A corrupt or
         // unsupported disk keeps node_id 0 in recovery; a
@@ -949,7 +968,7 @@ impl StoreState {
         if record.node_id == 0 && self.writable() {
             record.node_id = generate_node_id(generated);
         }
-        record
+        Some(record)
     }
 
     /// The record to append for `write note`, or `None` for
@@ -960,7 +979,7 @@ impl StoreState {
             return None;
         }
         let mut record = Record {
-            seq: self.record.seq + 1,
+            seq: self.next_seq()?,
             boot_count: self.record.boot_count,
             node_id: self.record.node_id,
             note_len: note.len(),
@@ -982,6 +1001,7 @@ impl StoreState {
         if !self.writable() {
             return Err(FsError::ReadOnly);
         }
+        let seq = self.next_seq().ok_or(FsError::SequenceExhausted)?;
         if !object_name_is_valid(name) {
             return Err(FsError::InvalidName);
         }
@@ -1031,7 +1051,7 @@ impl StoreState {
             cursor = end;
         }
         Ok(Record {
-            seq: self.record.seq + 1,
+            seq,
             objects_len: cursor,
             objects,
             ..self.record
@@ -1046,6 +1066,7 @@ impl StoreState {
         if !self.writable() {
             return Err(FsError::ReadOnly);
         }
+        let seq = self.next_seq().ok_or(FsError::SequenceExhausted)?;
         if !object_name_is_valid(name) {
             return Err(FsError::InvalidName);
         }
@@ -1055,7 +1076,7 @@ impl StoreState {
         let count = self.record.object_count();
         if count == 1 {
             return Ok(Record {
-                seq: self.record.seq + 1,
+                seq,
                 objects_len: 0,
                 objects: [0; OBJECT_REGION_BYTES],
                 ..self.record
@@ -1077,7 +1098,7 @@ impl StoreState {
             cursor = end;
         }
         Ok(Record {
-            seq: self.record.seq + 1,
+            seq,
             objects_len: cursor,
             objects,
             ..self.record
@@ -1158,8 +1179,8 @@ mod tests {
         let state = StoreState::mount(&scan);
         assert_eq!(state.next_slot, 2);
         assert!(state.note_at_boot);
-        assert_eq!(state.boot_record().seq, 3);
-        assert_eq!(state.boot_record().boot_count, 2);
+        assert_eq!(state.boot_record().unwrap().seq, 3);
+        assert_eq!(state.boot_record().unwrap().boot_count, 2);
     }
 
     #[test]
@@ -1172,7 +1193,7 @@ mod tests {
             let mut state = StoreState::mount(&scan);
             assert_eq!(state.record.boot_count, boot - 1);
             assert_eq!(state.note_at_boot, boot > 1);
-            let boot_record = state.boot_record_with_identity(0x1234);
+            let boot_record = state.boot_record_with_identity(0x1234).unwrap();
             assert!(disk.write_sector(state.next_slot as u64, &encode_record(&boot_record)));
             assert!(disk.flush());
             state.commit_append(boot_record);
@@ -1295,14 +1316,17 @@ mod tests {
         slots[0] = sector;
         let state = StoreState::mount(&scan_slots(&slots));
         assert!(!state.has_node_id());
-        let boot = state.boot_record_with_identity(1234);
+        let boot = state.boot_record_with_identity(1234).unwrap();
         assert_ne!(boot.node_id, 0);
         assert_eq!(boot.boot_count, 2);
         assert_eq!(boot.note_bytes(), b"hello-zyros");
         slots[1] = encode_record(&boot);
         let state = StoreState::mount(&scan_slots(&slots));
         assert!(state.has_node_id());
-        assert_eq!(state.boot_record_with_identity(9999).node_id, boot.node_id);
+        assert_eq!(
+            state.boot_record_with_identity(9999).unwrap().node_id,
+            boot.node_id
+        );
         // A v2 record with a zero identity is corrupt, and
         // a torn newest identity record falls back to the
         // last-good identity.
@@ -1311,7 +1335,7 @@ mod tests {
         let crc = sector_crc(&bad);
         bad[CRC_OFFSET..CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         assert_eq!(decode_sector(&bad).0, SlotClass::Corrupt);
-        slots[2] = encode_record(&state.boot_record());
+        slots[2] = encode_record(&state.boot_record().unwrap());
         slots[2][NODE_ID_OFFSET] ^= 0xff;
         let scan = scan_slots(&slots);
         assert_eq!(scan.corrupt_slots, 1);
@@ -1324,7 +1348,7 @@ mod tests {
         let state = StoreState::mount(&scan_slots(&slots));
         assert_eq!(state.mount_state, MountState::Fresh);
         assert!(state.writable());
-        assert_ne!(state.boot_record_with_identity(7).node_id, 0);
+        assert_ne!(state.boot_record_with_identity(7).unwrap().node_id, 0);
 
         // Healthy then Degraded (torn successor).
         let mut slots = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
@@ -1349,7 +1373,7 @@ mod tests {
         assert_eq!(scan.mount_state(), MountState::Corrupt);
         let state = StoreState::mount(&scan);
         assert!(!state.writable());
-        assert_eq!(state.boot_record_with_identity(7).node_id, 0);
+        assert_eq!(state.boot_record_with_identity(7).unwrap().node_id, 0);
         assert_eq!(state.note_record(b"x"), None);
 
         // Unsupported: intact record, unknown version.
@@ -1363,7 +1387,7 @@ mod tests {
         let state = StoreState::mount(&scan_slots(&slots));
         assert_eq!(state.mount_state, MountState::UnsupportedVersion);
         assert!(!state.writable());
-        assert_eq!(state.boot_record_with_identity(7).node_id, 0);
+        assert_eq!(state.boot_record_with_identity(7).unwrap().node_id, 0);
         assert_eq!(state.note_record(b"x"), None);
 
         // ReadOnly: last-good served, newer record protected.
@@ -1428,7 +1452,7 @@ mod tests {
         // each appended and flushed through the ramdisk.
         let mut disk = RamDisk::new();
         let mut state = StoreState::mount(&scan_slots(&disk.sectors));
-        let boot = state.boot_record_with_identity(0x1234);
+        let boot = state.boot_record_with_identity(0x1234).unwrap();
         assert!(disk.write_sector(state.next_slot as u64, &encode_record(&boot)));
         assert!(disk.flush());
         state.commit_append(boot);
@@ -1468,7 +1492,7 @@ mod tests {
             Some(b"two two".as_slice())
         );
         assert_eq!(state.record.note_bytes(), b"hello-zyros");
-        let boot = state.boot_record_with_identity(9999);
+        let boot = state.boot_record_with_identity(9999).unwrap();
         assert_eq!(boot.node_id, state.record.node_id);
         assert_eq!(boot.object_count(), 2);
         state.commit_append(boot);
@@ -1554,6 +1578,49 @@ mod tests {
     }
 
     #[test]
+    fn sequence_and_boot_count_exhaustion_refuse_appends() {
+        // FIX-STO-01 (ADR-126): a last-good record at
+        // u64::MAX must refuse every append instead of
+        // wrapping to the invalid sequence/boot 0.
+        let mut slots = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        let mut exhausted = record(u64::MAX, u64::MAX, b"last");
+        let put = {
+            let state = StoreState::mount(&scan_slots(&slots));
+            state.fs_put_record(b"a", b"x").unwrap()
+        };
+        exhausted.objects_len = put.objects_len;
+        exhausted.objects = put.objects;
+        slots[0] = encode_record(&exhausted);
+        let scan = scan_slots(&slots);
+        assert_eq!(scan.valid_slots, 1);
+        let state = StoreState::mount(&scan);
+        assert!(state.writable());
+        assert_eq!(state.boot_record(), None);
+        assert_eq!(state.boot_record_with_identity(7), None);
+        assert_eq!(state.note_record(b"next"), None);
+        assert_eq!(
+            state.fs_put_record(b"b", b"y"),
+            Err(FsError::SequenceExhausted)
+        );
+        assert_eq!(
+            state.fs_delete_record(b"a"),
+            Err(FsError::SequenceExhausted)
+        );
+        // Boot counter alone exhausted: boot append
+        // refuses, note/fs appends still advance seq.
+        slots[0] = encode_record(&record(9, u64::MAX, b"last"));
+        let state = StoreState::mount(&scan_slots(&slots));
+        assert_eq!(state.boot_record(), None);
+        assert_eq!(state.note_record(b"next").unwrap().seq, 10);
+        assert_eq!(state.fs_put_record(b"a", b"x").unwrap().seq, 10);
+        // One below the ceiling still appends exactly.
+        slots[0] = encode_record(&record(u64::MAX - 1, u64::MAX - 1, b""));
+        let state = StoreState::mount(&scan_slots(&slots));
+        let boot = state.boot_record().unwrap();
+        assert_eq!((boot.seq, boot.boot_count), (u64::MAX, u64::MAX));
+    }
+
+    #[test]
     fn fs01_capacity_name_data_and_recovery_refusals() {
         let (_, mut state) = mounted_with_objects();
         assert_eq!(state.fs_put_record(b"", b"x"), Err(FsError::InvalidName));
@@ -1583,7 +1650,7 @@ mod tests {
         // Count capacity: 8 objects fit, the 9th is Full,
         // replacing an existing one still works.
         let mut full = StoreState::mount(&scan_slots(&[[0u8; SECTOR_BYTES]; SLOT_COUNT]));
-        let boot = full.boot_record_with_identity(7);
+        let boot = full.boot_record_with_identity(7).unwrap();
         full.commit_append(boot);
         for index in 0..MAX_OBJECTS {
             let name = [b'o', b'0' + index as u8];
@@ -1596,7 +1663,7 @@ mod tests {
         // exceed 404 packed bytes; the second is Full and
         // nothing was appended (state unchanged).
         let mut region_full = StoreState::mount(&scan_slots(&[[0u8; SECTOR_BYTES]; SLOT_COUNT]));
-        let boot = region_full.boot_record_with_identity(7);
+        let boot = region_full.boot_record_with_identity(7).unwrap();
         region_full.commit_append(boot);
         let first = region_full
             .fs_put_record(b"aaaaaaaaaaaaaaaa", &[b'x'; OBJECT_DATA_MAX_BYTES])
@@ -1618,7 +1685,7 @@ mod tests {
         assert_eq!(recovery.mount_state, MountState::Corrupt);
         assert_eq!(recovery.fs_put_record(b"a", b"x"), Err(FsError::ReadOnly));
         assert_eq!(recovery.fs_delete_record(b"a"), Err(FsError::ReadOnly));
-        assert_eq!(recovery.boot_record_with_identity(7).node_id, 0);
+        assert_eq!(recovery.boot_record_with_identity(7).unwrap().node_id, 0);
         state.note_io_failure();
         assert_eq!(state.mount_state, MountState::ReadOnly);
         assert_eq!(state.fs_put_record(b"a", b"x"), Err(FsError::ReadOnly));
@@ -1643,7 +1710,7 @@ mod tests {
         assert_eq!(fresh.mount_state, MountState::Fresh);
         assert_eq!(fresh.format_record(7), None);
         let mut healthy = fresh;
-        let boot = healthy.boot_record_with_identity(7);
+        let boot = healthy.boot_record_with_identity(7).unwrap();
         healthy.commit_append(boot);
         assert_eq!(healthy.format_record(9), None);
         // Corrupt mount: format record restarts seq/boot

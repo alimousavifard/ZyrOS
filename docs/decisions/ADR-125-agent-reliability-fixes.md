@@ -1,7 +1,7 @@
 # ADR-125: Agent reliability fixes — skip denied, dedup key, confirmed completion, real evidence (FIX-AGT-01..04)
 
-Status: FIX-AGT-01..04 implemented locally;
-exact-commit CI is the acceptance gate.
+Status: FIX-AGT-01..04 accepted on main
+`818bc3c` after exact-commit CI green (PR #69).
 
 ## Context
 

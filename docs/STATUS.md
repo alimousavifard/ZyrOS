@@ -1,4 +1,20 @@
-## FIX-AGT-01..04 — agent reliability (implemented locally)
+## FIX-MEM-01 / FIX-STO-01 / FIX-CI-01 — reliability stage 1 rest (implemented locally; CI package manual)
+
+[ADR-126](decisions/ADR-126-reliability-stage1-rest.md)
+documents the rest of the v0.4.1 stage-1 fixes:
+memory-core zone-planner tests bind the regions
+array before `SliceMap` (23 temporary-borrow sites
+Rust 1.85.1 rejected); storage seq/boot counters
+are checked on every append (exhaustion refuses
+classed, never wraps to invalid 0; fs answers
+`-ENOSPC` `class=exhausted`, boot append skipped
+degraded); `zyros-abi` package synced to ABI
+v0.20 (`0.20.0`). FIX-CI-01 device-model + guest
+proof CI wiring is a prepared manual `ci.yml`
+package, not yet applied or claimed. Exact-commit
+CI is the acceptance gate for the code fixes.
+
+## FIX-AGT-01..04 — agent reliability (accepted `818bc3c`)
 
 [ADR-125](decisions/ADR-125-agent-reliability-fixes.md)
 documents the fixes for the external-review agent
@@ -15,7 +31,8 @@ the real task/service/generation/pid/state/cause/
 decision/ticks/policy/counters. Agent static state
 1920 -> 3112 bytes, registry updated. Device-model
 host tests and the agent guest proof cover the new
-behavior; exact-commit CI is the acceptance gate.
+behavior; accepted on main `818bc3c` after
+exact-commit CI green (PR #69).
 
 ## STO-01 — disk recovery (accepted `5ebd780`)
 

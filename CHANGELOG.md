@@ -12,6 +12,22 @@ accepted only after exact-commit CI passes; see
 
 ### Fixed
 
+- FIX-MEM-01 + FIX-STO-01 reliability stage 1 rest
+  (ADR-126): memory-core zone-planner tests bind
+  the regions array before `SliceMap` (23 sites;
+  Rust 1.85.1 rejected the temporary-borrow form
+  with E0716); storage sequence/boot counters are
+  checked on every append path — exhaustion at
+  `u64::MAX` refuses classed (boot append skipped
+  degraded, note refused, fs `-ENOSPC`
+  `class=exhausted`) instead of wrapping to the
+  invalid 0; `zyros-abi` package version and
+  description synced to ABI v0.20 (`0.20.0`).
+  FIX-CI-01 (device-model tests + agent/fabric/
+  memory/fs/quota/storage-recovery guest proofs in
+  CI) is prepared as a manual `ci.yml` package;
+  not CI-wired until applied.
+
 - FIX-AGT-01..04 agent reliability (ADR-125): a
   policy-denied restart candidate no longer blocks
   agent recovery of other failed services (skipped
