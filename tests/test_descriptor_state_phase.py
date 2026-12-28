@@ -9,12 +9,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
+PHASES = ROOT / "src" / "boot" / "orchestrator" / "phases.rs"  # REF-01 ADR-128
 DESCRIPTOR_STATE = ROOT / "src" / "boot" / "orchestrator" / "descriptor_state.rs"
 
 
 class DescriptorStatePhaseTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
+        self.orchestrator = (ORCHESTRATOR.read_text(encoding="utf-8") + PHASES.read_text(encoding="utf-8"))
         self.capture = DESCRIPTOR_STATE.read_text(encoding="utf-8")
 
     def test_descriptor_state_phase_is_registered_and_called_after_inventory(self) -> None:

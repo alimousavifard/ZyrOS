@@ -15,6 +15,7 @@ PAGING_BUILD = X86 / "paging_build.rs"
 PAGING_INSPECT = X86 / "paging_inspect.rs"
 CPU_INIT = ROOT / "src" / "boot" / "cpu_init.rs"
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
+PHASES = ROOT / "src" / "boot" / "orchestrator" / "phases.rs"  # REF-01 ADR-128
 ARCH_MOD = X86 / "mod.rs"
 
 
@@ -133,7 +134,7 @@ class PatMmioContractTests(unittest.TestCase):
         self.assertIn("tlb_invalidations=", report)
 
     def test_pat_contract_runs_in_boot_regression_path(self) -> None:
-        source = ORCHESTRATOR.read_text(encoding="utf-8")
+        source = (ORCHESTRATOR.read_text(encoding="utf-8") + PHASES.read_text(encoding="utf-8"))
         qemu = (ROOT / "scripts" / "test-qemu.sh").read_text(encoding="utf-8")
         self.assertIn("arch::x86_64::pat::test_contract()", source)
         self.assertIn("ZYROS_PAT_POLICY_CONTRACT_PASSED", source)

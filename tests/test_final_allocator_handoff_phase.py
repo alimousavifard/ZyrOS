@@ -9,13 +9,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
+PHASES = ROOT / "src" / "boot" / "orchestrator" / "phases.rs"  # REF-01 ADR-128
 PHASE = ROOT / "src" / "boot" / "orchestrator" / "final_allocator_handoff.rs"
 BUDDY_COMMIT = ROOT / "src" / "boot" / "orchestrator" / "buddy_commit.rs"
 
 
 class FinalAllocatorHandoffPhaseTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
+        self.orchestrator = (ORCHESTRATOR.read_text(encoding="utf-8") + PHASES.read_text(encoding="utf-8"))
         self.phase = PHASE.read_text(encoding="utf-8")
         self.buddy_commit = BUDDY_COMMIT.read_text(encoding="utf-8")
 

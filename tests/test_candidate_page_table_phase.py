@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
+PHASES = ROOT / "src" / "boot" / "orchestrator" / "phases.rs"  # REF-01 ADR-128
 PHASE = ROOT / "src" / "boot" / "orchestrator" / "candidate_page_table.rs"
 BUDDY_COMMIT = ROOT / "src" / "boot" / "orchestrator" / "buddy_commit.rs"
 WORKSPACES = ROOT / "src" / "boot" / "workspaces.rs"
@@ -18,7 +19,7 @@ CR3_GATE = ROOT / "src" / "boot" / "orchestrator" / "cr3_gate.rs"
 
 class CandidatePageTablePhaseTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
+        self.orchestrator = (ORCHESTRATOR.read_text(encoding="utf-8") + PHASES.read_text(encoding="utf-8"))
         self.phase = PHASE.read_text(encoding="utf-8")
         self.buddy_commit = BUDDY_COMMIT.read_text(encoding="utf-8")
         self.workspaces = WORKSPACES.read_text(encoding="utf-8")

@@ -60,7 +60,7 @@ class ApicResourceRegistrySourceContractTests(unittest.TestCase):
 
     def test_boot_path_uses_cpu_identity_and_memory_map_without_widening_handoff(self):
         cpu = (ROOT / "src/boot/cpu_init.rs").read_text()
-        orchestrator = (ROOT / "src/boot/orchestrator/mod.rs").read_text()
+        orchestrator = ((ROOT / "src/boot/orchestrator/mod.rs").read_text() + (ROOT / "src/boot/orchestrator/phases.rs").read_text())
         integration = (ROOT / "src/boot/orchestrator/apic_resources.rs").read_text()
         self.assertIn("let boot_cpu = CpuInfo::detect();", integration)
         self.assertIn("let cpu_features = boot_cpu.features();", integration)
@@ -86,7 +86,7 @@ class ApicResourceRegistrySourceContractTests(unittest.TestCase):
         self.assertNotIn("cpu_features:", orchestrator)
 
     def test_runtime_contract_test_is_wired_into_boot(self):
-        orchestrator = (ROOT / "src/boot/orchestrator/mod.rs").read_text()
+        orchestrator = ((ROOT / "src/boot/orchestrator/mod.rs").read_text() + (ROOT / "src/boot/orchestrator/phases.rs").read_text())
         self.assertIn("interrupts::test_resource_registry_contract()", orchestrator)
         self.assertIn("ZYROS_APIC_RESOURCE_REGISTRY_CONTRACT_PASSED", orchestrator)
         self.assertIn("ZYROS_APIC_RESOURCE_REGISTRY_CONTRACT_FAILED", orchestrator)

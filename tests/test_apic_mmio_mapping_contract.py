@@ -72,7 +72,7 @@ class ApicMmioMappingContractTests(unittest.TestCase):
 
     def test_qemu_experiment_consumes_live_boot_evidence_only(self):
         boot = (ROOT / "src/boot/orchestrator/apic_resources.rs").read_text()
-        orchestrator = (ROOT / "src/boot/orchestrator/mod.rs").read_text()
+        orchestrator = ((ROOT / "src/boot/orchestrator/mod.rs").read_text() + (ROOT / "src/boot/orchestrator/phases.rs").read_text())
         experiment = (ROOT / "src/arch/x86_64/buddy_page_table.rs").read_text()
         self.assertIn("candidate.mmio_mapping_candidate()", orchestrator)
         self.assertIn("apic_mmio_candidate.as_ref()", orchestrator)

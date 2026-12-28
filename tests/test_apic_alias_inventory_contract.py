@@ -43,7 +43,7 @@ class ApicAliasInventoryContractTests(unittest.TestCase):
         self.assertIn("PatError::ConflictingAliasPermissions", (ROOT / "src/arch/x86_64/interrupts/resource_contract.rs").read_text())
 
     def test_boot_runs_alias_audit_after_table_inventory_and_keeps_failure_nonfatal(self):
-        orchestrator = (ROOT / "src/boot/orchestrator/mod.rs").read_text()
+        orchestrator = ((ROOT / "src/boot/orchestrator/mod.rs").read_text() + (ROOT / "src/boot/orchestrator/phases.rs").read_text())
         integration = (ROOT / "src/boot/orchestrator/apic_resources.rs").read_text()
         inventory_at = orchestrator.index("machine_inventory::inventory_active_page_tables(")
         audit_at = orchestrator.index("apic_resources::audit_candidate_aliases(")
@@ -57,7 +57,7 @@ class ApicAliasInventoryContractTests(unittest.TestCase):
     def test_inventory_completeness_is_an_explicit_unsafe_precondition(self):
         source = (ROOT / "src/arch/x86_64/interrupts.rs").read_text()
         integration = (ROOT / "src/boot/orchestrator/apic_resources.rs").read_text()
-        orchestrator = (ROOT / "src/boot/orchestrator/mod.rs").read_text()
+        orchestrator = ((ROOT / "src/boot/orchestrator/mod.rs").read_text() + (ROOT / "src/boot/orchestrator/phases.rs").read_text())
         self.assertIn("pub(crate) unsafe fn audit_active_aliases", source)
         self.assertIn("pub(super) unsafe fn audit_candidate_aliases", integration)
         self.assertIn("SAFETY: active_page_table_records is the complete validated slice", orchestrator)

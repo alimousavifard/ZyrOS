@@ -10,6 +10,17 @@ accepted only after exact-commit CI passes; see
 
 ## [Unreleased]
 
+### Changed
+
+- Reliability stage 3 refactors (ADR-128,
+  REF-01..06), behavior-preserving: boot phases
+  split to `orchestrator/phases.rs`; schedpol and
+  unified geometry/snapshot splits via `#[path]`
+  re-export; central storage `next_record()`
+  builder for boot/note/fs appends; behavioral
+  state-transition test; ABI version table in
+  `docs/ABI_SDK.md`.
+
 ### Fixed
 
 - Reliability stage 2 (ADR-127, REL-01..04):

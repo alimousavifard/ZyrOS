@@ -47,7 +47,7 @@ class ApicBaseSnapshotContractTests(unittest.TestCase):
 
     def test_boot_path_keeps_snapshot_optional_and_does_not_write_hardware(self):
         integration = (ROOT / "src/boot/orchestrator/apic_resources.rs").read_text()
-        orchestrator = (ROOT / "src/boot/orchestrator/mod.rs").read_text()
+        orchestrator = ((ROOT / "src/boot/orchestrator/mod.rs").read_text() + (ROOT / "src/boot/orchestrator/phases.rs").read_text())
         self.assertIn("apic_base: Option<ApicBaseSnapshot>", integration)
         self.assertIn("ApicBaseSnapshot::capture(", integration)
         self.assertIn("ZYROS_APIC_BASE_SNAPSHOT_CAPTURED", integration)

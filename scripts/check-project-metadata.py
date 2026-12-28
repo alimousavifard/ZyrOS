@@ -490,7 +490,9 @@ for relative in ("README.md", "CONTRIBUTING.md", "docs/STATUS.md",
 
 # Preserve the existing boot contract test wiring checks.
 contract_tests = read("src/boot/contract_tests.rs")
-main = read("src/boot/orchestrator/mod.rs")
+# REF-01 (ADR-128): module gates live in mod.rs,
+# phase call sites in phases.rs; check both as one.
+main = read("src/boot/orchestrator/mod.rs") + read("src/boot/orchestrator/phases.rs")
 cr3_gate = read("src/boot/orchestrator/cr3_gate.rs")
 final_allocator_handoff = read("src/boot/orchestrator/final_allocator_handoff.rs")
 frame_smoke_test = read("src/boot/orchestrator/frame_smoke_test.rs")

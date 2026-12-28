@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
+PHASES = ROOT / "src" / "boot" / "orchestrator" / "phases.rs"  # REF-01 ADR-128
 RESERVATION_STATE = (
     ROOT / "src" / "boot" / "orchestrator" / "reservation_state.rs"
 )
@@ -16,7 +17,7 @@ RESERVATION_STATE = (
 
 class ReservationStatePhaseTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
+        self.orchestrator = (ORCHESTRATOR.read_text(encoding="utf-8") + PHASES.read_text(encoding="utf-8"))
         self.phase = RESERVATION_STATE.read_text(encoding="utf-8")
 
     def test_reservation_state_module_is_registered_in_canonical_order(self) -> None:

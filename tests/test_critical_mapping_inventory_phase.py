@@ -9,12 +9,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
+PHASES = ROOT / "src" / "boot" / "orchestrator" / "phases.rs"  # REF-01 ADR-128
 PHASE = ROOT / "src" / "boot" / "orchestrator" / "critical_mapping_inventory.rs"
 
 
 class CriticalMappingInventoryPhaseTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
+        self.orchestrator = (ORCHESTRATOR.read_text(encoding="utf-8") + PHASES.read_text(encoding="utf-8"))
         self.phase = PHASE.read_text(encoding="utf-8")
 
     def test_critical_mapping_inventory_module_is_registered_in_canonical_order(self) -> None:

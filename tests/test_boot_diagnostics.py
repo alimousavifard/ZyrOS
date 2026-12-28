@@ -9,6 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "src" / "boot" / "orchestrator" / "mod.rs"
+PHASES = ROOT / "src" / "boot" / "orchestrator" / "phases.rs"  # REF-01 ADR-128
 CR3_ROLLBACK = ROOT / "src" / "boot" / "orchestrator" / "cr3_rollback.rs"
 CR3_RETENTION_AUDIT = ROOT / "src" / "boot" / "orchestrator" / "cr3_retention_audit.rs"
 BUDDY_PAGE_TABLE = ROOT / "src" / "arch" / "x86_64" / "buddy_page_table.rs"
@@ -35,7 +36,7 @@ class BootDiagnosticTests(unittest.TestCase):
         self.assertEqual(source.count(marker), 1)
 
     def test_early_orchestrator_stack_checkpoints_are_emitted_in_boot_order(self) -> None:
-        source = ORCHESTRATOR.read_text(encoding="utf-8")
+        source = (ORCHESTRATOR.read_text(encoding="utf-8") + PHASES.read_text(encoding="utf-8"))
         phases = (
             "post_cpu_init",
             "post_boot_info_capture",
@@ -99,7 +100,7 @@ class BootDiagnosticTests(unittest.TestCase):
 
     def test_acpi_catalog_is_bss_backed_and_boot_snapshot_stays_small(self) -> None:
         info = BOOT_INFO.read_text(encoding="utf-8")
-        orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
+        orchestrator = (ORCHESTRATOR.read_text(encoding="utf-8") + PHASES.read_text(encoding="utf-8"))
         reservation_build = (
             ROOT / "src" / "boot" / "orchestrator" / "reservation_build.rs"
         ).read_text(encoding="utf-8")
@@ -160,7 +161,7 @@ class BootDiagnosticTests(unittest.TestCase):
         )
 
     def test_pre_reclaim_subphase_checkpoints_are_ordered(self) -> None:
-        source = ORCHESTRATOR.read_text(encoding="utf-8")
+        source = (ORCHESTRATOR.read_text(encoding="utf-8") + PHASES.read_text(encoding="utf-8"))
         reservation_build = (
             ROOT / "src" / "boot" / "orchestrator" / "reservation_build.rs"
         ).read_text(encoding="utf-8")
@@ -200,7 +201,7 @@ class BootDiagnosticTests(unittest.TestCase):
         )
 
     def test_stage_local_stack_checkpoints_are_emitted_in_boot_order(self) -> None:
-        orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
+        orchestrator = (ORCHESTRATOR.read_text(encoding="utf-8") + PHASES.read_text(encoding="utf-8"))
         cr3_rollback = CR3_ROLLBACK.read_text(encoding="utf-8")
         retention_audit = CR3_RETENTION_AUDIT.read_text(encoding="utf-8")
         source = orchestrator + cr3_rollback + retention_audit
@@ -285,7 +286,7 @@ class BootDiagnosticTests(unittest.TestCase):
             positions.append(source.index(marker))
         self.assertEqual(positions, sorted(positions))
 
-        orchestrator = ORCHESTRATOR.read_text(encoding="utf-8")
+        orchestrator = (ORCHESTRATOR.read_text(encoding="utf-8") + PHASES.read_text(encoding="utf-8"))
         experiment = (ROOT / "src" / "boot" / "orchestrator" / "buddy_experiment.rs").read_text(
             encoding="utf-8"
         )
