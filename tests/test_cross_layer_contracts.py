@@ -566,12 +566,22 @@ class FsContractTests(unittest.TestCase):
         model = read("crates/zyros-device-model/src/lib.rs")
         for name in ("diagnose", "agent_policy", "OperatorIntent",
                      "AGENT_MAX_RESTARTS_PER_SERVICE",
-                     "AGENT_RESTART_COOLDOWN_TICKS"):
+                     "AGENT_RESTART_COOLDOWN_TICKS",
+                     # FIX-AGT-01..04 (ADR-125): skip-denied
+                     # cycle, structured dedup key, bounded
+                     # confirmation, sealed evidence.
+                     "diagnose_cycle", "DiagnosisKey",
+                     "PendingConfirmation", "AwaitingConfirmation",
+                     "AGENT_CONFIRM_TIMEOUT_TICKS", "fn sealed"):
             self.assertIn(name, model)
         agent = read("src/execution/unified_guest/agent.rs")
         for name in ("agent_check", "[RT-AGENT]", "AuditKind::PolicyDenied",
-                     "AuditKind::TaskCompleted", "agent_ack_consume"):
+                     "AuditKind::TaskCompleted", "agent_ack_consume",
+                     "denied-skipped", "restart-spawned",
+                     "agent_note_heartbeat", "resolve_confirmation"):
             self.assertIn(name, agent)
+        # FIX-AGT-04: no constant-string manifest hash.
+        self.assertNotIn('content_hash(b"zyros-agent-', agent)
         dispatcher = read("src/execution/unified_guest/dispatcher.rs")
         self.assertIn("with_context(agent_check)", dispatcher)
 

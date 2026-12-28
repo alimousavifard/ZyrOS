@@ -11,9 +11,11 @@ and netsvc must stay stopped -> `svc start net` ->
 `kill net` (the manual start already consumed the
 supervisor restart budget, so the kill leaves netsvc
 Failed) -> wait -> the agent must
-restart netsvc autonomously ([RT-AGENT] restart-queued +
-restarted) -> `agent`/`status` show it running with one
-agent restart -> clean shutdown (init resyncs the
+restart netsvc autonomously ([RT-AGENT] restart-queued,
+restart-spawned, then restarted only after netsvc's
+start ack confirms it, FIX-AGT-03) -> `agent`/`status`
+show it running with one agent restart and
+task=completed -> clean shutdown (init resyncs the
 agent-restarted pid before stopping services).
 """
 import os
@@ -39,7 +41,7 @@ def main():
         (b"status\r", b"net=stopped", 0.2),
         (b"svc start net\r", b"svc start net: running", 0.2),
         (b"kill net\r", b"svc: error", 1.5),
-        (b"agent\r", b"restarts=1", 0.2),
+        (b"agent\r", b"task=completed", 0.2),
         (b"status\r", b"net=running", 0.2),
         (b"shutdown\r", None, 0.0),
     ]
@@ -112,10 +114,20 @@ def main():
             problems.append(f"completed {step}/{len(steps)} steps")
         for marker in ("terminal=clean", "power_shutdown=1",
                        "[RT-AGENT]", "action=denied reason=operator-intent",
-                       "detail=restart-queued", "action=restarted svc=4",
-                       "act=denied:operator-intent", "restarts=1"):
+                       "detail=restart-queued",
+                       "action=restart-spawned svc=4",
+                       "action=restarted svc=4",
+                       "act=denied:operator-intent", "restarts=1",
+                       "task=completed"):
             if marker not in text:
                 problems.append(f"missing {marker}")
+        # FIX-AGT-03: spawn is recorded before, and
+        # separately from, ack-confirmed completion.
+        if ("action=restart-spawned svc=4" in text
+                and "action=restarted svc=4" in text
+                and text.index("action=restart-spawned svc=4")
+                > text.index("action=restarted svc=4")):
+            problems.append("restarted recorded before restart-spawned")
         try:
             check_operational(text, "production", "shutdown")
         except Exception as error:  # checker raises on mismatch

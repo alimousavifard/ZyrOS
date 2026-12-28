@@ -1,7 +1,7 @@
 # ADR-124: Disk recovery — confirmed format and degraded no-disk boot (STO-01)
 
-Status: STO-01 implemented locally; exact-commit CI
-is the acceptance gate.
+Status: STO-01 accepted on main `5ebd780`
+(exact-commit CI green, PR #68).
 
 ## Context
 
