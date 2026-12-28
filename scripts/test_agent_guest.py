@@ -17,6 +17,10 @@ start ack confirms it, FIX-AGT-03) -> `agent`/`status`
 show it running with one agent restart and
 task=completed -> clean shutdown (init resyncs the
 agent-restarted pid before stopping services).
+INT-01: the restart runs as an authorized plan
+(plan=execute/5 why=first-remedy in [RT-AGENT],
+plan=/mem=/tools=6 on the operator line) and the
+confirmed outcome is recorded in episodic memory.
 """
 import os
 from pathlib import Path
@@ -118,7 +122,9 @@ def main():
                        "action=restart-spawned svc=4",
                        "action=restarted svc=4",
                        "act=denied:operator-intent", "restarts=1",
-                       "task=completed"):
+                       "task=completed",
+                       "plan=execute/5", "why=first-remedy",
+                       "tools=6"):
             if marker not in text:
                 problems.append(f"missing {marker}")
         # FIX-AGT-03: spawn is recorded before, and
