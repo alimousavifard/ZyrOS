@@ -1,4 +1,24 @@
-## INT-01 — Intelligence Core foundation (ADR-131, proposed)
+## SEC-01 — Fabric/network security (ADR-132, proposed)
+
+External-review fixes: Fabric wire v2 signs
+sender+recipient+random session+sequence;
+`sender == own_id` reflection and wrong-recipient
+frames rejected; session establishment is
+challenge-response (Hello learns nothing, Proof
+echoing a fresh challenge establishes), so captured
+frames cannot replay after receiver restart and a
+rebooted sender re-proves instead of lockout. No
+compiled-in key: operator `fabric key <64 hex>`
+(code 43) provisions the pre-shared key into the
+persistent store (reserved `fabric.key`, fs surface
+refuses it); `fabric` without a key is refused.
+Netsvc HMAC-DRBG (RDRAND, else TSC/tick/MAC)
+randomizes TCP ISNs/client port, DNS id/source
+port, DHCP xid and fabric entropy. No ABI change,
+remote Observe only, still no encryption or
+enrollment. Acceptance after exact-commit CI.
+
+## INT-01 — Intelligence Core foundation (ADR-131, accepted `0d513e3`)
 
 Deterministic planner over the AGT-01 diagnosis:
 goal `maintain-node-health`, six registered tools

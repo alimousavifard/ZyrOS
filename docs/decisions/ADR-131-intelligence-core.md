@@ -1,6 +1,6 @@
 # ADR-131: Intelligence Core foundation — planner, memory, tool registry (INT-01)
 
-Status: proposed (local; acceptance after exact-commit CI)
+Status: accepted (merged `0d513e3`)
 
 ## Context
 

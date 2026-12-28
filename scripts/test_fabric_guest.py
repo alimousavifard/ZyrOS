@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""FAB-02 guest proof: fabric frames on the real node.
+"""FAB-02/SEC-01 guest proof: fabric on the real node.
 
 Operational QEMU node on a QEMU socket netdev in TCP
-connect mode (raw Ethernet, length-prefixed; UDP
-sendto is not permitted in every harness). The operator
-opens
-one bounded `fabric` listen window; this host peer
-(build-time test key, ADR-122) sends Hello and an
-Observe request, expects authenticated Hello /
-ObserveResponse replies carrying the kernel-built
-native summary, then a policy-denied Power request, a
-replay and a tampered frame, which must be rejected.
-The operator line must report accepted=3 rejected=2
-peer=1, and shutdown stays clean.
+connect mode (raw Ethernet, length-prefixed). The
+operator first proves `fabric` without a key is
+refused, provisions a key (`fabric key <hex>`,
+ADR-132; the key below exists only in this script),
+then opens one bounded listen window. This host peer
+runs the wire-v2 challenge-response handshake, an
+Observe request and a policy-denied Power request,
+then replay, tamper, reflection (the guest's own
+announce looped back), wrong-recipient and
+pre-proof-observe frames, which must be rejected.
+Operator line: accepted=4 rejected=5 peer=1; clean
+shutdown.
 """
 import hashlib
 import hmac
@@ -30,8 +31,9 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_runtime_gate import check_operational
 
-KEY = b"zyros-fabric-test-key-0000000001"
+KEY = bytes(range(1, 33))  # script-only test key
 PEER_ID = 0xFAB00001
+PEER_SESSION = 0x5EC01001
 HOST_PORT = 17780
 GUEST_MAC = bytes.fromhex("525400123456")
 PEER_MAC = bytes.fromhex("525400aabbcc")
@@ -44,23 +46,24 @@ def summary(node_id, boot=1, health=0):
     return body + bytes(8)
 
 
-def frame(kind, sender, nonce, payload):
-    head = b"ZYF1" + bytes([1, kind, 0, 0])
-    head += struct.pack("<QQHH", sender, nonce, len(payload), 0)
+def frame(kind, sender, recipient, session, seq, payload):
+    head = b"ZYF2" + bytes([2, kind, 0, 0])
+    head += struct.pack("<QQQQHH", sender, recipient, session, seq,
+                        len(payload), 0)
     signed = head + payload
     return signed + hmac.new(KEY, signed, hashlib.sha256).digest()
 
 
 def verify(data):
-    if len(data) < 60 or data[:4] != b"ZYF1":
+    if len(data) < 77 or data[:4] != b"ZYF2":
         return None
-    payload_len = struct.unpack("<H", data[24:26])[0]
-    signed = data[:28 + payload_len]
+    payload_len = struct.unpack("<H", data[40:42])[0]
+    signed = data[:44 + payload_len]
     tag = hmac.new(KEY, signed, hashlib.sha256).digest()
-    if not hmac.compare_digest(tag, data[28 + payload_len:]):
+    if not hmac.compare_digest(tag, data[44 + payload_len:]):
         return None
-    sender, nonce = struct.unpack("<QQ", data[8:24])
-    return data[5], sender, nonce, data[28:28 + payload_len]
+    sender, recipient, session, seq = struct.unpack("<QQQQ", data[8:40])
+    return data[5], sender, recipient, session, seq, data[44:44 + payload_len]
 
 
 def checksum(data):
@@ -118,7 +121,7 @@ def main():
         # Skip ARP and other non-fabric frames.
         while True:
             raw = recv_frame(timeout)
-            if len(raw) > 42 and raw[42:46] == b"ZYF1":
+            if len(raw) > 42 and raw[42:46] == b"ZYF2":
                 return raw[42:]
 
     def exchange(data, expect_kind, label, broadcast=False):
@@ -132,17 +135,19 @@ def main():
         if parsed is None:
             problems.append(f"{label}: reply failed authentication")
             return None
-        kind, sender, _nonce, payload = parsed
+        kind, sender, recipient, _session, _seq, payload = parsed
         if kind != expect_kind:
             problems.append(f"{label}: reply kind {kind} != {expect_kind}")
         if sender == 0 or sender == PEER_ID:
             problems.append(f"{label}: reply sender {sender:#x} is not the node")
+        if recipient != PEER_ID:
+            problems.append(f"{label}: reply recipient {recipient:#x} is not the peer")
         return payload
 
     def expect_silence(data, label):
         send_frame(eth_udp(data))
         try:
-            reply = recv_fabric(0.3)
+            reply = recv_fabric(0.12)  # inside the 1024-tick window
             problems.append(f"{label}: unexpected reply {reply[:8]!r}")
         except socket.timeout:
             pass
@@ -187,34 +192,69 @@ def main():
                         break
                     output.extend(chunk)
                 if stage == 0 and b"[RT-SVC-START] svc=4 " in output:
+                    # No key provisioned: refused, no window.
+                    guest.stdin.write(b"fabric\r")
+                    guest.stdin.flush()
+                    stage = 10
+                elif stage == 10 and b"fabric: no key provisioned" in output:
+                    guest.stdin.write(
+                        b"fabric key " + KEY.hex().encode() + b"\r")
+                    guest.stdin.flush()
+                    stage = 11
+                elif stage == 11 and b"fabric: key provisioned" in output:
                     guest.stdin.write(b"fabric\r")
                     guest.stdin.flush()
                     stage = 1
                 elif stage == 1 and b"fabric: waiting port=7778" in output:
                     # Guest broadcast Hello at window start.
+                    announce = None
+                    guest_id = 0
                     try:
                         announce = recv_fabric()
                         parsed = verify(announce)
-                        if parsed is None or parsed[0] != 1:
+                        if parsed is None or parsed[0] != 1 or parsed[2] != 0:
                             problems.append("announce: bad guest hello")
+                        else:
+                            guest_id = parsed[1]
                     except socket.timeout:
                         problems.append("announce: no guest hello")
-                    # Hello -> guest Hello with native summary.
-                    payload = exchange(
-                        frame(1, PEER_ID, 1, summary(PEER_ID)), 1, "hello", broadcast=True)
-                    if payload is not None and len(payload) != 40:
-                        problems.append("hello: summary payload not 40 bytes")
+                    # Hello -> Challenge (peer not learned yet).
+                    challenge = exchange(
+                        frame(1, PEER_ID, 0, PEER_SESSION, 1,
+                              summary(PEER_ID)), 5, "hello", broadcast=True)
+                    # Observe before proof: silence (rejected).
+                    expect_silence(
+                        frame(2, PEER_ID, guest_id, PEER_SESSION, 2,
+                              bytes([0])), "pre-proof-observe")
+                    # Proof echoing the challenge -> Hello confirm.
+                    if challenge is not None and len(challenge) == 8:
+                        payload = exchange(
+                            frame(6, PEER_ID, guest_id, PEER_SESSION, 3,
+                                  challenge + summary(PEER_ID)),
+                            1, "proof")
+                        if payload is not None and len(payload) != 40:
+                            problems.append("proof: summary payload not 40 bytes")
                     # Observe -> ObserveResponse.
-                    observe = frame(2, PEER_ID, 2, bytes([0]))
+                    observe = frame(2, PEER_ID, guest_id, PEER_SESSION, 4,
+                                    bytes([0]))
                     exchange(observe, 3, "observe")
                     # Power -> policy Denied.
-                    exchange(frame(2, PEER_ID, 3, bytes([7])), 4, "power")
+                    exchange(frame(2, PEER_ID, guest_id, PEER_SESSION, 5,
+                                   bytes([7])), 4, "power")
                     # Replay of the observe request: silence.
                     expect_silence(observe, "replay")
                     # Tampered hello: silence.
-                    bad = bytearray(frame(1, PEER_ID, 4, summary(PEER_ID)))
-                    bad[30] ^= 0xFF
+                    bad = bytearray(frame(1, PEER_ID, 0, PEER_SESSION, 6,
+                                          summary(PEER_ID)))
+                    bad[50] ^= 0xFF
                     expect_silence(bytes(bad), "tamper")
+                    # Reflection: guest's own announce back.
+                    if announce is not None:
+                        expect_silence(announce, "reflection")
+                    # Wrong recipient: sealed for another node.
+                    expect_silence(
+                        frame(2, PEER_ID, 0xDEAD, PEER_SESSION, 7,
+                              bytes([0])), "wrong-recipient")
                     stage = 2
                 elif stage == 2 and b"fabric: accepted=" in output:
                     guest.stdin.write(b"shutdown\r")
@@ -238,7 +278,7 @@ def main():
         if code != 33:
             problems.append(f"exit code {code} != 33")
         for marker in ("terminal=clean", "power_shutdown=1",
-                       "fabric: accepted=3 rejected=2 peer=1"):
+                       "fabric: accepted=4 rejected=5 peer=1"):
             if marker not in text:
                 problems.append(f"missing {marker}")
         try:
@@ -246,12 +286,14 @@ def main():
         except Exception as error:  # noqa: BLE001
             problems.append(f"check_operational: {error}")
     if problems:
-        print("FAB-02 guest proof FAILED:")
+        print("SEC-01 guest proof FAILED:")
         for problem in problems:
             print(f" - {problem}")
         return 1
-    print("FAB-02 guest proof passed: hello/observe/denied "
-          "authenticated, replay+tamper rejected, clean shutdown")
+    print("SEC-01 guest proof passed: provisioned key, "
+          "challenge-response, observe/denied, replay/tamper/"
+          "reflection/wrong-recipient/pre-proof rejected, "
+          "clean shutdown")
     return 0
 
 
