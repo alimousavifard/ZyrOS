@@ -26,7 +26,11 @@ wrappers for the existing init-only numbers, so the
 Rust init (`userspace/init`) runs entirely on the SDK. The single source of truth is the
 `zyros-abi` crate (`crates/zyros-abi`): the kernel and
 every ring-3 program compile against the same
-constants, so the two sides cannot drift.
+constants, so the two sides cannot drift. The
+`zyros-abi` package version tracks the ABI minor
+(`0.20.0` for ABI v0.20, ADR-126); every append
+bumps the package version and this document
+together.
 
 ## Compatibility rules
 

@@ -516,14 +516,19 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         ^ production_root
         ^ store_buddy_before.rotate_left(41);
     if store_state.writable() {
-        let boot_record = store_state.boot_record_with_identity(identity_seed);
-        if !store_append(
-            &mut store_dev,
-            &mut store_queue,
-            &mut store_state,
-            boot_record,
-        ) {
-            fail("store-boot-append", boot_record.seq);
+        // FIX-STO-01 (ADR-126): exhausted seq/boot
+        // counters skip the boot append (last-good
+        // keeps serving, later appends refuse
+        // classed) instead of wrapping to invalid 0.
+        if let Some(boot_record) = store_state.boot_record_with_identity(identity_seed) {
+            if !store_append(
+                &mut store_dev,
+                &mut store_queue,
+                &mut store_state,
+                boot_record,
+            ) {
+                fail("store-boot-append", boot_record.seq);
+            }
         }
     }
     serial::write_str("[RT-STORE-BASE] pci_device=");

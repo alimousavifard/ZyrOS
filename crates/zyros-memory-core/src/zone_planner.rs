@@ -1060,7 +1060,8 @@ mod tests {
 
     #[test]
     fn decomposes_aligned_region_into_maximum_order_zones() {
-        let map = SliceMap(&[region(0x1_0000, 0x1_0000, MemoryRegionKind::Usable)]);
+        let regions = [region(0x1_0000, 0x1_0000, MemoryRegionKind::Usable)];
+        let map = SliceMap(&regions);
         let mut output = [MemoryZonePlan::EMPTY; 8];
         let count = MemoryMapZonePlanner::plan(&map, None, frame_size(), 2, classes(), &mut output)
             .unwrap();
@@ -1077,7 +1078,8 @@ mod tests {
 
     #[test]
     fn rounds_reservations_outward_and_never_plans_touched_frames() {
-        let map = SliceMap(&[region(0x1_0000, 0x1_0000, MemoryRegionKind::Usable)]);
+        let regions = [region(0x1_0000, 0x1_0000, MemoryRegionKind::Usable)];
+        let map = SliceMap(&regions);
         let mut reservation_slots = [MemoryReservationSlot::EMPTY; 2];
         let mut reservations = MemoryReservationRegistry::new(&mut reservation_slots);
         reservations
@@ -1122,7 +1124,8 @@ mod tests {
 
     #[test]
     fn same_owner_reservations_sharing_a_frame_are_unioned_once() {
-        let map = SliceMap(&[region(0x1_0000, 0x4000, MemoryRegionKind::Usable)]);
+        let regions = [region(0x1_0000, 0x4000, MemoryRegionKind::Usable)];
+        let map = SliceMap(&regions);
         let mut slots = [MemoryReservationSlot::EMPTY; 2];
         let mut reservations = MemoryReservationRegistry::new(&mut slots);
         reservations
@@ -1170,7 +1173,8 @@ mod tests {
 
     #[test]
     fn different_owners_claiming_different_bytes_of_one_frame_are_rejected() {
-        let map = SliceMap(&[region(0x1_0000, 0x4000, MemoryRegionKind::Usable)]);
+        let regions = [region(0x1_0000, 0x4000, MemoryRegionKind::Usable)];
+        let map = SliceMap(&regions);
         let mut slots = [MemoryReservationSlot::EMPTY; 2];
         let mut reservations = MemoryReservationRegistry::new(&mut slots);
         reservations
@@ -1208,7 +1212,8 @@ mod tests {
 
     #[test]
     fn capacity_failure_does_not_modify_output() {
-        let map = SliceMap(&[region(0x1000, 0x5000, MemoryRegionKind::Usable)]);
+        let regions = [region(0x1000, 0x5000, MemoryRegionKind::Usable)];
+        let map = SliceMap(&regions);
         let mut output = [MemoryZonePlan::EMPTY; 1];
 
         assert_eq!(
@@ -1223,11 +1228,12 @@ mod tests {
 
     #[test]
     fn skips_frame_zero_and_non_allocatable_memory_kinds() {
-        let map = SliceMap(&[
+        let regions = [
             region(0, 0x2000, MemoryRegionKind::Usable),
             region(0x4000, 0x4000, MemoryRegionKind::Reserved),
             region(0x8000, 0x4000, MemoryRegionKind::Unknown(99)),
-        ]);
+        ];
+        let map = SliceMap(&regions);
         let mut output = [MemoryZonePlan::EMPTY; 8];
         let count = MemoryMapZonePlanner::plan(&map, None, frame_size(), 4, classes(), &mut output)
             .unwrap();
@@ -1239,11 +1245,12 @@ mod tests {
 
     #[test]
     fn assigns_reclaimed_bootloader_memory_its_configured_class() {
-        let map = SliceMap(&[region(
+        let regions = [region(
             0x1_0000,
             0x4000,
             MemoryRegionKind::ReclaimedBootloader,
-        )]);
+        )];
+        let map = SliceMap(&regions);
         let mut output = [MemoryZonePlan::EMPTY; 4];
         let count = MemoryMapZonePlanner::plan(&map, None, frame_size(), 2, classes(), &mut output)
             .unwrap();
@@ -1254,10 +1261,11 @@ mod tests {
 
     #[test]
     fn rejects_overlapping_memory_map_regions() {
-        let map = SliceMap(&[
+        let regions = [
             region(0x1000, 0x3000, MemoryRegionKind::Usable),
             region(0x3000, 0x2000, MemoryRegionKind::Usable),
-        ]);
+        ];
+        let map = SliceMap(&regions);
         let mut output = [MemoryZonePlan::EMPTY; 8];
 
         assert_eq!(
@@ -1269,7 +1277,8 @@ mod tests {
 
     #[test]
     fn rejects_invalid_maximum_order() {
-        let map = SliceMap(&[region(0x1000, 0x1000, MemoryRegionKind::Usable)]);
+        let regions = [region(0x1000, 0x1000, MemoryRegionKind::Usable)];
+        let map = SliceMap(&regions);
         let mut output = [MemoryZonePlan::EMPTY; 2];
         assert_eq!(
             MemoryMapZonePlanner::plan(&map, None, frame_size(), 64, classes(), &mut output),
@@ -1279,7 +1288,8 @@ mod tests {
 
     #[test]
     fn rejects_zero_length_memory_map_regions() {
-        let map = SliceMap(&[region(0x1000, 0, MemoryRegionKind::Usable)]);
+        let regions = [region(0x1000, 0, MemoryRegionKind::Usable)];
+        let map = SliceMap(&regions);
         let mut output = [MemoryZonePlan::EMPTY; 2];
         assert_eq!(
             MemoryMapZonePlanner::plan(&map, None, frame_size(), 4, classes(), &mut output),
@@ -1289,10 +1299,11 @@ mod tests {
 
     #[test]
     fn validate_plans_requires_the_exact_ordered_source_derived_set() {
-        let map = SliceMap(&[
+        let regions = [
             region(0x1_0000, 0x8000, MemoryRegionKind::Usable),
             region(0x3_0000, 0x4000, MemoryRegionKind::ReclaimedBootloader),
-        ]);
+        ];
+        let map = SliceMap(&regions);
         let mut output = [MemoryZonePlan::EMPTY; 8];
         let count = MemoryMapZonePlanner::plan(&map, None, frame_size(), 3, classes(), &mut output)
             .unwrap();
@@ -1360,10 +1371,11 @@ mod tests {
 
     #[test]
     fn summary_reports_complete_multi_zone_metadata_requirements() {
-        let map = SliceMap(&[
+        let regions = [
             region(0x1_0000, 0x8000, MemoryRegionKind::Usable),
             region(0x2_0000, 0x1000, MemoryRegionKind::Usable),
-        ]);
+        ];
+        let map = SliceMap(&regions);
         let mut plans = [MemoryZonePlan::EMPTY; 4];
         let count =
             MemoryMapZonePlanner::plan(&map, None, frame_size(), 3, classes(), &mut plans).unwrap();
@@ -1402,7 +1414,8 @@ mod tests {
 
     #[test]
     fn claim_workspace_requirement_rounds_up_at_atomic_word_boundary() {
-        let map = SliceMap(&[region(0x1_0000, 65 * 0x1000, MemoryRegionKind::Usable)]);
+        let regions = [region(0x1_0000, 65 * 0x1000, MemoryRegionKind::Usable)];
+        let map = SliceMap(&regions);
         let summary =
             MemoryMapZonePlanner::summarize(&map, None, frame_size(), 0, classes()).unwrap();
 
@@ -1414,7 +1427,8 @@ mod tests {
 
     #[test]
     fn plan_reports_bounded_metadata_requirements() {
-        let map = SliceMap(&[region(0x1_0000, 0x8000, MemoryRegionKind::Usable)]);
+        let regions = [region(0x1_0000, 0x8000, MemoryRegionKind::Usable)];
+        let map = SliceMap(&regions);
         let mut output = [MemoryZonePlan::EMPTY; 2];
         let count = MemoryMapZonePlanner::plan(&map, None, frame_size(), 3, classes(), &mut output)
             .unwrap();
@@ -1447,7 +1461,8 @@ mod tests {
         // The base is deliberately aligned to both 4 KiB and 8 KiB, so the
         // previous API could accept the wrong size and silently double the
         // physical range represented by the Buddy allocator.
-        let map = SliceMap(&[region(0x20_0000, 0x4000, MemoryRegionKind::Usable)]);
+        let regions = [region(0x20_0000, 0x4000, MemoryRegionKind::Usable)];
+        let map = SliceMap(&regions);
         let planned_frame_size = frame_size();
         let mut output = [MemoryZonePlan::EMPTY; 2];
         let count =
@@ -1484,11 +1499,12 @@ mod tests {
 
     #[test]
     fn plan_to_buddy_zone_preserves_class_and_exact_geometry() {
-        let map = SliceMap(&[region(
+        let regions = [region(
             0x1_0000,
             0x4000,
             MemoryRegionKind::ReclaimedBootloader,
-        )]);
+        )];
+        let map = SliceMap(&regions);
         let mut output = [MemoryZonePlan::EMPTY; 2];
         let count = MemoryMapZonePlanner::plan(&map, None, frame_size(), 2, classes(), &mut output)
             .unwrap();
@@ -1529,7 +1545,8 @@ mod tests {
 
     #[test]
     fn address_class_planner_splits_zones_at_exclusive_reachability_limits() {
-        let map = SliceMap(&[region(0xe000, 0x18000, MemoryRegionKind::Usable)]);
+        let regions = [region(0xe000, 0x18000, MemoryRegionKind::Usable)];
+        let map = SliceMap(&regions);
         let mut output = [MemoryZonePlan::EMPTY; 8];
         let count = MemoryMapZonePlanner::plan_with_address_classes(
             &map,
@@ -1568,7 +1585,8 @@ mod tests {
 
     #[test]
     fn reservations_crossing_an_address_limit_are_excluded_before_classification() {
-        let map = SliceMap(&[region(0xe000, 0x18000, MemoryRegionKind::Usable)]);
+        let regions = [region(0xe000, 0x18000, MemoryRegionKind::Usable)];
+        let map = SliceMap(&regions);
         let mut reservation_slots = [MemoryReservationSlot::EMPTY; 1];
         let mut reservations = MemoryReservationRegistry::new(&mut reservation_slots);
         reservations
@@ -1612,11 +1630,12 @@ mod tests {
 
     #[test]
     fn address_class_planner_preserves_reclaimed_memory_classes() {
-        let map = SliceMap(&[region(
+        let regions = [region(
             0xe000,
             0x18000,
             MemoryRegionKind::ReclaimedBootloader,
-        )]);
+        )];
+        let map = SliceMap(&regions);
         let mut output = [MemoryZonePlan::EMPTY; 8];
         let count = MemoryMapZonePlanner::plan_with_address_classes(
             &map,
@@ -1637,7 +1656,8 @@ mod tests {
 
     #[test]
     fn address_class_planner_rejects_unaligned_limits_transactionally() {
-        let map = SliceMap(&[region(0x1000, 0x10000, MemoryRegionKind::Usable)]);
+        let regions = [region(0x1000, 0x10000, MemoryRegionKind::Usable)];
+        let map = SliceMap(&regions);
         let invalid = MemoryZoneAddressClassPolicy::new(
             0x1_0001,
             0x2_0000,
@@ -1662,7 +1682,8 @@ mod tests {
 
     #[test]
     fn address_class_planner_rejects_non_increasing_limits() {
-        let map = SliceMap(&[region(0x1000, 0x10000, MemoryRegionKind::Usable)]);
+        let regions = [region(0x1000, 0x10000, MemoryRegionKind::Usable)];
+        let map = SliceMap(&regions);
         let invalid = MemoryZoneAddressClassPolicy::new(
             0x2_0000,
             0x1_0000,
@@ -1687,7 +1708,8 @@ mod tests {
 
     #[test]
     fn empty_or_non_allocatable_map_produces_no_plans() {
-        let map = SliceMap(&[region(0x1000, 0x8000, MemoryRegionKind::AcpiReclaimable)]);
+        let regions = [region(0x1000, 0x8000, MemoryRegionKind::AcpiReclaimable)];
+        let map = SliceMap(&regions);
         let mut output = [MemoryZonePlan::EMPTY; 2];
         assert_eq!(
             MemoryMapZonePlanner::plan(&map, None, frame_size(), 4, classes(), &mut output),
@@ -1698,7 +1720,8 @@ mod tests {
 
     #[test]
     fn summary_reports_zero_zones_without_allocating_a_workspace() {
-        let map = SliceMap(&[region(0x1000, 0x8000, MemoryRegionKind::AcpiReclaimable)]);
+        let regions = [region(0x1000, 0x8000, MemoryRegionKind::AcpiReclaimable)];
+        let map = SliceMap(&regions);
         let summary =
             MemoryMapZonePlanner::summarize(&map, None, frame_size(), 4, classes()).unwrap();
 

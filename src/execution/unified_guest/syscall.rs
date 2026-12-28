@@ -1045,6 +1045,9 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                                     crate::storage::FsError::InvalidName
                                     | crate::storage::FsError::InvalidData => ("invalid", EINVAL),
                                     crate::storage::FsError::Full => ("full", ENOSPC),
+                                    crate::storage::FsError::SequenceExhausted => {
+                                        ("exhausted", ENOSPC)
+                                    }
                                     crate::storage::FsError::NotFound => ("missing", ENOENT),
                                 };
                                 let mount = (error == crate::storage::FsError::ReadOnly)
