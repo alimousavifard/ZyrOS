@@ -66,6 +66,11 @@ pub enum OperatorCommand {
     /// init's tracked service pids after an agent
     /// restart. Code appends after Device.
     Agent,
+    /// FAB-02 (ADR-122): `fabric` opens one bounded
+    /// netsvc fabric listen window (UDP 7778) and
+    /// reports accepted/rejected/peer health. Code
+    /// appends after Agent.
+    Fabric,
     Unknown,
     Empty,
 }
@@ -117,6 +122,7 @@ impl OperatorCommand {
             Self::FsDelete => 33,
             Self::Device => 34,
             Self::Agent => 35,
+            Self::Fabric => 36,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -161,6 +167,7 @@ impl OperatorCommand {
             Self::FsDelete => "fs-delete",
             Self::Device => "device",
             Self::Agent => "agent",
+            Self::Fabric => "fabric",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -304,6 +311,7 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         b"fs ls" => OperatorCommand::FsList,
         b"device" => OperatorCommand::Device,
         b"agent" => OperatorCommand::Agent,
+        b"fabric" => OperatorCommand::Fabric,
         b"svc start fault" => svc_command(ServiceControlOp::Start, 1),
         b"svc stop fault" => svc_command(ServiceControlOp::Stop, 1),
         b"svc restart fault" => svc_command(ServiceControlOp::Restart, 1),

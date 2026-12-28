@@ -52,7 +52,7 @@ use zyros_abi::{
 /// supervisor/operator model.
 const REPLY_UNKNOWN: &[u8] = b"unknown command\n";
 const REPLY_HELP: &[u8] =
-    b"commands: help health status device agent spawn kill svc net ping udp read write fs reboot shutdown\n";
+    b"commands: help health status device agent fabric spawn kill svc net ping udp read write fs reboot shutdown\n";
 const REPLY_SPAWN_ERROR: &[u8] = b"spawn: error\n";
 const REPLY_SPAWN_EXIT: &[u8] = b"spawn: exit=42\n";
 const REPLY_KILL: &[u8] = b"kill: status=265 restarted=1\n";
@@ -60,6 +60,7 @@ const REPLY_NOTE_STORED: &[u8] = b"note: stored\n";
 const REPLY_NOTE_EMPTY: &[u8] = b"note: empty\n";
 const REPLY_KILL_NET: &[u8] = b"kill net: status=265 restarted=1\n";
 const REPLY_UDP_WAITING: &[u8] = b"udp: waiting port=7777 echoes=4\n";
+const REPLY_FABRIC_WAITING: &[u8] = b"fabric: waiting port=7778\n";
 const REPLY_SVC_STOP_NET: &[u8] = b"svc stop net: stopped\n";
 const REPLY_SVC_START_NET: &[u8] = b"svc start net: running\n";
 const REPLY_SVC_RESTART_NET: &[u8] = b"svc restart net: running\n";
@@ -85,6 +86,7 @@ const TEMPLATE_NET: &[u8] =
     b"net: mac=00:00:00:00:00:00 ip=10.0.2.15 gw=10.0.2.2 present=0 link=0\n";
 const TEMPLATE_PING: &[u8] = b"ping: replies=4/4 arp=ok drops=0 timeout=0\n";
 const TEMPLATE_UDP: &[u8] = b"udp: echoes=0/4 drops=0 timeout=0\n";
+const TEMPLATE_FABRIC: &[u8] = b"fabric: accepted=0 rejected=0 peer=0 health=0 drops=0 timeout=0\n";
 
 /// Embedded image ids init spawns (process model).
 const IMAGE_EXIT7: u64 = 1;
@@ -558,6 +560,9 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
                 }
                 node_line_reply(NODE_OP_AGENT);
             }
+            // FAB-02 fabric listen window (code 36);
+            // netsvc stopped is kernel-mapped to 29.
+            36 => fabric_command(),
             _ => bad(),
         }
     }
@@ -670,6 +675,28 @@ fn udp_command() {
     out()[22] = drops_digit(msg()[3]);
     out()[32] = b'0' + msg()[4];
     write_exact(&out()[..TEMPLATE_UDP.len()]);
+}
+
+/// FAB-02: one bounded fabric listen window in
+/// netsvc (UDP 7778). Reply [0xe4, accepted,
+/// rejected, peer_known, peer_health_code, drops,
+/// timeout, present]; counts are window deltas
+/// capped at 9 for the single-digit template.
+fn fabric_command() {
+    reply(REPLY_FABRIC_WAITING);
+    net_req(5, [0; 4]);
+    recv8(0xe4);
+    if msg()[3] > 1 || msg()[4] > 5 || msg()[6] > 1 || msg()[7] > 1 {
+        bad();
+    }
+    out()[..TEMPLATE_FABRIC.len()].copy_from_slice(TEMPLATE_FABRIC);
+    out()[17] = b'0' + msg()[1].min(9);
+    out()[28] = b'0' + msg()[2].min(9);
+    out()[35] = b'0' + msg()[3];
+    out()[44] = b'0' + msg()[4];
+    out()[52] = drops_digit(msg()[5]);
+    out()[62] = b'0' + msg()[6];
+    write_exact(&out()[..TEMPLATE_FABRIC.len()]);
 }
 
 fn write_note_command() {

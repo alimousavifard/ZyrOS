@@ -77,8 +77,8 @@ a higher level until its dependencies and design are understood.
 | `ZYR.06.01` | Canonical Node/Device model | Implemented: `zyros-device-model` crate + native inventory accepted (D-01, ADR-119, merged `ee9d121`, released 0.3.0); wire format/Fabric still future |
 | `ZYR.06.02` | Identity, enrollment and trust lifecycle | Hosted protocol contracts; production enrollment future work |
 | `ZYR.06.03` | Inventory, capability discovery and health | Native inventory/health implemented (D-01 operator `device`; AGT-01 agent observation, ADR-120 local); managed-node inventory/discovery still planned |
-| `ZYR.06.04` | Authenticated transport, replay protection and receipts | FAB-01 protocol implemented (ADR-121 local): HMAC-SHA-256 UDP frames, monotonic-nonce replay guard, remote observe only, two-node UDP host proof; kernel transport/encryption/enrollment future work |
-| `ZYR.06.05` | Two-Node management MVP | FAB-01 two-node inventory exchange proven on host UDP; management actions and two-QEMU-node proof planned |
+| `ZYR.06.04` | Authenticated transport, replay protection and receipts | FAB-01 protocol accepted (ADR-121, `6eeaa58`) and FAB-02 on the native node (ADR-122 local): netsvc fabric window UDP 7778, HMAC-SHA-256 frames, replay guard, remote observe only; encryption/enrollment future work |
+| `ZYR.06.05` | Two-Node management MVP | FAB-02 two-QEMU-node inventory exchange proven (operator windows, TOFU peer, public test key); management actions/enrollment planned |
 
 ## 7. Experience — `ZYR.07`
 

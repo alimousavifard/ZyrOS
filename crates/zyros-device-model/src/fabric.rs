@@ -95,7 +95,7 @@ impl InventorySummary {
             capabilities: inventory.capabilities().0,
         }
     }
-    fn encode(self, out: &mut [u8]) {
+    pub fn encode(self, out: &mut [u8]) {
         out[0..8].copy_from_slice(&self.node_id.to_le_bytes());
         out[8..16].copy_from_slice(&self.boot_count.to_le_bytes());
         out[16..24].copy_from_slice(&self.uptime_ticks.to_le_bytes());
@@ -113,7 +113,7 @@ impl InventorySummary {
         out[28..32].copy_from_slice(&self.capabilities.to_le_bytes());
         out[32..40].copy_from_slice(&[0; 8]);
     }
-    fn decode(bytes: &[u8]) -> Option<Self> {
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != FABRIC_SUMMARY_BYTES {
             return None;
         }
@@ -236,9 +236,29 @@ impl FabricEndpoint {
 
     /// Announce this node with its inventory summary.
     pub fn hello(&mut self, inventory: &Inventory, out: &mut [u8; FABRIC_MAX_FRAME]) -> usize {
+        self.hello_summary(&InventorySummary::of(inventory), out)
+    }
+
+    /// FAB-02: hello from a pre-built summary (the
+    /// kernel builds the native summary; netsvc, which
+    /// owns the wire, never fabricates inventory).
+    pub fn hello_summary(
+        &mut self,
+        summary: &InventorySummary,
+        out: &mut [u8; FABRIC_MAX_FRAME],
+    ) -> usize {
         let mut payload = [0u8; FABRIC_SUMMARY_BYTES];
-        InventorySummary::of(inventory).encode(&mut payload);
+        summary.encode(&mut payload);
         self.seal(FabricKind::Hello, &payload, out)
+    }
+
+    /// FAB-02: raise the tx nonce floor (e.g. to the
+    /// boot tick) so a restarted endpoint does not
+    /// reuse low nonces a peer already accepted.
+    pub fn seed_tx_nonce(&mut self, floor: u64) {
+        if floor > self.tx_nonce {
+            self.tx_nonce = floor;
+        }
     }
 
     /// Request the peer's inventory summary. The payload
@@ -265,7 +285,22 @@ impl FabricEndpoint {
         tick: u64,
         out: &mut [u8; FABRIC_MAX_FRAME],
     ) -> Result<Option<usize>, FabricError> {
-        match self.handle_inner(frame, inventory, tick, out) {
+        self.handle_summary(frame, &InventorySummary::of(inventory), tick, out)
+    }
+
+    /// FAB-02: `handle` against a pre-built summary.
+    /// A `peer_id` of 0 learns the first authenticated
+    /// sender (trust on first use, FAB-02 native node:
+    /// no enrollment exists yet); a configured peer is
+    /// enforced exactly as FAB-01.
+    pub fn handle_summary(
+        &mut self,
+        frame: &[u8],
+        summary: &InventorySummary,
+        tick: u64,
+        out: &mut [u8; FABRIC_MAX_FRAME],
+    ) -> Result<Option<usize>, FabricError> {
+        match self.handle_inner(frame, summary, tick, out) {
             Ok(done) => {
                 self.accepted += 1;
                 Ok(done)
@@ -282,7 +317,7 @@ impl FabricEndpoint {
     fn handle_inner(
         &mut self,
         frame: &[u8],
-        inventory: &Inventory,
+        own_summary: &InventorySummary,
         tick: u64,
         out: &mut [u8; FABRIC_MAX_FRAME],
     ) -> Result<Option<usize>, FabricError> {
@@ -301,7 +336,7 @@ impl FabricEndpoint {
         {
             return Err(FabricError::Length);
         }
-        if sender != self.peer_id {
+        if self.peer_id != 0 && sender != self.peer_id {
             return Err(FabricError::UnknownPeer);
         }
         let signed = FABRIC_HEADER_BYTES + payload_len;
@@ -327,6 +362,11 @@ impl FabricEndpoint {
             FabricKind::Denied => None,
         };
         self.last_rx_nonce = nonce;
+        if self.peer_id == 0 {
+            // FAB-02 trust-on-first-use learn, only
+            // after authentication + replay checks.
+            self.peer_id = sender;
+        }
         match kind {
             FabricKind::Hello | FabricKind::ObserveResponse => {
                 self.peer_summary = summary;
@@ -358,7 +398,7 @@ impl FabricEndpoint {
                 match decision {
                     PolicyDecision::Allow => {
                         let mut body = [0u8; FABRIC_SUMMARY_BYTES];
-                        InventorySummary::of(inventory).encode(&mut body);
+                        own_summary.encode(&mut body);
                         let len = self.seal(FabricKind::ObserveResponse, &body, out);
                         self.audit
                             .push(tick, AuditKind::InventorySampled, sender, None);

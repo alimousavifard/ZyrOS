@@ -1179,17 +1179,41 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             // live state (no record: the console line
             // itself is the operator evidence, and the
             // demo record counts stay exact).
-            if pid != 1 {
+            if pid != 1
+                && !(frame.rdx == NODE_OP_FABRIC
+                    && context.supervisor.pid(4) == pid
+                    && context
+                        .supervisor
+                        .service_health(4)
+                        .map(|(state, _, _)| state)
+                        == Some(crate::process::ServiceState::Running))
+            {
+                // FAB-02: selector 4 (binary fabric
+                // summary) is also open to the supervised
+                // netsvc process, which owns the wire;
+                // every other selector stays init-only.
                 frame.rax = (-EPERM) as u64;
             } else if frame.rsi != NODE_LINE_BYTES as u64
                 || (frame.rdx != NODE_OP_HEALTH
                     && frame.rdx != NODE_OP_STATUS
                     && frame.rdx != NODE_OP_DEVICE
-                    && frame.rdx != NODE_OP_AGENT)
+                    && frame.rdx != NODE_OP_AGENT
+                    && frame.rdx != NODE_OP_FABRIC)
             {
                 frame.rax = (-EINVAL) as u64;
             } else if !node_buffer_valid(context, root, frame.rdi) {
                 frame.rax = (-EFAULT) as u64;
+            } else if frame.rdx == NODE_OP_FABRIC {
+                // FAB-02 (ADR-122): binary 40-byte
+                // inventory summary from live native
+                // state; netsvc seals it into fabric
+                // frames, never fabricating inventory.
+                let inventory = native_inventory_of(context);
+                let summary = zyros_device_model::fabric::InventorySummary::of(&inventory);
+                let mut body = [0u8; NODE_LINE_BYTES];
+                summary.encode(&mut body[..40]);
+                copyout(context, root, frame.rdi, &body[..40]);
+                frame.rax = 40;
             } else if frame.rdx == NODE_OP_AGENT {
                 // AGT-01 (ADR-120): agent cycle/diagnosis/
                 // action/audit line plus tracked service

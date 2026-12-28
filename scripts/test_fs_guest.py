@@ -182,7 +182,7 @@ def main():
         guest.command("write note hello-zyros", b"note: stored")
         guest.command(
             "help",
-            b"commands: help health status device agent spawn kill svc net "
+            b"commands: help health status device agent fabric spawn kill svc net "
             b"ping udp read write fs reboot shutdown")
         out1 = shutdown(guest, build, "boot1")
         first = node_id(out1, "boot1")

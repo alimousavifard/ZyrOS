@@ -1,8 +1,6 @@
 # ADR-121: Authenticated two-node fabric link (FAB-01)
 
-Status: FAB-01 implemented locally on `238f04c`
-(AGT-01 accepted on main); exact-commit CI is the
-acceptance gate.
+Status: FAB-01 accepted on main `6eeaa58`.
 
 ## Context
 

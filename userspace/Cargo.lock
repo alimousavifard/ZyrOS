@@ -7,6 +7,10 @@ name = "zyros-abi"
 version = "0.15.0"
 
 [[package]]
+name = "zyros-device-model"
+version = "0.1.0"
+
+[[package]]
 name = "zyros-hello"
 version = "0.1.0"
 dependencies = [
@@ -25,6 +29,7 @@ name = "zyros-netsvc"
 version = "0.1.0"
 dependencies = [
  "zyros-abi",
+ "zyros-device-model",
 ]
 
 [[package]]

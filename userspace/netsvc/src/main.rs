@@ -20,7 +20,10 @@
 //!   drops_delta, timeout]`; op 4 udp -> echo four
 //!   exact datagrams addressed to port 7777, reply
 //!   `[0xe3, echoes, present, drops_delta, timeout]`;
-//!   op 3 stop -> exit 0. The timeout byte is the
+//!   op 3 stop -> exit 0; op 5 fabric -> one bounded
+//!   FAB-02 listen window on UDP 7778 (ADR-122),
+//!   reply `[0xe4, accepted, rejected, peer, health,
+//!   drops, timeout, present]`. The timeout byte is the
 //!   NET-01 append (0, or 1 when the overall deadline
 //!   expired: the ETIMEDOUT class);
 //! - inbound ARP/ICMP echo requests addressed to the
@@ -49,7 +52,11 @@
 use core::panic::PanicInfo;
 use core::ptr::addr_of_mut;
 use zyros_abi::sdk;
-use zyros_abi::{EAGAIN, EINVAL, ENOENT, ETIMEDOUT};
+use zyros_abi::{EAGAIN, EINVAL, ENOENT, ETIMEDOUT, NODE_OP_FABRIC};
+use zyros_device_model::fabric::{
+    FabricEndpoint, InventorySummary, FABRIC_MAX_FRAME, FABRIC_SUMMARY_BYTES,
+};
+use zyros_device_model::HealthState;
 
 const OUR_IP: [u8; 4] = [10, 0, 2, 15];
 const MAX_FRAME: usize = 1514;
@@ -61,6 +68,16 @@ const PING_TOTAL_TICKS: u64 = 512;
 const UDP_TOTAL_TICKS: u64 = 1024;
 const PING_WAIT_CAP: u64 = 64;
 const UDP_WAIT_CAP: u64 = 512;
+/// FAB-02 (ADR-122): fabric listen window and port.
+/// The window is operator-opened (`fabric` command),
+/// bounded like the udp op; netsvc never listens in
+/// the background. The key is a build-time TEST key,
+/// published in source: it proves the authenticated
+/// path end to end and is not a secret. Real key
+/// provisioning/enrollment is deferred (ADR-122).
+const FABRIC_PORT: u16 = 7778;
+const FABRIC_TOTAL_TICKS: u64 = 1024;
+const FABRIC_TEST_KEY: [u8; 32] = *b"zyros-fabric-test-key-0000000001";
 
 /// Frame buffer and IPC scratch, in the RW segment
 /// because syscall copy-in requires a writable NX
@@ -73,6 +90,15 @@ static mut CACHE_IP: [u8; 4] = [0; 4];
 static mut CACHE_MAC: [u8; 6] = [0; 6];
 static mut CACHE_VALID: bool = false;
 static mut DROPS: u64 = 0;
+/// FAB-02 endpoint state persists across listen
+/// windows (learned peer, replay nonce, counters)
+/// for this netsvc incarnation; a restart resets it
+/// (documented limit, ADR-122). peer_id 0 learns the
+/// first authenticated sender.
+static mut ENDPOINT: FabricEndpoint = FabricEndpoint::new(FABRIC_TEST_KEY, 0, 0);
+static mut FAB_IN: [u8; FABRIC_MAX_FRAME] = [0; FABRIC_MAX_FRAME];
+static mut FAB_OUT: [u8; FABRIC_MAX_FRAME] = [0; FABRIC_MAX_FRAME];
+static mut NODE_BUF: [u8; 256] = [0; 256];
 
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
@@ -86,6 +112,16 @@ fn frame() -> &'static mut [u8; MAX_FRAME] {
     // SAFETY: single-threaded ring-3 service; FRAME is
     // this process's own RW page.
     unsafe { &mut *addr_of_mut!(FRAME) }
+}
+
+fn fab_in() -> &'static mut [u8; FABRIC_MAX_FRAME] {
+    // SAFETY: see frame().
+    unsafe { &mut *addr_of_mut!(FAB_IN) }
+}
+
+fn fab_out() -> &'static mut [u8; FABRIC_MAX_FRAME] {
+    // SAFETY: see frame().
+    unsafe { &mut *addr_of_mut!(FAB_OUT) }
 }
 
 fn ipc() -> &'static mut [u8; 8] {
@@ -132,6 +168,27 @@ fn checksum(data: &[u8]) -> u16 {
         sum = (sum & 0xffff) + (sum >> 16);
     }
     !(sum as u16)
+}
+
+/// FAB-02: checksum over pseudo-header + segment
+/// (variable UDP length), same RFC 1071 fold.
+fn checksum2(first: &[u8], second: &[u8]) -> u16 {
+    fn sum(data: &[u8], mut acc: u32) -> u32 {
+        let mut index = 0;
+        while index + 1 < data.len() {
+            acc += u32::from(u16::from_be_bytes([data[index], data[index + 1]]));
+            index += 2;
+        }
+        if index < data.len() {
+            acc += u32::from(data[index]) << 8;
+        }
+        acc
+    }
+    let mut total = sum(second, sum(first, 0));
+    while total >> 16 != 0 {
+        total = (total & 0xffff) + (total >> 16);
+    }
+    !(total as u16)
 }
 
 fn put_checksum(frame: &mut [u8], field: usize, start: usize, len: usize) {
@@ -572,6 +629,211 @@ fn op_udp() {
     send_ipc();
 }
 
+/// FAB-02: validate one inbound UDP datagram to the
+/// fabric port; on success copy the payload into
+/// FAB_IN and return (payload_len, src_mac, src_ip,
+/// src_port). Anything else is not fabric traffic.
+fn parse_fabric_udp(len: usize) -> Option<(usize, [u8; 6], [u8; 4], u16, bool)> {
+    let f = frame();
+    // Destination is us or broadcast (window-start
+    // Hello); source MAC must be another unicast node.
+    // Source IP may equal ours: two native nodes share
+    // the static address today, identity is the fabric
+    // node id + MAC, not the IP (ADR-122 limit).
+    if len < 42 + 61
+        || f[12..14] != [0x08, 0x00]
+        || (f[0..6] != mac() && f[0..6] != [0xff; 6])
+        || f[6] & 1 != 0
+        || f[6..12] == mac()
+        || f[14] != 0x45
+        || f[23] != 17
+        || (f[30..34] != OUR_IP && f[30..34] != [255; 4])
+        || f[26] == 0
+        || f[26] >= 224
+        || f[34..36] == [0, 0]
+        || f[36..38] != FABRIC_PORT.to_be_bytes()
+    {
+        return None;
+    }
+    let ip_total = usize::from(u16::from_be_bytes([f[16], f[17]]));
+    let udp_len = usize::from(u16::from_be_bytes([f[38], f[39]]));
+    if ip_total < 20 + 8 + 61
+        || 14 + ip_total > len
+        || udp_len != ip_total - 20
+        || udp_len - 8 > FABRIC_MAX_FRAME
+    {
+        return None;
+    }
+    if checksum(&f[14..34]) != 0 {
+        return None;
+    }
+    if f[40..42] != [0, 0] {
+        let mut pseudo = [0u8; 12];
+        pseudo[0..4].copy_from_slice(&f[26..30]);
+        pseudo[4..8].copy_from_slice(&f[30..34]);
+        pseudo[9] = 17;
+        pseudo[10..12].copy_from_slice(&f[38..40]);
+        if checksum2(&pseudo, &f[34..14 + ip_total]) != 0 {
+            return None;
+        }
+    }
+    let payload_len = udp_len - 8;
+    let src_mac: [u8; 6] = f[6..12].try_into().unwrap();
+    let src_ip: [u8; 4] = f[26..30].try_into().unwrap();
+    let src_port = u16::from_be_bytes([f[34], f[35]]);
+    fab_in()[..payload_len].copy_from_slice(&f[42..42 + payload_len]);
+    Some((payload_len, src_mac, src_ip, src_port, f[0..6] == [0xff; 6]))
+}
+
+/// FAB-02: send FAB_OUT[..len] as one UDP datagram
+/// from the fabric port to the peer.
+fn send_fabric_udp(len: usize, dst_mac: [u8; 6], dst_ip: [u8; 4], dst_port: u16) {
+    let f = frame();
+    let total = 14 + 20 + 8 + len;
+    f[..total].fill(0);
+    f[0..6].copy_from_slice(&dst_mac);
+    f[6..12].copy_from_slice(&mac());
+    f[12..14].copy_from_slice(&0x0800u16.to_be_bytes());
+    f[14] = 0x45;
+    f[16..18].copy_from_slice(&((20 + 8 + len) as u16).to_be_bytes());
+    f[18..20].copy_from_slice(&0x5a02u16.to_be_bytes());
+    f[22] = 64;
+    f[23] = 17;
+    f[26..30].copy_from_slice(&OUR_IP);
+    f[30..34].copy_from_slice(&dst_ip);
+    put_checksum(f, 24, 14, 20);
+    f[34..36].copy_from_slice(&FABRIC_PORT.to_be_bytes());
+    f[36..38].copy_from_slice(&dst_port.to_be_bytes());
+    f[38..40].copy_from_slice(&((8 + len) as u16).to_be_bytes());
+    f[42..42 + len].copy_from_slice(&fab_out()[..len]);
+    let mut pseudo = [0u8; 12];
+    pseudo[0..4].copy_from_slice(&OUR_IP);
+    pseudo[4..8].copy_from_slice(&dst_ip);
+    pseudo[9] = 17;
+    pseudo[10..12].copy_from_slice(&((8 + len) as u16).to_be_bytes());
+    let mut value = checksum2(&pseudo, &frame()[34..total]);
+    if value == 0 {
+        value = 0xffff;
+    }
+    frame()[40..42].copy_from_slice(&value.to_be_bytes());
+    send_frame(total);
+}
+
+/// FAB-02 (ADR-122): one bounded fabric listen
+/// window. The kernel builds the live inventory
+/// summary (NODE_OP_FABRIC); netsvc seals/handles
+/// frames with the device-model endpoint and answers
+/// Hello with its own Hello, ObserveRequest with the
+/// policy-gated response/denial. Reply [0xe4,
+/// accepted_delta, rejected_delta, peer_known,
+/// peer_health_code, drops_delta, timeout, present];
+/// timeout=1 means the window elapsed with no
+/// accepted frame.
+fn op_fabric() {
+    let drops_start = drops();
+    // SAFETY: single-threaded service statics.
+    let endpoint = unsafe { &mut *addr_of_mut!(ENDPOINT) };
+    let accepted_start = endpoint.accepted;
+    let rejected_start = endpoint.rejected;
+    let mut timeout = 0u8;
+    if present() {
+        let tick = sdk::net_info(zyros_abi::NET_INFO_TICK).unwrap_or(0);
+        // Live summary from the kernel; in the demo
+        // scenario SYS_NODE is unavailable and the
+        // summary is honestly unknown/zero.
+        let summary = {
+            // SAFETY: single-threaded service statics.
+            let buf = unsafe { &mut *addr_of_mut!(NODE_BUF) };
+            match sdk::node_line(buf, NODE_OP_FABRIC) {
+                Ok(len) if len == FABRIC_SUMMARY_BYTES => InventorySummary::decode(&buf[..len])
+                    .unwrap_or(InventorySummary {
+                        node_id: 0,
+                        boot_count: 0,
+                        uptime_ticks: tick,
+                        health: HealthState::Unknown,
+                        device_count: 0,
+                        workload_count: 0,
+                        capabilities: 0,
+                    }),
+                _ => InventorySummary {
+                    node_id: 0,
+                    boot_count: 0,
+                    uptime_ticks: tick,
+                    health: HealthState::Unknown,
+                    device_count: 0,
+                    workload_count: 0,
+                    capabilities: 0,
+                },
+            }
+        };
+        if summary.node_id != 0 {
+            endpoint.own_id = summary.node_id;
+        }
+        endpoint.seed_tx_nonce(tick);
+        // Announce ourselves: broadcast Hello so a peer
+        // node in its own window learns us and answers
+        // unicast. A refused send is a counted drop.
+        let hello_len = endpoint.hello_summary(&summary, fab_out());
+        send_fabric_udp(hello_len, [0xff; 6], [255; 4], FABRIC_PORT);
+        let deadline = Deadline::start(FABRIC_TOTAL_TICKS);
+        loop {
+            match deadline.recv(UDP_WAIT_CAP) {
+                Wait::Frame(len) => match parse_fabric_udp(len) {
+                    Some((payload_len, src_mac, src_ip, src_port, broadcast)) => {
+                        let kind = fab_in()[5];
+                        let input: &[u8] = &fab_in()[..payload_len];
+                        let out = fab_out();
+                        let now = sdk::net_info(zyros_abi::NET_INFO_TICK).unwrap_or(tick);
+                        match endpoint.handle_summary(&input[..payload_len], &summary, now, out) {
+                            Ok(Some(reply_len)) => {
+                                send_fabric_udp(reply_len, src_mac, src_ip, src_port)
+                            }
+                            Ok(None) if kind == 1 && broadcast => {
+                                // Broadcast Hello: answer
+                                // unicast with our own Hello
+                                // summary. Unicast Hello is
+                                // the answer; replying again
+                                // would ping-pong.
+                                let reply_len = endpoint.hello_summary(&summary, fab_out());
+                                send_fabric_udp(reply_len, src_mac, src_ip, src_port);
+                            }
+                            Ok(None) => {}
+                            Err(_) => {}
+                        }
+                    }
+                    None => handle_inbound(len),
+                },
+                Wait::Again => {}
+                Wait::Timeout => break,
+            }
+        }
+        if endpoint.accepted == accepted_start {
+            timeout = 1;
+        }
+    }
+    let peer_health = match endpoint.peer_summary {
+        Some(summary) => match summary.health {
+            HealthState::Healthy => 0,
+            HealthState::Degraded => 1,
+            HealthState::Failed => 2,
+            HealthState::Absent => 3,
+            HealthState::Stopped => 4,
+            HealthState::Unknown => 5,
+        },
+        None => 5,
+    };
+    let msg = ipc();
+    msg[0] = 0xe4;
+    msg[1] = (endpoint.accepted - accepted_start).min(255) as u8;
+    msg[2] = (endpoint.rejected - rejected_start).min(255) as u8;
+    msg[3] = u8::from(endpoint.peer_id != 0);
+    msg[4] = peer_health;
+    msg[5] = (drops() - drops_start) as u8;
+    msg[6] = timeout;
+    msg[7] = u8::from(present());
+    send_ipc();
+}
+
 fn op_status() {
     // NET-01: link state rides bit 1 of the present
     // byte (append-only reply extension; absent NIC
@@ -639,6 +901,7 @@ pub extern "C" fn _start(pid: u64, magic: u64) -> ! {
             2 => op_ping(req[2..6].try_into().unwrap()),
             3 => sdk::exit(0),
             4 => op_udp(),
+            5 => op_fabric(),
             _ => sdk::exit(95),
         }
     }

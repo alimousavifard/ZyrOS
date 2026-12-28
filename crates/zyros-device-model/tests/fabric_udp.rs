@@ -136,3 +136,42 @@ fn two_nodes_exchange_inventory_over_udp() {
 
     assert!(b.accepted >= 4 && b.rejected >= 4);
 }
+
+#[test]
+fn fab02_learn_peer_and_summary_roundtrip() {
+    use zyros_device_model::fabric::InventorySummary;
+    let inv_a = inventory(0xaaaa, 3);
+    let inv_b = inventory(0xbbbb, 7);
+    let summary_b = InventorySummary::of(&inv_b);
+    let mut encoded = [0u8; 40];
+    summary_b.encode(&mut encoded);
+    assert_eq!(InventorySummary::decode(&encoded), Some(summary_b));
+    assert_eq!(InventorySummary::decode(&encoded[..39]), None);
+
+    // peer_id 0 learns the first authenticated sender;
+    // a different sender is then unknown-peer.
+    let mut a = FabricEndpoint::new(KEY, 0xaaaa, 0xbbbb);
+    let mut b = FabricEndpoint::new(KEY, 0xbbbb, 0);
+    let mut out = [0u8; FABRIC_MAX_FRAME];
+    let len = a.hello(&inv_a, &mut out);
+    let frame = out[..len].to_vec();
+    assert_eq!(b.handle_summary(&frame, &summary_b, 20, &mut out), Ok(None));
+    assert_eq!(b.peer_id, 0xaaaa);
+    let mut other = FabricEndpoint::new(KEY, 0xcccc, 0xbbbb);
+    let len = other.hello(&inv_a, &mut out);
+    let frame = out[..len].to_vec();
+    assert_eq!(
+        b.handle_summary(&frame, &summary_b, 21, &mut out),
+        Err(FabricError::UnknownPeer)
+    );
+    // Wrong key does not teach an unlearned endpoint.
+    let mut c = FabricEndpoint::new(KEY, 0xbbbb, 0);
+    let mut stranger = FabricEndpoint::new([0x11; 32], 0xaaaa, 0xbbbb);
+    let len = stranger.hello(&inv_a, &mut out);
+    let frame = out[..len].to_vec();
+    assert_eq!(
+        c.handle_summary(&frame, &summary_b, 22, &mut out),
+        Err(FabricError::Authentication)
+    );
+    assert_eq!(c.peer_id, 0);
+}
