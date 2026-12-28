@@ -52,7 +52,7 @@ use zyros_abi::{
 /// supervisor/operator model.
 const REPLY_UNKNOWN: &[u8] = b"unknown command\n";
 const REPLY_HELP: &[u8] =
-    b"commands: help health status device agent fabric spawn kill svc net ping udp read write fs reboot shutdown\n";
+    b"commands: help health status device agent fabric spawn kill svc net ping udp read write fs format reboot shutdown\n";
 const REPLY_SPAWN_ERROR: &[u8] = b"spawn: error\n";
 const REPLY_SPAWN_EXIT: &[u8] = b"spawn: exit=42\n";
 const REPLY_KILL: &[u8] = b"kill: status=265 restarted=1\n";
@@ -78,6 +78,10 @@ const REPLY_FS_REFUSED: &[u8] = b"fs: refused\n";
 const REPLY_FS_BUSY: &[u8] = b"fs: busy\n";
 const REPLY_FS_FULL: &[u8] = b"fs: full\n";
 const REPLY_FS_ERROR: &[u8] = b"fs: error\n";
+const REPLY_FORMAT_CONFIRM: &[u8] = b"format: type 'format confirm' to erase disk\n";
+const REPLY_FORMAT_DONE: &[u8] = b"format: done\n";
+const REPLY_FORMAT_REFUSED: &[u8] = b"format: refused\n";
+const REPLY_FORMAT_ERROR: &[u8] = b"format: error\n";
 const BANNER: &[u8] = b"ZYROS-INIT\n";
 const CONSOLE_OK: &[u8] = b"ZYROS-CONSOLE-OK\n";
 /// Net/ping/udp reply templates; digits and the arp
@@ -563,6 +567,12 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
             // FAB-02 fabric listen window (code 36);
             // netsvc stopped is kernel-mapped to 29.
             36 => fabric_command(),
+            // STO-01 (ADR-124): bare `format` (37) only
+            // prompts; the exact `format confirm` (38)
+            // executes, and the kernel still refuses a
+            // non-recovery mount classed.
+            37 => reply(REPLY_FORMAT_CONFIRM),
+            38 => format_command(),
             _ => bad(),
         }
     }
@@ -855,6 +865,19 @@ fn fs_delete_command() {
         Ok(0) => reply(REPLY_FS_REMOVED),
         Ok(_) => bad(),
         Err(error) => fs_error_reply(error),
+    }
+}
+
+/// STO-01 confirmed format: recovery mounts only
+/// (kernel-decided). Refusal (healthy/fresh/absent)
+/// and contained device failure are replies; init
+/// keeps serving after each.
+fn format_command() {
+    match sdk::store_format() {
+        Ok(0) => reply(REPLY_FORMAT_DONE),
+        Ok(_) => bad(),
+        Err(Error(EPERM)) => reply(REPLY_FORMAT_REFUSED),
+        Err(_) => reply(REPLY_FORMAT_ERROR),
     }
 }
 

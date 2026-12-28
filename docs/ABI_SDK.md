@@ -1,8 +1,11 @@
 # ZyrOS ABI & SDK (AD-09)
 
-The user/kernel contract is **frozen at ABI v0.19**
+The user/kernel contract is **frozen at ABI v0.20**
 (ADR-107, appended by ADR-112, ADR-113, ADR-115,
-ADR-116, ADR-118, ADR-119, ADR-120 and ADR-122).
+ADR-116, ADR-118, ADR-119, ADR-120, ADR-122 and
+ADR-124). STO-01 appends no syscall number: it adds
+the `STORE_FORMAT` (6) op to `store` (confirmed
+format/repair of a recovery mount, init-only).
 FAB-02 appends no syscall number: it adds the
 `NODE_OP_FABRIC` (4) selector to `node`, returning
 the binary 40-byte fabric inventory summary to init
@@ -115,6 +118,18 @@ recovery/read-only mount `-EPERM`, missing object
 `-ENOENT`, storage quota `-EAGAIN`. Put/delete
 append and flush before returning, like the note.
 
+STO-01 `store` op (ABI v0.20, ADR-124):
+`STORE_FORMAT` 6, init-only, no buffer arguments
+(rsi/rdx must be 0). Only a recovery mount (corrupt,
+unsupported-version, read-only) may be formatted:
+every slot is erased and flushed, then a fresh
+record (seq/boot 1, new node identity) is written
+and flushed before returning 0. Writable, fresh and
+absent mounts refuse `-EPERM`; contained device
+failure is `-EIO`/`-ETIMEDOUT` and format may be
+retried. The operator surface requires the exact
+`format confirm` line; bare `format` only prompts.
+
 ## SDK
 
 Enable the `sdk` feature of `zyros-abi` for typed
@@ -160,7 +175,9 @@ convention. USR-01 adds the init-only wrappers
 `power`, `store_write_note`, `store_read_note`,
 `node_line`, `svc_control`, `net_status` and
 `init_boot_flags` over the existing frozen numbers.
-FS-01 adds `store_fs_put`, `store_fs_get`,
+STO-01 adds `store_format` (the caller owns the
+explicit-confirmation duty). FS-01 adds
+`store_fs_put`, `store_fs_get`,
 `store_fs_list` and `store_fs_delete` over the
 caller-supplied 256-byte buffer
 (the kernel still refuses non-init callers with

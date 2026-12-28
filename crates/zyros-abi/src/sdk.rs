@@ -364,6 +364,20 @@ pub fn store_fs_delete(buffer: &mut [u8], name: &[u8]) -> Result<usize, Error> {
     Error::decode(raw).map(|value| value as usize)
 }
 
+/// STO-01 (ADR-124) confirmed disk format/repair,
+/// init-only. Erases every storage slot and writes a
+/// fresh record (new node identity) before returning
+/// 0; only a recovery mount (corrupt,
+/// unsupported-version, read-only) is eligible.
+/// `-EPERM` is a writable/fresh/absent mount refusal,
+/// `-EIO`/`-ETIMEDOUT` contained device failure. The
+/// caller is responsible for explicit operator
+/// confirmation before this destructive call.
+pub fn store_format() -> Result<u64, Error> {
+    // SAFETY: plain integer arguments.
+    Error::decode(unsafe { raw_syscall(SYS_STORE, STORE_FORMAT, 0, 0) })
+}
+
 /// Format one node line into `buffer` (cap must equal
 /// NODE_LINE_BYTES exactly): selector
 /// `NODE_OP_HEALTH`, `NODE_OP_STATUS`,

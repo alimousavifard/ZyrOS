@@ -123,3 +123,4 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [121](ADR-121-fabric-two-node-link.md) | Authenticated two-node fabric link: HMAC-SHA-256 frames, nonce replay guard, inventory summary, remote observe only | FAB-01 accepted on main `6eeaa58` |
 | [122](ADR-122-fabric-on-native-node.md) | Fabric on the native node: operator `fabric` listen window in netsvc (UDP 7778), kernel-built summary via ABI v0.19 NODE_OP_FABRIC, build-time test key, TOFU peer, two-QEMU-node proof | FAB-02 accepted on main `49b98cb` |
 | [123](ADR-123-memory-size-support.md) | RAM sizes 64 MiB to 4 GiB: Buddy metadata and coupled capacities sized beyond 256 MiB | MEM-01 accepted on main `77d8524` |
+| [124](ADR-124-disk-recovery-format.md) | Disk recovery: confirmed `format confirm` for recovery mounts only, degraded no-disk boot (`mount=absent`), ABI v0.20 STORE_FORMAT | STO-01 implemented locally; exact-commit CI is the gate |

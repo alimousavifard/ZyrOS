@@ -7,7 +7,8 @@
 //! store ops, ENOSPC), D-01 appends v0.17
 //! (`NODE_OP_DEVICE` selector), AGT-01 appends v0.18
 //! (`NODE_OP_AGENT` selector), FAB-02 appends v0.19
-//! (`NODE_OP_FABRIC` selector), and AD-09 adds the typed
+//! (`NODE_OP_FABRIC` selector), STO-01 appends v0.20
+//! (`STORE_FORMAT` store op), and AD-09 adds the typed
 //! userspace SDK behind the `sdk` feature; the kernel
 //! builds without it and sees only the numbers.
 mod numbers;
@@ -58,7 +59,7 @@ mod tests {
             (0, 1, 2)
         );
         // AD-09 freeze pins: version, entry ABI, window.
-        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 19));
+        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 20));
         assert_eq!(
             (
                 NODE_LINE_BYTES,
@@ -79,6 +80,8 @@ mod tests {
             (STORE_FS_PUT, STORE_FS_GET, STORE_FS_LIST, STORE_FS_DELETE),
             (2, 3, 4, 5)
         );
+        // STO-01 append pin: confirmed format store op.
+        assert_eq!(STORE_FORMAT, 6);
         assert_eq!(
             (
                 FS_BUFFER_BYTES,

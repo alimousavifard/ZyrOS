@@ -183,7 +183,7 @@ def main():
         guest.command(
             "help",
             b"commands: help health status device agent fabric spawn kill svc net "
-            b"ping udp read write fs reboot shutdown")
+            b"ping udp read write fs format reboot shutdown")
         out1 = shutdown(guest, build, "boot1")
         first = node_id(out1, "boot1")
         if first.group(2) != b"1" or first.group(3) != b"1" \

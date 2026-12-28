@@ -1,3 +1,22 @@
+## STO-01 — disk recovery (implemented locally)
+
+[ADR-124](decisions/ADR-124-disk-recovery-format.md)
+documents STO-01: operator `format` only prompts;
+the exact `format confirm` erases and reinitialises
+a recovery mount only (corrupt/unsupported-version/
+read-only), healthy disks refuse so identity is
+never reset, ABI v0.20 `STORE_FORMAT`. Booting
+without a disk is a degraded boot (`mount=absent`,
+identity unknown, classed storage refusals, console
+and services keep running, clean shutdown) instead
+of the old `store-absent` halt. Guest proof
+`scripts/test_storage_recovery_guest.py` passes
+locally (corrupt format + reboot persistence +
+healthy refusal + no-disk degraded); dispatcher
+context 10848 -> 10856 bytes (completed-format
+counter), inventory registry updated; exact-commit
+CI is the acceptance gate.
+
 ## Release 0.4.0 — first agent, first Fabric link, memory ceiling fixed
 
 AGT-01 accepted `238f04c`, FAB-01 accepted

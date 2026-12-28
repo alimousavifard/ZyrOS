@@ -1753,7 +1753,7 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
     echo "BOOT DIAGNOSIS: AD-07 quota rejection record is missing." >&2
     exit 1
   fi
-  for OP_TEXT in 'unknown command' 'commands: help health status device agent fabric spawn kill svc net ping udp read write fs reboot shutdown' 'status: fault=failed/2/killed ok=running/0/none once=stopped/0/nonzero-exit net=running/0/none kill=idle/0/none' 'kill net: status=265 restarted=1' 'spawn: exit=42' 'kill: status=265 restarted=1' 'health: id=' 'node: id=' 'note: stored' 'note: hello-zyros' '[RT-POWER] request=shutdown mechanism=debug-exit port=0x501 deferred=finalize'; do
+  for OP_TEXT in 'unknown command' 'commands: help health status device agent fabric spawn kill svc net ping udp read write fs format reboot shutdown' 'status: fault=failed/2/killed ok=running/0/none once=stopped/0/nonzero-exit net=running/0/none kill=idle/0/none' 'kill net: status=265 restarted=1' 'spawn: exit=42' 'kill: status=265 restarted=1' 'health: id=' 'node: id=' 'note: stored' 'note: hello-zyros' '[RT-POWER] request=shutdown mechanism=debug-exit port=0x501 deferred=finalize'; do
     if ! grep -Fq "$OP_TEXT" "$SERIAL_LOG" 2>/dev/null; then
       echo "BOOT DIAGNOSIS: NV-07 operator output missing: $OP_TEXT" >&2
       exit 1

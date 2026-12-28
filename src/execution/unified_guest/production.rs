@@ -400,56 +400,94 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     // tiny append-slot filesystem (CRC scan, last-good
     // wins over a torn/corrupt newest slot) and append
     // the boot-counter record with a flush, all before
-    // the first dispatch. Absence or any device failure
-    // is a classed retained failure: the node contract
-    // requires the disk the harness attaches.
+    // the first dispatch. STO-01: absence boots degraded
+    // (see below); a present-but-broken device is still
+    // a classed retained failure.
     let (store_buddy_before, store_ram_frames) = match manager.audit() {
         Ok(accounting) => (accounting.free_frames(), accounting.total_frames()),
         Err(_) => fail("store-audit", 0),
     };
-    let (store_pci_device, store_io_base) = match pci_find_virtio_blk() {
-        Ok(found) => found,
+    // STO-01 (ADR-124): absence (or a modern-only
+    // function) is a degraded boot, not a halt: no DMA
+    // frames are claimed, the mount is `absent`,
+    // identity is unknown and appends refuse classed
+    // while console/services keep running. A present
+    // device that fails prepare/init is still a
+    // classed retained failure.
+    let (
+        storage_dma,
+        mut store_dev,
+        mut store_queue,
+        mut store_state,
+        store_valid_slots,
+        store_corrupt_slots,
+        store_dma_frames,
+        store_buddy_after,
+    ) = match pci_find_virtio_blk() {
+        Err(detail) if detail == 0 || detail == 0x1042 => (
+            None,
+            VirtioBlk::absent(),
+            crate::storage::RequestQueue::new(),
+            crate::storage::StoreState::absent(),
+            0,
+            0,
+            0,
+            store_buddy_before,
+        ),
         Err(detail) => fail("store-absent", detail),
+        Ok(found) => {
+            let (store_pci_device, store_io_base) = found;
+            let setup = match prepare_block(store_pci_device, store_io_base) {
+                Ok(setup) => setup,
+                Err(detail) => fail("store-prepare", detail),
+            };
+            let expected_frames = 1u64 << setup.order();
+            let queue_allocation = match manager.allocate(setup.order(), None) {
+                Ok(Some(allocation)) => allocation,
+                _ => fail("store-dma-claim", 0),
+            };
+            let bounce_allocation = match manager.allocate(0, None) {
+                Ok(Some(allocation)) => allocation,
+                _ => fail("store-dma-claim", 1),
+            };
+            let queue_frames = queue_allocation.frame_count();
+            let store_dma_frames = queue_frames + 1;
+            if queue_frames != expected_frames || bounce_allocation.frame_count() != 1 {
+                fail("store-dma-claim", queue_allocation.frame_count());
+            }
+            let store_buddy_after = match manager.audit() {
+                Ok(accounting) => accounting.free_frames(),
+                Err(_) => fail("store-audit", 1),
+            };
+            if store_buddy_before - store_buddy_after != store_dma_frames {
+                fail("store-dma-claim", store_buddy_before - store_buddy_after);
+            }
+            let storage_dma = DeviceDma::new([queue_allocation, bounce_allocation]);
+            let mut store_dev = match virtio_blk_init(
+                setup,
+                storage_dma.address(0),
+                queue_frames,
+                storage_dma.address(1),
+                hhdm_offset,
+            ) {
+                Ok(dev) => dev,
+                Err(detail) => fail("store-init", detail),
+            };
+            let mut store_queue = crate::storage::RequestQueue::new();
+            let (mut store_state, store_valid_slots, store_corrupt_slots) =
+                mount_store(&mut store_dev, &mut store_queue);
+            (
+                Some(storage_dma),
+                store_dev,
+                store_queue,
+                store_state,
+                store_valid_slots,
+                store_corrupt_slots,
+                store_dma_frames,
+                store_buddy_after,
+            )
+        }
     };
-    let setup = match prepare_block(store_pci_device, store_io_base) {
-        Ok(setup) => setup,
-        Err(detail) => fail("store-prepare", detail),
-    };
-    let expected_frames = 1u64 << setup.order();
-    let queue_allocation = match manager.allocate(setup.order(), None) {
-        Ok(Some(allocation)) => allocation,
-        _ => fail("store-dma-claim", 0),
-    };
-    let bounce_allocation = match manager.allocate(0, None) {
-        Ok(Some(allocation)) => allocation,
-        _ => fail("store-dma-claim", 1),
-    };
-    let queue_frames = queue_allocation.frame_count();
-    let store_dma_frames = queue_frames + 1;
-    if queue_frames != expected_frames || bounce_allocation.frame_count() != 1 {
-        fail("store-dma-claim", queue_allocation.frame_count());
-    }
-    let store_buddy_after = match manager.audit() {
-        Ok(accounting) => accounting.free_frames(),
-        Err(_) => fail("store-audit", 1),
-    };
-    if store_buddy_before - store_buddy_after != store_dma_frames {
-        fail("store-dma-claim", store_buddy_before - store_buddy_after);
-    }
-    let storage_dma = DeviceDma::new([queue_allocation, bounce_allocation]);
-    let mut store_dev = match virtio_blk_init(
-        setup,
-        storage_dma.address(0),
-        queue_frames,
-        storage_dma.address(1),
-        hhdm_offset,
-    ) {
-        Ok(dev) => dev,
-        Err(detail) => fail("store-init", detail),
-    };
-    let mut store_queue = crate::storage::RequestQueue::new();
-    let (mut store_state, store_valid_slots, store_corrupt_slots) =
-        mount_store(&mut store_dev, &mut store_queue);
     // NV-08 node identity: generated at first boot (or
     // on an NV-07 v1 disk) from the TSC mixed with
     // discovered device/root facts, persisted in the
@@ -513,10 +551,11 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     serial::write_str(store_state.mount_state.as_str());
     serial::write_str(" unsupported_slots=");
     serial::write_dec_u64(store_state.unsupported_slots);
-    serial::write_str(if store_dev.flush_supported {
-        " flush=virtio retained=1\r\n"
-    } else {
-        " flush=writethrough retained=1\r\n"
+    serial::write_str(match (store_dev.present(), store_dev.flush_supported) {
+        (true, true) => " flush=virtio retained=1\r\n",
+        (true, false) => " flush=writethrough retained=1\r\n",
+        // STO-01 degraded boot: nothing claimed/retained.
+        (false, _) => " flush=writethrough retained=0\r\n",
     });
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_STORE_BASE\r\n");
     // NV-08 identity on the console and in records,
@@ -1554,7 +1593,11 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                         != context.store_queue.completed() + context.store_queue.abandoned()
                     || context.store_queue.refused() != 0
                     || !context.store_queue.is_empty()
-                    || !context.store_dev.present()
+                    // STO-01: absent device is the degraded
+                    // boot shape, not an invariant break.
+                    || !(context.store_dev.present()
+                        || context.store.mount_state
+                            == crate::storage::MountState::Absent)
                     || (context.store.writable() && context.store.record.node_id == 0)
                     || context.ram_frames == 0
                     || context.operator.power().is_none()
@@ -1662,7 +1705,9 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         }
     }
     // DMA frames are likewise retained for the boot.
-    storage_dma.retain_until_reset();
+    if let Some(dma) = storage_dma {
+        dma.retain_until_reset();
+    }
     if let Some(dma) = network_dma {
         dma.retain_until_reset();
     }
@@ -1816,6 +1861,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             store_dma_frames,
             store_requests: context.store_queue.submitted(),
             store_io_failures: context.store.io_failures,
+            store_formats: context.store.formats,
             node_id: context.store.record.node_id,
             node_health_queries: context.node_health_queries,
             net_present: u64::from(context.net_dev.present()),

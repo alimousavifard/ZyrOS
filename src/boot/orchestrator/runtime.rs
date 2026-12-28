@@ -855,6 +855,7 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
         store_dma_frames: snapshot.store_dma_frames,
         store_requests: snapshot.store_requests,
         store_io_failures: snapshot.store_io_failures,
+        store_formats: snapshot.store_formats,
         node_id_present: u64::from(snapshot.node_id != 0),
         node_health_queries: snapshot.node_health_queries,
         net_present: snapshot.net_present,

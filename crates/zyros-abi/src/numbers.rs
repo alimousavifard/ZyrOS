@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.19. FAB-02 appends
+//! Append-only user/kernel ABI v0.20. STO-01 appends
+//! the `STORE_FORMAT` store op (below); FAB-02 appends
 //! the `NODE_OP_FABRIC` summary selector (below);
 //! AGT-01 appends
 //! the `NODE_OP_AGENT` node-line selector (below);
@@ -29,7 +30,7 @@
 #[allow(dead_code)]
 pub const ABI_VERSION_MAJOR: u64 = 0;
 #[allow(dead_code)]
-pub const ABI_VERSION_MINOR: u64 = 19;
+pub const ABI_VERSION_MINOR: u64 = 20;
 /// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
 /// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
 /// publishes magic at `DATA_VA` and pid at
@@ -96,6 +97,21 @@ pub const STORE_FS_PUT: u64 = 2;
 pub const STORE_FS_GET: u64 = 3;
 pub const STORE_FS_LIST: u64 = 4;
 pub const STORE_FS_DELETE: u64 = 5;
+/// STO-01 (ADR-124): confirmed disk format/repair,
+/// init-only like the note. No buffer arguments
+/// (rsi/rdx ignored, must be 0). Only a recovery mount
+/// (corrupt, unsupported-version, read-only) may be
+/// formatted: every slot is erased, flushed, and a
+/// fresh record (seq/boot 1, new node identity) is
+/// written and flushed before returning 0. A writable,
+/// fresh or absent mount is `-EPERM` (identity is
+/// never reset under a healthy disk, and there is
+/// nothing to erase without a device);
+/// `-EIO`/`-ETIMEDOUT` is contained device failure
+/// (the mount stays in recovery and format may be
+/// retried). The operator surface requires the exact
+/// `format confirm` line; bare `format` only prompts.
+pub const STORE_FORMAT: u64 = 6;
 pub const FS_BUFFER_BYTES: usize = 256;
 #[allow(dead_code)]
 pub const OBJECT_NAME_MAX_BYTES: usize = 16;

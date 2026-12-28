@@ -43,6 +43,8 @@ fn contain_io_failure(context: &mut UnifiedContext, class: &str, errno: i64) {
     };
     let seq = match &op {
         Operation::Writing(append) | Operation::Flushing(append) => append.record.seq,
+        // STO-01: format steps carry the fresh record.
+        Operation::Erasing { record, .. } | Operation::EraseFlushing { record } => record.seq,
         Operation::Stopping => context.store.record.seq,
     };
     context.store_queue.abandon();
@@ -106,6 +108,7 @@ pub(super) fn check_overdue(context: &mut UnifiedContext) {
     };
     let seq = match context.io.as_ref() {
         Some(Operation::Writing(append) | Operation::Flushing(append)) => append.record.seq,
+        Some(Operation::Erasing { record, .. } | Operation::EraseFlushing { record }) => record.seq,
         _ => context.store.record.seq,
     };
     context.io_tracker.note_timeout();
@@ -139,6 +142,11 @@ pub(super) enum AppendKind {
         name: [u8; crate::storage::OBJECT_NAME_MAX_BYTES],
         name_len: usize,
     },
+    /// STO-01: the fresh record written after a
+    /// confirmed format erased every slot; completion
+    /// commits it as a healthy mount, not an append
+    /// over last-good.
+    Format,
 }
 
 /// One record append in flight (write, then flush,
@@ -152,7 +160,73 @@ pub(super) struct PendingAppend {
 pub(super) enum Operation {
     Writing(PendingAppend),
     Flushing(PendingAppend),
+    /// STO-01: erasing slot `slot` (zero sector) on the
+    /// way to writing the fresh `record`. One request
+    /// at a time, each with its own I/O deadline; a
+    /// failure leaves the mount in recovery (some
+    /// slots may already be zero) and format can be
+    /// retried, because eligibility is the mount state,
+    /// not the slot contents.
+    Erasing {
+        record: Record,
+        slot: u64,
+    },
+    /// STO-01: flush after the last erase, before the
+    /// fresh record write.
+    EraseFlushing {
+        record: Record,
+    },
     Stopping,
+}
+
+/// STO-01: start a confirmed format. Erases slot 0
+/// first; `service` walks the remaining slots, flushes,
+/// then writes/flushes/commits the fresh record through
+/// the ordinary append path. Submit refusal is
+/// contained exactly like an append submit refusal.
+pub(super) fn start_format(
+    context: &mut UnifiedContext,
+    id: u64,
+    frame: UserFrame,
+    record: Record,
+) -> Option<i64> {
+    if id != context.table.workers() + 1 || context.io.is_some() {
+        fail("io-owner", id);
+    }
+    if !submit(
+        &mut context.store_dev,
+        &mut context.store_queue,
+        BlockOp::Write,
+        0,
+        Some(&[0u8; crate::storage::SECTOR_BYTES]),
+    ) {
+        let mount = context.store.note_io_failure();
+        serial::write_str("[RT-STORE-IO-FAIL] class=store-format-submit seq=");
+        serial::write_dec_u64(record.seq);
+        serial::write_str(" errno=");
+        serial::write_dec_u64(EIO as u64);
+        serial::write_str(" mount=");
+        serial::write_str(mount.as_str());
+        serial::write_str(" io_failures=");
+        serial::write_dec_u64(context.store.io_failures);
+        serial::write_str(" abandoned=");
+        serial::write_dec_u64(context.store_queue.abandoned());
+        serial::write_str(" retained=0\r\n");
+        record_contained(
+            context,
+            "store-format-submit",
+            crate::unified::RecoveryAction::ReadonlyRecovery,
+            record.seq,
+        );
+        return Some(EIO);
+    }
+    context.io_tracker.begin(IoClass::StoreWrite, now());
+    context.user_frames[0] = frame;
+    context.io = Some(Operation::Erasing { record, slot: 0 });
+    if context.table.block_io(id).is_err() {
+        fail("io-block", id);
+    }
+    None
 }
 
 /// Start one init storage operation. Returns `Some(errno)`
@@ -204,6 +278,13 @@ pub(super) fn start(
         }
         context.io_tracker.begin(IoClass::StoreWrite, now());
         Operation::Writing(append)
+    } else if !context.store_dev.present() {
+        // STO-01 degraded boot: no device, nothing to
+        // flush. The stop still io-blocks for one
+        // service pass so wake accounting stays exact;
+        // `service` completes it clean (no IO-FAIL).
+        context.io_tracker.begin(IoClass::StoreStopFlush, now());
+        Operation::Stopping
     } else {
         if !flush(context) {
             // REC-01: stop-flush submit refused; the
@@ -250,6 +331,28 @@ pub(super) fn service(context: &mut UnifiedContext) {
         // REC-01: deadline containment already woke init.
         return;
     }
+    if matches!(context.io, Some(Operation::Stopping)) && !context.store_dev.present() {
+        // STO-01: absent-device stop-flush completes
+        // clean; fall through to the Stopping outcome
+        // below by taking the operation directly.
+        context.io_tracker.complete(now());
+        serial::write_str("[RT-STORE-FLUSH] seq=");
+        serial::write_dec_u64(context.store.record.seq);
+        serial::write_str(" boot_count=");
+        serial::write_dec_u64(context.store.record.boot_count);
+        serial::write_str(" class=power-stop\r\n");
+        serial::write_str("[RT-POWER-STOP] step=7 svc=0 name=console pid=");
+        serial::write_dec_u64(context.ipc.receiver(CHAN_CONSOLE_OUT));
+        serial::write_str(" state=running class=stop-next\r\n");
+        context.io = None;
+        context.store.flushes += 1;
+        context.user_frames[0].rax = 0;
+        let id = context.table.workers() + 1;
+        if context.table.complete_io(id).is_err() {
+            fail("io-wake", id);
+        }
+        return;
+    }
     match poll(&mut context.store_dev, &mut context.store_queue, None) {
         Ok(false) => return,
         Err(()) => {
@@ -261,6 +364,8 @@ pub(super) fn service(context: &mut UnifiedContext) {
             let class = match context.io.as_ref().expect("pending I/O") {
                 Operation::Writing(_) => "store-write-failed",
                 Operation::Flushing(_) => "store-flush-uncertain",
+                Operation::Erasing { .. } => "store-format-erase-failed",
+                Operation::EraseFlushing { .. } => "store-format-flush-uncertain",
                 Operation::Stopping => "store-stop-flush-failed",
             };
             contain_io_failure(context, class, EIO);
@@ -269,6 +374,62 @@ pub(super) fn service(context: &mut UnifiedContext) {
         Ok(true) => {}
     }
     let outcome = match context.io.take().expect("pending I/O") {
+        Operation::Erasing { record, slot } => {
+            context.io_tracker.complete(now());
+            if slot + 1 < crate::storage::SLOT_COUNT as u64 {
+                if !submit(
+                    &mut context.store_dev,
+                    &mut context.store_queue,
+                    BlockOp::Write,
+                    slot + 1,
+                    Some(&[0u8; crate::storage::SECTOR_BYTES]),
+                ) {
+                    context.io = Some(Operation::Erasing { record, slot });
+                    contain_io_failure(context, "store-format-erase-failed", EIO);
+                    return;
+                }
+                context.io_tracker.begin(IoClass::StoreWrite, now());
+                context.io = Some(Operation::Erasing {
+                    record,
+                    slot: slot + 1,
+                });
+                return;
+            }
+            if !flush(context) {
+                context.io = Some(Operation::EraseFlushing { record });
+                contain_io_failure(context, "store-format-flush-uncertain", EIO);
+                return;
+            }
+            context.io_tracker.begin(IoClass::StoreFlush, now());
+            context.io = Some(Operation::EraseFlushing { record });
+            return;
+        }
+        Operation::EraseFlushing { record } => {
+            context.io_tracker.complete(now());
+            context.store.flushes += 1;
+            // Every slot is erased and flushed; write the
+            // fresh record at slot 0 through the ordinary
+            // append path (write, flush, commit).
+            context.store.next_slot = 0;
+            let append = PendingAppend {
+                record,
+                kind: AppendKind::Format,
+            };
+            if !submit(
+                &mut context.store_dev,
+                &mut context.store_queue,
+                BlockOp::Write,
+                0,
+                Some(&encode_record(&record)),
+            ) {
+                context.io = Some(Operation::Writing(append));
+                contain_io_failure(context, "store-format-write-failed", EIO);
+                return;
+            }
+            context.io_tracker.begin(IoClass::StoreWrite, now());
+            context.io = Some(Operation::Writing(append));
+            return;
+        }
         Operation::Writing(append) => {
             context.io_tracker.complete(now());
             if !flush(context) {
@@ -289,7 +450,11 @@ pub(super) fn service(context: &mut UnifiedContext) {
                 .phase
                 .mark(crate::unified::Phase::StoreWriteComplete, now());
             let record = append.record;
-            context.store.commit_append(record);
+            if matches!(append.kind, AppendKind::Format) {
+                context.store.commit_format(record);
+            } else {
+                context.store.commit_append(record);
+            }
             context.store.writes += 1;
             match append.kind {
                 AppendKind::Note => {
@@ -324,6 +489,18 @@ pub(super) fn service(context: &mut UnifiedContext) {
                     serial::write_dec_u64(context.store.record.object_count() as u64);
                     serial::write_str(" flushed=1\r\n");
                     data_len as u64
+                }
+                AppendKind::Format => {
+                    serial::write_str("[RT-STORE-FORMAT] result=ok seq=");
+                    serial::write_dec_u64(context.store.record.seq);
+                    serial::write_str(" boot_count=");
+                    serial::write_dec_u64(context.store.record.boot_count);
+                    serial::write_str(" id=");
+                    serial::write_hex_u64(context.store.record.node_id);
+                    serial::write_str(" mount=");
+                    serial::write_str(context.store.mount_state.as_str());
+                    serial::write_str(" flushed=1\r\n");
+                    0
                 }
                 AppendKind::FsDelete { name, name_len } => {
                     serial::write_str("[RT-STORE-FS] op=delete result=ok seq=");

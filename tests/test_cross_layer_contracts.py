@@ -305,7 +305,7 @@ class SupervisorInitContractTests(unittest.TestCase):
         self.assertEqual(texts, {
             "REPLY_UNKNOWN": "unknown command\n",
             "REPLY_HELP": "commands: help health status device agent fabric spawn kill "
-                          "svc net ping udp read write fs reboot "
+                          "svc net ping udp read write fs format reboot "
                           "shutdown\n",
             "REPLY_SPAWN_ERROR": "spawn: error\n",
             "REPLY_SPAWN_EXIT": "spawn: exit=42\n",
@@ -331,6 +331,11 @@ class SupervisorInitContractTests(unittest.TestCase):
             "REPLY_FS_BUSY": "fs: busy\n",
             "REPLY_FS_FULL": "fs: full\n",
             "REPLY_FS_ERROR": "fs: error\n",
+            "REPLY_FORMAT_CONFIRM":
+                "format: type 'format confirm' to erase disk\n",
+            "REPLY_FORMAT_DONE": "format: done\n",
+            "REPLY_FORMAT_REFUSED": "format: refused\n",
+            "REPLY_FORMAT_ERROR": "format: error\n",
             "BANNER": "ZYROS-INIT\n",
             "CONSOLE_OK": "ZYROS-CONSOLE-OK\n",
             "TEMPLATE_NET": "net: mac=00:00:00:00:00:00 "
@@ -428,15 +433,23 @@ class StorageNodeContractTests(unittest.TestCase):
         variants = re.findall(r"^\s{4}(\w+),$", enum_block, re.M)
         self.assertEqual(variants, [
             "Fresh", "Healthy", "Degraded", "Corrupt",
-            "UnsupportedVersion", "ReadOnly"])
+            "UnsupportedVersion", "ReadOnly", "Absent"])
         writable = segment(storage, "pub const fn writable(self)",
-                           "}\n}")
+                           "pub const fn format_eligible")
         writable_set = set(re.findall(r"Self::(\w+)", writable))
         # Only these mounts may append or mint identity;
         # every recovery state is read-only.
         self.assertEqual(writable_set, {"Fresh", "Healthy", "Degraded"})
         self.assertEqual(set(variants) - writable_set,
-                         {"Corrupt", "UnsupportedVersion", "ReadOnly"})
+                         {"Corrupt", "UnsupportedVersion",
+                          "ReadOnly", "Absent"})
+        # STO-01: only recovery mounts may be formatted;
+        # absent has nothing to erase.
+        eligible = segment(storage, "pub const fn format_eligible",
+                           "}\n}")
+        self.assertEqual(set(re.findall(r"Self::(\w+)", eligible)),
+                         {"Corrupt", "UnsupportedVersion",
+                          "ReadOnly"})
 
     def test_identity_and_boot_append_only_on_writable(self):
         storage = read("src/storage.rs")
@@ -582,6 +595,37 @@ class FsContractTests(unittest.TestCase):
         syscall = read("src/execution/unified_guest/syscall.rs")
         self.assertIn("InventorySummary::of(&inventory)", syscall)
         self.assertIn("supervisor.pid(4) == pid", syscall)
+
+    def test_format_contract_across_layers(self):
+        # STO-01: bare format prompts (37), exact
+        # format confirm executes (38), ABI store op,
+        # kernel eligibility is the storage model, and
+        # the absent mount boots degraded.
+        operator = read("src/process/operator.rs")
+        self.assertIn("Self::Format => 37,", operator)
+        self.assertIn("Self::FormatConfirm => 38,", operator)
+        self.assertIn('b"format" => OperatorCommand::Format,', operator)
+        self.assertIn(
+            'b"format confirm" => OperatorCommand::FormatConfirm,',
+            operator)
+        init = init_source()
+        self.assertIn("37 => reply(REPLY_FORMAT_CONFIRM),", init)
+        self.assertIn("38 => format_command(),", init)
+        self.assertIn("sdk::store_format()", init)
+        abi = abi_consts()
+        self.assertEqual(abi["STORE_FORMAT"], 6)
+        storage = read("src/storage.rs")
+        for name in ("MountState::Absent", "format_eligible",
+                     "fn format_record", "fn commit_format",
+                     "fn absent()"):
+            self.assertIn(name, storage)
+        syscall = read("src/execution/unified_guest/syscall.rs")
+        self.assertIn("op == STORE_FORMAT", syscall)
+        self.assertIn("io::start_format", syscall)
+        production = read(
+            "src/execution/unified_guest/production.rs")
+        self.assertIn("StoreState::absent()", production)
+        self.assertIn("VirtioBlk::absent()", production)
 
 
 class SdkAbiContractTests(unittest.TestCase):

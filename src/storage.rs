@@ -288,6 +288,12 @@ pub enum MountState {
     /// also exists: serve last-good read-only so the newer
     /// record is never overwritten by this kernel.
     ReadOnly,
+    /// STO-01 (ADR-124): no usable block device was
+    /// discovered at boot. The node runs degraded:
+    /// identity unknown, every append refused classed,
+    /// nothing claimed or written. Distinct from
+    /// `Corrupt` (a device exists but its slots are bad).
+    Absent,
 }
 
 impl MountState {
@@ -299,6 +305,7 @@ impl MountState {
             Self::Corrupt => "corrupt",
             Self::UnsupportedVersion => "unsupported-version",
             Self::ReadOnly => "read-only",
+            Self::Absent => "absent",
         }
     }
 
@@ -306,6 +313,22 @@ impl MountState {
     /// generation) may write to this disk.
     pub const fn writable(self) -> bool {
         matches!(self, Self::Fresh | Self::Healthy | Self::Degraded)
+    }
+
+    /// STO-01 (ADR-124): whether the operator may
+    /// explicitly format this disk (`format confirm`).
+    /// Only recovery mounts qualify: corrupt,
+    /// unsupported-version and read-only disks have no
+    /// append path, so erasing them is the repair. A
+    /// writable disk keeps its identity (format is
+    /// refused, never a silent identity reset), a fresh
+    /// disk needs no format, and an absent device has
+    /// nothing to erase.
+    pub const fn format_eligible(self) -> bool {
+        matches!(
+            self,
+            Self::Corrupt | Self::UnsupportedVersion | Self::ReadOnly
+        )
     }
 }
 
@@ -773,6 +796,10 @@ pub struct StoreState {
     /// REC-01: contained device I/O failures this boot
     /// (error completion, submit refusal, deadline).
     pub io_failures: u64,
+    /// STO-01: completed confirmed formats this boot
+    /// (exact request/flush accounting distinguishes a
+    /// format boot from a boot-append boot).
+    pub formats: u64,
 }
 
 impl StoreState {
@@ -796,6 +823,7 @@ impl StoreState {
                 writes: 0,
                 flushes: 0,
                 io_failures: 0,
+                formats: 0,
             },
             None => Self {
                 record: Record::EMPTY,
@@ -809,13 +837,70 @@ impl StoreState {
                 writes: 0,
                 flushes: 0,
                 io_failures: 0,
+                formats: 0,
             },
+        }
+    }
+
+    /// STO-01 (ADR-124): the degraded no-disk state.
+    /// Empty record, identity unknown, appends and
+    /// format refused at the mount; reads serve empty.
+    pub fn absent() -> Self {
+        Self {
+            record: Record::EMPTY,
+            next_slot: 0,
+            mount_state: MountState::Absent,
+            valid_slots: 0,
+            corrupt_slots: 0,
+            unsupported_slots: 0,
+            note_at_boot: false,
+            reads: 0,
+            writes: 0,
+            flushes: 0,
+            io_failures: 0,
+            formats: 0,
         }
     }
 
     /// FIX-02: whether appends may write to this disk.
     pub fn writable(&self) -> bool {
         self.mount_state.writable()
+    }
+
+    /// STO-01 (ADR-124): the fresh record a confirmed
+    /// format writes after erasing every slot, or
+    /// `None` when this mount may not be formatted
+    /// (see `MountState::format_eligible`). Sequence
+    /// and boot counter restart at 1 and a new node
+    /// identity is generated from `seed`: formatting
+    /// is an explicit identity reset, which is exactly
+    /// why it needs operator confirmation and why a
+    /// writable disk refuses it.
+    pub fn format_record(&self, seed: u64) -> Option<Record> {
+        if !self.mount_state.format_eligible() {
+            return None;
+        }
+        Some(Record {
+            seq: 1,
+            boot_count: 1,
+            node_id: generate_node_id(seed),
+            ..Record::EMPTY
+        })
+    }
+
+    /// STO-01: commit a completed format (all slots
+    /// erased, fresh record written at slot 0 and
+    /// flushed): the mount is healthy again and the
+    /// append cursor follows the fresh record.
+    pub fn commit_format(&mut self, record: Record) {
+        self.formats += 1;
+        self.record = record;
+        self.next_slot = 1 % SLOT_COUNT;
+        self.mount_state = MountState::Healthy;
+        self.valid_slots = 1;
+        self.corrupt_slots = 0;
+        self.unsupported_slots = 0;
+        self.note_at_boot = false;
     }
 
     /// REC-01 (ADR-115): a device I/O failure degrades
@@ -1539,5 +1624,56 @@ mod tests {
         assert_eq!(state.fs_put_record(b"a", b"x"), Err(FsError::ReadOnly));
         // Reads still serve last-good objects read-only.
         assert_eq!(state.record.object_get(b"alpha"), Some(b"one".as_slice()));
+    }
+
+    #[test]
+    fn sto01_format_eligibility_and_absent_state() {
+        // Absent: degraded, nothing writable, no format,
+        // no identity minted.
+        let absent = StoreState::absent();
+        assert_eq!(absent.mount_state, MountState::Absent);
+        assert_eq!(absent.mount_state.as_str(), "absent");
+        assert!(!absent.writable());
+        assert!(!absent.has_node_id());
+        assert_eq!(absent.format_record(7), None);
+        assert_eq!(absent.note_record(b"x"), None);
+        // Writable mounts refuse format: identity is
+        // never reset under a healthy/degraded/fresh disk.
+        let fresh = StoreState::mount(&scan_slots(&[[0u8; SECTOR_BYTES]; SLOT_COUNT]));
+        assert_eq!(fresh.mount_state, MountState::Fresh);
+        assert_eq!(fresh.format_record(7), None);
+        let mut healthy = fresh;
+        let boot = healthy.boot_record_with_identity(7);
+        healthy.commit_append(boot);
+        assert_eq!(healthy.format_record(9), None);
+        // Corrupt mount: format record restarts seq/boot
+        // at 1 with a fresh nonzero identity; committing
+        // it makes the mount healthy and writable again.
+        let mut corrupt = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        corrupt[0] = encode_record(&healthy.record);
+        corrupt[0][40] ^= 0xff;
+        let mut recovery = StoreState::mount(&scan_slots(&corrupt));
+        assert_eq!(recovery.mount_state, MountState::Corrupt);
+        let fresh_record = recovery.format_record(11).expect("format eligible");
+        assert_eq!(fresh_record.seq, 1);
+        assert_eq!(fresh_record.boot_count, 1);
+        assert_ne!(fresh_record.node_id, 0);
+        assert_eq!(fresh_record.note_len, 0);
+        assert_eq!(fresh_record.object_count(), 0);
+        // The fresh record round-trips as a valid sector.
+        let (class, decoded) = decode_sector(&encode_record(&fresh_record));
+        assert_eq!(class, SlotClass::Valid);
+        assert_eq!(decoded, Some(fresh_record));
+        recovery.commit_format(fresh_record);
+        assert_eq!(recovery.mount_state, MountState::Healthy);
+        assert!(recovery.writable());
+        assert_eq!(recovery.next_slot, 1);
+        assert_eq!(recovery.corrupt_slots, 0);
+        assert!(recovery.note_record(b"after-format").is_some());
+        // Read-only (REC-01 degraded) is also eligible.
+        let mut degraded = healthy;
+        degraded.note_io_failure();
+        assert_eq!(degraded.mount_state, MountState::ReadOnly);
+        assert!(degraded.format_record(13).is_some());
     }
 }
