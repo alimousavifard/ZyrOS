@@ -13,6 +13,7 @@ accepted frame, and both nodes shut down clean.
 import os
 from pathlib import Path
 import select
+import socket
 import subprocess
 import sys
 import tempfile
@@ -21,7 +22,11 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_runtime_gate import check_operational
 
-PORT = 17782
+def free_port():
+    """REL-04: ephemeral port, no fixed-port collisions."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
 
 
 def node_args(build, tmp, name, mac, netdev):
@@ -50,17 +55,38 @@ def main():
         guests = []
         outputs = [bytearray(), bytearray()]
         stage = [0, 0]
+        port = free_port()
         specs = [
             ("node-a", "52:54:00:12:34:56",
-             f"socket,id=fabnet,listen=127.0.0.1:{PORT}"),
+             f"socket,id=fabnet,listen=127.0.0.1:{port}"),
             ("node-b", "52:54:00:12:34:57",
-             f"socket,id=fabnet,connect=127.0.0.1:{PORT}"),
+             f"socket,id=fabnet,connect=127.0.0.1:{port}"),
         ]
-        for name, mac, netdev in specs:
-            guests.append(subprocess.Popen(
-                node_args(build, tmp, name, mac, netdev),
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE))
-            time.sleep(0.3)
+        # REL-04: start listener, wait until its socket
+        # accepts (readiness, deadline-bounded) instead of
+        # a fixed sleep, then start the connecting node.
+        # Listening state is read from /proc/net/tcp: a
+        # probe connection would consume QEMU's single
+        # accept and starve the real peer.
+        guests.append(subprocess.Popen(
+            node_args(build, tmp, *specs[0][0:1], specs[0][1], specs[0][2]),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+        ready_deadline = time.monotonic() + 30
+        while time.monotonic() < ready_deadline:
+            if guests[0].poll() is not None:
+                break
+            try:
+                table = Path("/proc/net/tcp").read_text()
+            except OSError:
+                table = ""
+            if any(line.split()[1].endswith(f":{port:04X}")
+                   and line.split()[3] == "0A"
+                   for line in table.splitlines()[1:] if len(line.split()) > 3):
+                break
+            time.sleep(0.05)
+        guests.append(subprocess.Popen(
+            node_args(build, tmp, specs[1][0], specs[1][1], specs[1][2]),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE))
         deadline = time.monotonic() + 90
         try:
             while time.monotonic() < deadline:

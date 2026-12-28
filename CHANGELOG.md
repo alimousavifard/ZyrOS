@@ -8,6 +8,21 @@ accepted only after exact-commit CI passes; see
 [docs/STATUS.md](docs/STATUS.md) for the full evidence record and
 [docs/decisions/](docs/decisions/README.md) for architecture decisions.
 
+## [Unreleased]
+
+### Fixed
+
+- Reliability stage 2 (ADR-127, REL-01..04):
+  independent per-operation agent ack arms (late ack
+  matched to its own incarnation, never finalizes a
+  newer task); central service registry
+  (`short_name`/`ack_tag` in `SERVICE_TABLE`, duplicate
+  name/tag tables deleted); memory boundary guest
+  matrix 64 MiB..4 GiB; fabric two-node proof on an
+  ephemeral port with readiness wait instead of fixed
+  port/sleep. Toolchain pin + release CI-evidence
+  gate prepared as manual workflow package.
+
 ## [0.4.1] — Reliability and correctness
 
 Release: <https://github.com/alimousavifard/ZyrOS/releases/tag/v0.4.1>

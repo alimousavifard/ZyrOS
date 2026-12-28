@@ -593,11 +593,11 @@
       "id": "agent-state",
       "symbol_suffix": "::unified_guest::agent::AGENT",
       "category": "architecture_core",
-      "purpose": "AGT-01 agent state (ADR-120, FIX-AGT-01..04 ADR-125): cycle/diagnosis dedup with structured DiagnosisKey, recorded skipped-denial keys, bounded 16-event audit log with denial provenance, per-service agent restart budget/cooldown counters, last execution result with sealed evidence manifest, queued/pending-confirmation task state, and agent-restart ack consumption state.",
+      "purpose": "AGT-01 agent state (ADR-120, FIX-AGT-01..04 ADR-125): cycle/diagnosis dedup with structured DiagnosisKey, recorded skipped-denial keys, bounded 16-event audit log with denial provenance, per-service agent restart budget/cooldown counters, last execution result with sealed evidence manifest, queued/pending-confirmation task state, and agent-restart ack consumption state (REL-01 independent ack arms, ADR-127; 3112 -> 3256).",
       "lifecycle": "Static for the whole boot; mutated only by the operational agent cycle, spawn commit/refusal hooks and ack consumption, serialized in the dispatcher/syscall path with IF clear.",
       "criticality": "safety-critical",
       "review_priority": "P2",
-      "expected_size_bytes": 3112,
+      "expected_size_bytes": 3256,
       "optimization_hypothesis": "No reduction proposed; the audit ring bound (16 events) fixes the size.",
       "safety_constraints": [
         "Single-BSP serialized access only; never share across dispatch contexts.",

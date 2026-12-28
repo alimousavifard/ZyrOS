@@ -1,3 +1,10 @@
+## Reliability stage 2 — REL-01..04 (ADR-127, proposed)
+
+Independent agent ack arms, central service registry,
+memory boundary matrix, fabric test stabilization.
+Toolchain/release gate is a manual workflow package,
+not yet applied. Acceptance after exact-commit CI.
+
 ## Release 0.4.1 — reliability and correctness
 
 STO-01 accepted `5ebd780`, FIX-AGT-01..04

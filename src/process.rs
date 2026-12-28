@@ -1658,6 +1658,15 @@ mod tests {
             SERVICE_TABLE[1].heartbeat_window_ticks,
             4 * HEARTBEAT_PERIOD_TICKS
         );
+        // REL-02: central registry short names + ack tags.
+        let shorts: [&str; 5] = ["fault", "ok", "once", "net", "kill"];
+        for (index, def) in SERVICE_TABLE.iter().enumerate() {
+            assert_eq!(def.short_name, shorts[index]);
+            assert_eq!(def.id, index as u64 + 1);
+        }
+        assert_eq!(SERVICE_TABLE[3].ack_tag, 0xd0);
+        assert_eq!(SERVICE_TABLE[4].ack_tag, 0xc0);
+        assert!(SERVICE_TABLE[..3].iter().all(|def| def.ack_tag == 0));
         for def in SERVICE_TABLE {
             assert!(def.stop_timeout_ticks > 0, "{}", def.name);
             assert!(def.max_backoff_ticks >= def.backoff_ticks);
