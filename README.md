@@ -27,9 +27,9 @@ We are building the foundations in the open and welcome people who want to help 
 
 > **Project stage:** Active experimental development. ZyrOS is not yet a production-ready desktop, mobile, or server operating system. The implementation status and validation boundaries are documented below.
 >
-> **Kernel package version:** `0.4.0`
+> **Kernel package version:** `0.4.1`
 >
-> **Releases:** [v0.4.0 — First agent, first Fabric link, memory ceiling fixed](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.4.0) · [v0.3.0 — Stabilization and device model](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.3.0) · [v0.2.0 — Networking](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.2.0) · [v0.1.0 — Node v0](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.1.0)
+> **Releases:** [v0.4.1 — Reliability and correctness](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.4.1) · [v0.4.0 — First agent, first Fabric link, memory ceiling fixed](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.4.0) · [v0.3.0 — Stabilization and device model](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.3.0) · [v0.2.0 — Networking](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.2.0) · [v0.1.0 — Node v0](https://github.com/alimousavifard/ZyrOS/releases/tag/v0.1.0)
 
 ## Why ZyrOS?
 
@@ -103,6 +103,8 @@ NW-04 (ADR-097) is accepted (PR #36, exact-commit CI green, merged `2a8cd1f`), a
 AD-05+06 (ADR-098) is accepted (PR #37, exact-commit CI green, merged `a09df2d`): production isolation and a persistent runtime. The default `serial` boot runs no kernel test workers (init is entity 1), has no 1024-tick or dispatch cap, idles indefinitely in `sti; hlt` and answers a late operator command, guarded by a progress-based watchdog that bounds wedges rather than uptime; `shutdown`/`reboot` are diagnostic controls with the same operational geometry, and the `demo` scenario remains the bounded validation script (four kernel test workers, init entity 5, exact counters, 1024-tick watchdog) that the two-boot replay pins. Operational retained memory drops the 16 worker-stack frames (Buddy delta 84 no-NIC / 100 with NIC, against 100 / 116 validation).
 
 AD-07 (ADR-099) is accepted at exact commit `94b9e65` by CI Run [#474](https://github.com/alimousavifard/ZyrOS/actions/runs/51980094239): an independent Rust `no_std` userspace workspace, a multi-page W^X ELF loaded as a normal-boot workload, per-process memory quota enforcement (`-ENOMEM`) and proportional frame allocation. The hello program verifies its memory and process identity, writes `rust-ok`, and exits with code 43. At that point init and the existing services remained embedded blobs; they have since migrated to Rust userspace (oksvc, netsvc, and init itself in USR-01).
+
+Since 0.4.0 (release 0.4.1): disk recovery (STO-01, operator `format confirm` for recovery mounts only, degraded no-disk boot, ABI v0.20) and the reliability stage-1 fixes from external review of 0.4.0 — agent denied candidates no longer block recovery of other services, restart completion requires ack/heartbeat confirmation, evidence manifests seal real operation data (FIX-AGT-01..04, ADR-125), memory-core test compatibility and checked storage counters (FIX-MEM-01/FIX-STO-01, ADR-126), and device-model plus guest-proof tests wired into CI (FIX-CI-01).
 
 Since 0.3.0 (release 0.4.0): the first real policy-gated node agent (AGT-01, operator `agent`: observe, diagnose, restart only inside policy bounds, audited denials; FIX-AGT-01..04, ADR-125: denied candidates no longer block recovery of other services, completion requires ack/heartbeat confirmation, evidence manifests seal the real operation), the first authenticated two-node Fabric link (FAB-01) running on the native QEMU node (FAB-02, operator `fabric`, remote Observe only, two-QEMU-node proof; authentication and replay guard only, public test key, no encryption yet), and RAM support from 64 MiB to 4 GiB fixing the boot failure above 256 MiB found by external review (MEM-01).
 
