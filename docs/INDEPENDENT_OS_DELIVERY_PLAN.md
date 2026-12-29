@@ -1,7 +1,7 @@
 # ZyrOS Independent Operating System Delivery Plan
 
-**Status:** Proposed execution baseline  
-**Product outcome:** An independently bootable, installable, secure and useful x86-64 operating system with an optional model-independent Intelligence layer.  
+**Status:** Proposed execution baseline
+**Product outcome:** An independently bootable, installable, secure and useful x86-64 operating system with an optional model-independent Intelligence layer.
 **Authority:** This document translates the Product Vision into a product-delivery sequence. `docs/ROADMAP.md` remains authoritative for engineering milestones, dependencies and exact acceptance evidence; `docs/STATUS.md` remains authoritative for implemented behavior.
 
 ## 1. Definition of done
@@ -58,8 +58,8 @@ The following order respects the current technical roadmap:
 
 ## 5. Immediate work package: HW-APIC-02B
 
-**Stable WBS:** `ZYR.02.01.02.001`  
-**Legacy alias:** B2.1-WP05 Gate A.2.2.2-02b  
+**Stable WBS:** `ZYR.02.01.02.001`
+**Legacy alias:** B2.1-WP05 Gate A.2.2.2-02b
 **Purpose:** Construct and validate the missing APIC page-table subtree while it is detached from the active root.
 
 **In scope**
