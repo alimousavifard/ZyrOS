@@ -407,12 +407,12 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
                 mmio_write,
             )
         {
-            fail("firmware-timer", u64::from(initial_timer[0]));
+            fail("apic-firmware-timer", u64::from(initial_timer[0]));
         }
         initial_timer = timer::OFFSETS.map(mmio_read);
         initial_isr = isr::OFFSETS.map(mmio_read);
         if delivery_prep::OFFSETS.map(mmio_read) != delivery {
-            fail("firmware-timer", 1);
+            fail("apic-firmware-timer", 1);
         }
         serial::write_str("[RT-FIRMWARE-TIMER] masked=1 stopped=1\r\n");
     }

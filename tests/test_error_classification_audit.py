@@ -18,9 +18,9 @@ site, +1 site/class; AGT-01/ADR-120 adds agent-def
 io-wake sites on the format/absent paths, +3 sites,
 same class count; FIX-AGT-03/ADR-125 adds one
 agent-status invariant site in confirmation
-resolution, +1 site, same class count), so adding a
-failure site
-forces a deliberate classification review instead of
+resolution, +1 site, same class count; ADR-134 adds
+two apic-firmware-timer refusal sites, +1 device
+class), so adding a failure site forces a deliberate classification review instead of
 silently growing an unclassified halt. The Rust host
 tests pin the same representative classes against the
 real implementation.
@@ -72,14 +72,14 @@ def literal_fail_sites():
 class AuditTests(unittest.TestCase):
     def test_audit_table_counts(self):
         sites = literal_fail_sites()
-        self.assertEqual(len(sites), 734)
-        self.assertEqual(len({cls for _, cls in sites}), 143)
+        self.assertEqual(len(sites), 736)
+        self.assertEqual(len({cls for _, cls in sites}), 144)
         self.assertEqual(
             Counter(domain_of(cls) for _, cls in sites),
             Counter({
                 "kernel-invariant": 548,
                 "resource": 104,
-                "device": 55,
+                "device": 57,
                 "storage": 11,
                 "process": 12,
                 "service": 4,
@@ -89,7 +89,7 @@ class AuditTests(unittest.TestCase):
             Counter({
                 "kernel-invariant": 105,
                 "resource": 11,
-                "device": 10,
+                "device": 11,
                 "storage": 7,
                 "process": 7,
                 "service": 3,
@@ -104,6 +104,7 @@ class AuditTests(unittest.TestCase):
             "opcmd": "resource",
             "net-dma-claim": "device",
             "apic-alias": "device",
+            "apic-firmware-timer": "device",
             "store-write-failed": "storage",
             "store-flush-uncertain": "storage",
             "state": "kernel-invariant",
