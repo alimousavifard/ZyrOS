@@ -28,7 +28,6 @@ const ACPI_SDT_HEADER_BYTES: u64 = 36;
 const MAX_ACPI_ROOT_TABLE_ENTRIES: usize = 256;
 const MAX_ACPI_ROOT_TABLE_BYTES: usize =
     ACPI_SDT_HEADER_BYTES as usize + MAX_ACPI_ROOT_TABLE_ENTRIES * 8;
-const RSDP_ALIGNMENT: u64 = 16;
 
 // The platform snapshot is kept in a dedicated BSS workspace instead of
 // enlarging AcpiDiscovery/BootInfo values carried through allocator phases.
@@ -206,7 +205,6 @@ pub enum AcpiError {
     UnsupportedBaseRevision,
     AddressOverflow,
     RsdpAddressOutsideHhdm,
-    MisalignedRsdpAddress,
     RsdpOutsideAcpiMemory,
     InvalidRsdpSignature,
     InvalidRsdpChecksum,
@@ -243,7 +241,6 @@ impl AcpiError {
             }
             Self::AddressOverflow => "ACPI RSDP address or range overflows",
             Self::RsdpAddressOutsideHhdm => "Limine RSDP address is not inside the HHDM",
-            Self::MisalignedRsdpAddress => "ACPI RSDP address is not 16-byte aligned",
             Self::RsdpOutsideAcpiMemory => {
                 "ACPI RSDP bytes are not covered by an ACPI-mapped memory region"
             }
@@ -380,9 +377,9 @@ unsafe fn capture_rsdp<S: MemoryRegionSource + ?Sized>(
         .checked_sub(hhdm_offset)
         .ok_or(AcpiError::RsdpAddressOutsideHhdm)?;
 
-    if rsdp_virtual_address % RSDP_ALIGNMENT != 0 {
-        return Err(AcpiError::MisalignedRsdpAddress);
-    }
+    // Limine supplied a byte pointer, not a legacy BIOS scan candidate.
+    // OVMF can place the extended RSDP at a non-16-byte boundary. Keep
+    // the exact address and check each span before reading it as bytes.
     if usize::try_from(rsdp_virtual_address).is_err()
         || rsdp_virtual_address
             .checked_add(RSDP_V1_BYTES as u64)
@@ -869,6 +866,19 @@ pub(crate) fn test_rsdp_parser_contract() -> bool {
         || parsed.xsdt_address != 0x2000
         || parsed.root() != Ok((AcpiRootKind::Xsdt, 0x2000))
     {
+        return false;
+    }
+
+    // Model the extended RSDP four bytes past a 16-byte boundary.
+    #[repr(align(16))]
+    struct FirmwareBytes([u8; RSDP_V2_MIN_BYTES + 4]);
+    let mut firmware = FirmwareBytes([0; RSDP_V2_MIN_BYTES + 4]);
+    firmware.0[4..].copy_from_slice(&bytes);
+    if parse_rsdp_bytes(&firmware.0[4..]) != Ok(parsed) {
+        return false;
+    }
+    firmware.0[4 + 32] ^= 1;
+    if parse_rsdp_bytes(&firmware.0[4..]).is_ok() {
         return false;
     }
 

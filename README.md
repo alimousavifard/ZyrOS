@@ -183,6 +183,10 @@ progress watchdog (ADR-098); only the `demo` validation scenario keeps
 the 1,024-tick watchdog. Use the [serial smoke test](docs/DEVELOPMENT.md#kernel-and-qemu).
 See the [architecture migration](docs/ARCHITECTURE_DEBT.md).
 
+For a disk-only UEFI boot with QEMU and OVMF, see the
+[UEFI image and firmware test](docs/decisions/ADR-134-uefi-disk-boot.md).
+The image is experimental and has no installer.
+
 Run the host-side memory-core tests:
 
 ```bash
