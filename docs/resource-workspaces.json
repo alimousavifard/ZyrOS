@@ -405,7 +405,7 @@
       "lifecycle": "Buddy admission and allocator handoff.",
       "criticality": "allocator-critical",
       "review_priority": "P1",
-      "capacity": 128,
+      "capacity": 256,
       "element_size_bytes": 32,
       "optimization_hypothesis": "Measure actual zone count for each memory map and compare against supported device-class limits.",
       "safety_constraints": [
@@ -464,7 +464,7 @@
       "lifecycle": "Buddy zone manager lifetime.",
       "criticality": "allocator-critical",
       "review_priority": "P3",
-      "capacity": 2,
+      "capacity": 4,
       "element_size_bytes": 8,
       "optimization_hypothesis": "No meaningful memory win expected at current capacity; retain as-is unless zone capacity changes.",
       "safety_constraints": [
