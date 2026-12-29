@@ -41,7 +41,7 @@ NODE_ID = re.compile(
 
 
 class Guest:
-    def __init__(self, iso, disk):
+    def __init__(self, iso, disk, *, devices=()):
         args = [
             "qemu-system-x86_64", "-machine", "q35", "-smp", "1",
             "-m", "256M", "-cdrom", str(iso), "-boot", "d",
@@ -49,6 +49,8 @@ class Guest:
             "-serial", "stdio", "-no-reboot", "-nic", "none",
             "-device", "isa-debug-exit,iobase=0x501,iosize=0x04",
         ]
+        for device in devices:
+            args.extend(["-device", device])
         if disk is not None:
             args += [
                 "-drive", f"file={disk},format=raw,if=none,"
@@ -106,8 +108,8 @@ class Guest:
         return code
 
 
-def boot(iso, disk, build, name):
-    guest = Guest(iso, disk)
+def boot(iso, disk, build, name, *, devices=()):
+    guest = Guest(iso, disk, devices=devices)
     try:
         if not guest.pump_until(
                 lambda: b"[RT-SVC-START] svc=4 " in guest.output):
