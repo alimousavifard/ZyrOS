@@ -22,6 +22,8 @@ The initial product target is x86-64. Other CPU architectures are explicitly out
 
 ## 2. Delivery phases
 
+These gates describe product outcomes. Several mechanisms already run in QEMU. Use the evidence below to select the next increment in each phase.
+
 | Phase | Workstream | Deliverable | Exit gate |
 |---|---|---|---|
 | 0 | Baseline and engineering control | Clean exact-commit CI, dependency/license governance, warning policy, reproducible build artifacts and traceable WBS/ADR decisions | No unexplained required-check failures; every accepted claim tied to exact evidence |
@@ -38,50 +40,56 @@ The initial product target is x86-64. Other CPU architectures are explicitly out
 
 1. Preserve the kernel's independence from hosted Platform, Intelligence, Fabric and cloud components.
 2. Deliver one coherent work package per PR. Do not combine kernel behavior changes with broad product UI or hosted-platform changes.
-3. Keep production activation NO-GO until its separate safety gate is accepted. A test-only rollback or QEMU-only proof does not authorize production hardware access.
+3. Require independent acceptance for each new production activation. A test-only rollback or QEMU-only proof does not authorize production hardware access.
 4. Prefer observable end-to-end capabilities over speculative feature breadth.
 5. Every work package states dependencies, failure behavior, resource impact, tests and rollback/recovery.
 6. Never label a feature complete from source inspection alone. Update `docs/STATUS.md` only after exact-commit acceptance.
 7. Maintain a bootable serial/QEMU recovery path throughout graphical-shell development.
 8. Hardware support is a declared matrix, not an assumption that every PC will work.
 
-## 4. First execution queue
+## 4. Baseline and execution order
 
-The following order respects the current technical roadmap:
+Baseline `5b51be8` on main. Use the accepted records in [STATUS](STATUS.md)
+and the [WBS](WORK_BREAKDOWN_STRUCTURE.md) when a historical roadmap
+candidate names work that already passed.
 
-1. **Close the existing quality gate:** finish review and merge PR #78 only after its exact-commit CI and Governance checks are green. Do not bypass required checks.
-2. **Resume the active native hardware path:** continue `ZYR.02.01.02.001` / B2.1-WP05 Gate A.2.2.2-02b (offline APIC page-table subtree construction and audit). Keep active publication, rollback/reclamation and first volatile access as separate gates.
-3. **Complete interrupt delivery:** finish APIC/IOAPIC discovery and fail-closed masking, normalized IRQ entry/dispatch, spurious-vector handling and EOI rules.
-4. **Complete the hardware timer:** calibration, one-shot interrupt, deadline behavior and deterministic QEMU proofs.
-5. **Start kernel threads and scheduler only after the interrupt/timer contracts are accepted.**
-6. In parallel, advance hosted Intelligence and Device Model work only behind the documented privilege boundary; do not add Kernel dependencies.
+- WP05 A.2.2.2-02b passed [run 49718908271](https://github.com/alimousavifard/ZyrOS/actions/runs/49718908271).
+  Preserve the detached-subtree checks and the later publication gates.
+- WP06, TM-01 and GATE-01/02 already cover interrupt delivery, a periodic
+  timer, production CR3, scheduling and init on the tested virtual machine.
+  NV-01 through NV-08 add user processes, IPC, supervised services, operator
+  commands and a small persistent store. Preserve these as regressions.
+- INT-01 provides a deterministic planner with bounded memory and policy
+  checks. Keep its authority limited as optional model support evolves.
+- Treat PR #78 as separate quality work. Keep its review and acceptance
+  independent of the boot-media change.
 
-## 5. Immediate work package: HW-APIC-02B
+## 5. First increments toward physical boot
 
-**Stable WBS:** `ZYR.02.01.02.001`
-**Legacy alias:** B2.1-WP05 Gate A.2.2.2-02b
-**Purpose:** Construct and validate the missing APIC page-table subtree while it is detached from the active root.
-
-**In scope**
-- Derive the exact missing subtree from the previously accepted active-root path model.
-- Allocate only the required Buddy frames and retain typed ownership tokens throughout construction.
-- Build the private subtree offline; verify exact UC leaf attributes, zero guard leaves, expected parent/child topology and no unexpected mappings.
-- Revalidate CR3, paging/NXE state, APIC base and the active-root path before the candidate can be considered publishable.
-- Clear the candidate and release every retained frame on every refusal or failed audit path.
-- Add source-derived tests and QEMU validation profiles for success, mismatch, capacity failure and cleanup.
-
-**Out of scope**
-- Publishing any candidate PTE into the active root.
-- Executing INVLPG or dereferencing APIC/IOAPIC MMIO.
-- Reading or writing volatile APIC registers.
-- Enabling interrupts or unmasking any external route.
-- Production CR3 activation.
-
-**Acceptance**
-- Exact-commit CI passes all required Rustfmt, host/model, freestanding, kernel, ELF/W^X, ISO, metadata/dependency and relevant QEMU checks.
-- All specialized profiles prove the same path and mapping invariants; Normal Boot remains free of APIC activation markers.
-- Candidate ownership is balanced: every allocated frame is either retained by an explicitly documented owner or released; all refusal paths leave the active root and device state unchanged.
-- No status or release document claims hardware activation from this work package.
+1. **UEFI disk image (ZYR.02.01).** Package the normal kernel, Limine
+   configuration and x64 fallback loader into a GPT disk image with a
+   FAT32 EFI System Partition. Verify both partition tables and read back
+   every boot file. Build only a new regular file. Failure must leave
+   existing targets untouched. Rollback consists of discarding the image.
+2. **Firmware proof (ZYR.02.01).** Boot the image as the only boot medium
+   under q35 + OVMF with disposable firmware state and no network. Require
+   a live serial health reply, graceful handling of missing data storage,
+   and clean shutdown. Retain the ISO recovery route. Record exact source,
+   firmware, memory size and logs. This proves only the tested VM.
+3. **Hardware readiness.** Inventory controllers without enabling DMA.
+   Add bounded early diagnostics for machines lacking COM1, framebuffer
+   output and local input. Test absence, timeout and recovery in QEMU
+   before a supervised, non-destructive physical boot trial.
+4. **Persistent storage.** Separate the boot medium from writable data.
+   Begin with read-only controller and partition discovery, then test
+   writes on disposable media, power loss, recovery and access policy.
+   Gate installation on verified target identity and explicit consent.
+5. **System and Intelligence.** Build account isolation and local service
+   recovery before the desktop and approval UI. Demonstrate offline use
+   with model providers unavailable and reject unauthorized tool actions.
+6. **Installation and release.** Rehearse install, upgrade, interrupted
+   upgrade, rollback and rescue on disposable VMs, then on named physical
+   test systems. Publish the passing hardware matrix and known limitations.
 
 ## 6. Release naming
 
