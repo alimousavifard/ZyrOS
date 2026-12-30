@@ -216,6 +216,8 @@ struct UnifiedContext {
     injected_index: usize,
     injected_bytes: u64,
     serial_bytes: u64,
+    #[cfg(zyros_keyboard)]
+    keyboard: crate::drivers::ps2::Keyboard,
     console_polls: u64,
     console_line_len: u64,
     console_lines: u64,
