@@ -166,6 +166,21 @@ impl BootInfoSnapshot {
             stack_end,
         );
 
+        // SAFETY: no memory has been reclaimed and Limine's page tables
+        // are still active. No display pointers escape this call.
+        let shown = unsafe {
+            super::limine::framebuffer::show(
+                &memory_map,
+                hhdm_offset,
+                matches!(acpi, AcpiDiscovery::Available(_)),
+            )
+        };
+        crate::arch::x86_64::debugcon::write_str(if shown.is_some() {
+            "[DEBUG] ZYROS_BOOT_PANEL_DRAWN\r\n"
+        } else {
+            "[DEBUG] ZYROS_BOOT_PANEL_SKIPPED\r\n"
+        });
+
         // The request fields themselves also contain response pointers. Clear
         // them after copying so the kernel image retains no bootloader pointer.
         if !unsafe { super::limine::clear_consumed_response_pointers() } {
