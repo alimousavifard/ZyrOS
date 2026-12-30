@@ -10,8 +10,8 @@ boot_count increments across reboots. The consent format now
 erases the 16 store slots between durable intent and the
 first committed header (stale records cannot resurrect;
 interruption stays intent) and mounts fresh in the same
-boot. Dispatcher context 11048 -> 11064 bytes, registered;
-scan buffer is the static install-workspace sector.
+boot. Dispatcher context unchanged at 11048 bytes; region
+bounds and mount scan live in the static install workspace.
 Acceptance after exact-commit CI; guest proof
 `scripts/test_data_store.py` CI wiring rides the pending
 manual workflow package.

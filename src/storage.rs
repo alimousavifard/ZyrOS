@@ -810,11 +810,6 @@ pub struct StoreState {
     /// REC-01: contained device I/O failures this boot
     /// (error completion, submit refusal, deadline).
     pub io_failures: u64,
-    /// STO-08: absolute LBA of slot 0 and exclusive end
-    /// of the store region. Legacy disks use 0..16; a
-    /// formatted data partition uses first+2..last+1.
-    pub base_lba: u64,
-    pub end_lba: u64,
     /// STO-01: completed confirmed formats this boot
     /// (exact request/flush accounting distinguishes a
     /// format boot from a boot-append boot).
@@ -843,8 +838,6 @@ impl StoreState {
                 flushes: 0,
                 io_failures: 0,
                 formats: 0,
-                base_lba: 0,
-                end_lba: SLOT_COUNT as u64,
             },
             None => Self {
                 record: Record::EMPTY,
@@ -859,8 +852,6 @@ impl StoreState {
                 flushes: 0,
                 io_failures: 0,
                 formats: 0,
-                base_lba: 0,
-                end_lba: SLOT_COUNT as u64,
             },
         }
     }
@@ -883,8 +874,6 @@ impl StoreState {
             flushes: 0,
             io_failures: 0,
             formats: 0,
-            base_lba: 0,
-            end_lba: SLOT_COUNT as u64,
         }
     }
 
@@ -905,8 +894,6 @@ impl StoreState {
             flushes: 0,
             io_failures: 0,
             formats: 0,
-            base_lba: 0,
-            end_lba: SLOT_COUNT as u64,
         }
     }
 
@@ -914,24 +901,25 @@ impl StoreState {
     /// inside a formatted data partition. The region
     /// must hold every slot; otherwise the mount is
     /// partitioned/refused rather than partially usable.
+    /// The region itself lives in the guest's static
+    /// install workspace, not in this state, so the
+    /// dispatcher context does not grow (STO-07 lesson).
     pub fn mount_at(scan: &MountScan, base_lba: u64, end_lba: u64) -> Self {
         if end_lba < base_lba.saturating_add(SLOT_COUNT as u64) {
             return Self::partitioned();
         }
-        let mut state = Self::mount(scan);
-        state.base_lba = base_lba;
-        state.end_lba = end_lba;
-        state
+        let _ = (base_lba, end_lba);
+        Self::mount(scan)
     }
 
     /// Absolute LBA for `slot`, checked against the
     /// mounted region. Every write sink uses this.
-    pub fn slot_lba(&self, slot: usize) -> Option<u64> {
+    pub fn slot_lba(base_lba: u64, end_lba: u64, slot: usize) -> Option<u64> {
         if slot >= SLOT_COUNT {
             return None;
         }
-        let lba = self.base_lba.checked_add(slot as u64)?;
-        (lba < self.end_lba).then_some(lba)
+        let lba = base_lba.checked_add(slot as u64)?;
+        (lba < end_lba).then_some(lba)
     }
 
     /// FIX-02: whether appends may write to this disk.
@@ -1855,16 +1843,16 @@ mod tests {
         let scan = scan_slots(&[[0; SECTOR_BYTES]; SLOT_COUNT]);
         let state = StoreState::mount_at(&scan, 1002, 2000);
         assert_eq!(state.mount_state, MountState::Fresh);
-        assert_eq!(state.slot_lba(0), Some(1002));
-        assert_eq!(state.slot_lba(15), Some(1017));
-        assert_eq!(state.slot_lba(16), None);
+        assert_eq!(StoreState::slot_lba(1002, 2000, 0), Some(1002));
+        assert_eq!(StoreState::slot_lba(1002, 2000, 15), Some(1017));
+        assert_eq!(StoreState::slot_lba(1002, 2000, 16), None);
         // Region too small for every slot: refused.
         let small = StoreState::mount_at(&scan, 1002, 1010);
         assert_eq!(small.mount_state, MountState::Partitioned);
         assert!(!small.writable());
-        // Legacy mount keeps the raw-disk region.
-        let legacy = StoreState::mount(&scan);
-        assert_eq!(legacy.slot_lba(0), Some(0));
-        assert_eq!(legacy.slot_lba(15), Some(15));
+        // Legacy region is the raw-disk 0..16.
+        let _legacy = StoreState::mount(&scan);
+        assert_eq!(StoreState::slot_lba(0, SLOT_COUNT as u64, 0), Some(0));
+        assert_eq!(StoreState::slot_lba(0, SLOT_COUNT as u64, 15), Some(15));
     }
 }

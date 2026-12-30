@@ -12,7 +12,8 @@ named-object store instead of staying refused.
   region is `data.first_lba + 2 ..= data.last_lba`; slot 0
   is the first sector after the two journal headers and
   the 16 legacy slots must fit inside the partition.
-- `StoreState` carries `base_lba`/`end_lba`; every write
+- The static install workspace carries the region bounds
+  (`store_base_lba`/`store_end_lba`); every write
   sink (boot append, note, fs put/delete, store format
   erase) translates through the checked `slot_lba`, so
   writes stay inside the store region. GPT, ESP, reserved

@@ -1038,7 +1038,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     {
         let data = plan.data.expect("ready plan has data");
         let base = data.first_lba + 2;
-        let mut scan = crate::storage::MountScan::new();
+        install_workspace().scan = crate::storage::MountScan::new();
         for index in 0..crate::storage::SLOT_COUNT {
             if !store_execute(
                 &mut store_dev,
@@ -1050,11 +1050,20 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             ) {
                 fail("store-read", base + index as u64);
             }
-            scan.observe(index, &install_workspace().sector);
+            let sector = install_workspace().sector;
+            install_workspace().scan.observe(index, &sector);
         }
-        store_valid_slots = scan.valid_slots;
-        store_corrupt_slots = scan.corrupt_slots;
-        store_state = crate::storage::StoreState::mount_at(&scan, base, data.last_lba + 1);
+        store_valid_slots = install_workspace().scan.valid_slots;
+        store_corrupt_slots = install_workspace().scan.corrupt_slots;
+        store_state = crate::storage::StoreState::mount_at(
+            &install_workspace().scan,
+            base,
+            data.last_lba + 1,
+        );
+        if store_state.mount_state != crate::storage::MountState::Partitioned {
+            install_workspace().store_base_lba = base;
+            install_workspace().store_end_lba = data.last_lba + 1;
+        }
     }
     // STO-02: bounded GPT discovery record before the
     // store base record. Read-only evidence only; the
@@ -1263,6 +1272,8 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                 &mut store_queue,
                 &mut store_state,
                 boot_record,
+                install_workspace().store_base_lba,
+                install_workspace().store_end_lba,
             ) {
                 fail("store-boot-append", boot_record.seq);
             }

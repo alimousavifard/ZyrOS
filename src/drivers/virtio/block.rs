@@ -349,9 +349,12 @@ pub(crate) fn store_append(
     queue: &mut crate::storage::RequestQueue,
     state: &mut crate::storage::StoreState,
     record: crate::storage::Record,
+    base_lba: u64,
+    end_lba: u64,
 ) -> bool {
     let sector = crate::storage::encode_record(&record);
-    let Some(slot) = state.slot_lba(state.next_slot) else {
+    let Some(slot) = crate::storage::StoreState::slot_lba(base_lba, end_lba, state.next_slot)
+    else {
         return false;
     };
     if !store_execute(

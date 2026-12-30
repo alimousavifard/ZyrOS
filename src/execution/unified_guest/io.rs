@@ -317,7 +317,7 @@ pub(super) fn start_format(
         &mut context.store_dev,
         &mut context.store_queue,
         BlockOp::Write,
-        context.store.slot_lba(0).unwrap_or(u64::MAX),
+        store_slot_lba(0),
         Some(&[0u8; crate::storage::SECTOR_BYTES]),
     ) {
         let mount = context.store.note_io_failure();
@@ -369,10 +369,7 @@ pub(super) fn start(
             &mut context.store_dev,
             &mut context.store_queue,
             BlockOp::Write,
-            context
-                .store
-                .slot_lba(context.store.next_slot)
-                .unwrap_or(u64::MAX),
+            store_slot_lba(context.store.next_slot),
             Some(&encode_record(&record)),
         ) {
             // REC-01: submit refusal (absent/dead device
@@ -517,10 +514,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
                     &mut context.store_dev,
                     &mut context.store_queue,
                     BlockOp::Write,
-                    context
-                        .store
-                        .slot_lba((slot + 1) as usize)
-                        .unwrap_or(u64::MAX),
+                    store_slot_lba((slot + 1) as usize),
                     Some(&[0u8; crate::storage::SECTOR_BYTES]),
                 ) {
                     context.io = Some(Operation::Erasing { record, slot });
@@ -558,7 +552,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
                 &mut context.store_dev,
                 &mut context.store_queue,
                 BlockOp::Write,
-                context.store.slot_lba(0).unwrap_or(u64::MAX),
+                store_slot_lba(0),
                 Some(&encode_record(&record)),
             ) {
                 context.io = Some(Operation::Writing(append));
@@ -712,6 +706,8 @@ pub(super) fn service(context: &mut UnifiedContext) {
                 context.store.io_failures = io_failures;
                 context.store.formats = formats;
                 context.store.record.node_id = plan.identity;
+                install_workspace().store_base_lba = data.first_lba + 2;
+                install_workspace().store_end_lba = data.last_lba + 1;
                 serial::write_str("[INFO] install-format result=formatted generation=");
                 serial::write_dec_u64(generation);
                 serial::write_str(" identity=");

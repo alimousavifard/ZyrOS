@@ -22,10 +22,10 @@ workflow package.
    stale records cannot resurrect; interruption remains
    intent-classifiable. Completion mounts the fresh store
    in the same boot.
-5. Large state stays off the bootstrap stack: the mount
-   scan reuses the static install-workspace sector; the
-   dispatcher context grows 11048 -> 11064 bytes (region
-   bounds) and is registered.
+5. Large state stays off the bootstrap stack and out of
+   the dispatcher context: region bounds and the mount
+   scan live in the registered static install workspace;
+   context stays 11048 bytes.
 
 ## Rationale
 
