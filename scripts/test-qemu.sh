@@ -75,7 +75,7 @@ annotate_failure() {
     if [[ -f "$SERIAL_LOG" ]]; then
       tail_lines="$(tail -n 6 "$SERIAL_LOG" | tr -d '\r' | sed 's/%/%25/g' | paste -sd'|' -)"
     fi
-    echo "::error title=QEMU profile ${LOG_PREFIX} failed::status=${status} serial_tail=${tail_lines:0:900}"
+    echo "::error title=QEMU ${LOG_PREFIX} status=${status} tail=${tail_lines:0:180}::status=${status} serial_tail=${tail_lines:0:900}"
   fi
   exit "$status"
 }
