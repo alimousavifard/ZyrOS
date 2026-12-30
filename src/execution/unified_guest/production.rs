@@ -32,6 +32,10 @@ use super::*;
 /// mount scan's first two slots).
 #[cfg(zyros_runtime)]
 #[derive(Clone, Copy)]
+// One bounded instance lives across the boot records;
+// boxing would need an allocation before the heap is
+// proven, and STO-05 GUIDs widened the Valid variant.
+#[allow(clippy::large_enum_variant)]
 enum GptOutcome {
     NotGpt,
     Valid(crate::gpt::Gpt),
@@ -910,6 +914,64 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             )
         }
     };
+    // STO-05 (ADR-138): dry-run install plan from the
+    // read-only STO-02/03/04 facts. Evaluation only: no
+    // consent command exists and no step is executed.
+    let install_plan = match &gpt_outcome {
+        GptOutcome::Valid(gpt) => {
+            let boot = match &esp_outcome {
+                EspOutcome::Valid {
+                    boot: BootOutcome::Valid { size, digest, .. },
+                    ..
+                } => crate::install::Boot {
+                    fat_ok: true,
+                    verified: true,
+                    size: *size,
+                    digest: *digest,
+                },
+                EspOutcome::Valid { .. } => crate::install::Boot {
+                    fat_ok: true,
+                    ..crate::install::Boot::UNVERIFIED
+                },
+                _ => crate::install::Boot::UNVERIFIED,
+            };
+            let mut partitions = [crate::install::Partition {
+                index: 0,
+                class: crate::install::Class::Other,
+                first_lba: 0,
+                last_lba: 0,
+                type_guid: [0; 16],
+                unique_guid: [0; 16],
+            }; crate::gpt::MAX_REPORTED];
+            for (slot, partition) in partitions
+                .iter_mut()
+                .zip(gpt.reported[..gpt.reported_len].iter().flatten())
+            {
+                *slot = crate::install::Partition {
+                    index: partition.index,
+                    class: match partition.class {
+                        crate::gpt::PartitionClass::Esp => crate::install::Class::Esp,
+                        crate::gpt::PartitionClass::Data => crate::install::Class::Data,
+                        crate::gpt::PartitionClass::Other => crate::install::Class::Other,
+                    },
+                    first_lba: partition.first_lba,
+                    last_lba: partition.last_lba,
+                    type_guid: partition.type_guid,
+                    unique_guid: partition.unique_guid,
+                };
+            }
+            Some(crate::install::evaluate(
+                &crate::install::Disk {
+                    capacity_sectors: store_dev.capacity_sectors,
+                    disk_guid: gpt.disk_guid,
+                    partition_count: gpt.count,
+                },
+                &partitions[..gpt.reported_len],
+                &boot,
+            ))
+        }
+        _ => None,
+    };
     // STO-02: bounded GPT discovery record before the
     // store base record. Read-only evidence only; the
     // partitioned mount refuses every append/format.
@@ -996,6 +1058,58 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             serial::write_str(error.as_str());
             serial::write_str(" store=refused\r\n");
         }
+    }
+    // STO-05: bounded dry-run plan record. The
+    // confirmation suffix is printed only for a ready
+    // plan, and even then no command accepts it yet.
+    if let Some(plan) = install_plan {
+        serial::write_str("[INFO] install-plan identity=");
+        serial::write_hex_u64(plan.identity);
+        serial::write_str(" esp=");
+        match plan.esp {
+            Some(esp) => {
+                serial::write_str("p");
+                serial::write_dec_u64(u64::from(esp.index));
+                serial::write_str(":");
+                serial::write_dec_u64(esp.size_sectors());
+            }
+            None => serial::write_str("none"),
+        }
+        serial::write_str(" data=");
+        match plan.data {
+            Some(data) => {
+                serial::write_str("p");
+                serial::write_dec_u64(u64::from(data.index));
+                serial::write_str(":");
+                serial::write_dec_u64(data.size_sectors());
+            }
+            None => serial::write_str("none"),
+        }
+        if plan.ready {
+            serial::write_str(" ready=1 steps=");
+            for (index, step) in crate::install::PLAN_STEPS.iter().enumerate() {
+                if index > 0 {
+                    serial::write_str(",");
+                }
+                serial::write_str(step);
+            }
+            serial::write_str(" confirm=");
+            serial::write_bytes(&crate::install::confirmation_suffix(plan.identity));
+        } else {
+            serial::write_str(" ready=0 blockers=");
+            for (index, blocker) in plan.blockers[..plan.blockers_len]
+                .iter()
+                .flatten()
+                .enumerate()
+            {
+                if index > 0 {
+                    serial::write_str(",");
+                }
+                serial::write_str(blocker.as_str());
+            }
+            serial::write_str(" confirm=none");
+        }
+        serial::write_str(" execution=dry-run store=refused\r\n");
     }
     // NV-08 node identity: generated at first boot (or
     // on an NV-07 v1 disk) from the TSC mixed with

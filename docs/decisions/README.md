@@ -137,3 +137,4 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [135](ADR-135-gpt-partition-discovery.md) | Read-only GPT partition discovery before store mount; protective-MBR disks refuse the raw store, valid or invalid | Candidate |
 | [136](ADR-136-esp-fat-inspection.md) | Read-only ESP/FAT32 inspection inside the partitioned mount; bounded root listing, writes stay refused | Candidate |
 | [137](ADR-137-esp-boot-file.md) | Read-only EFI/BOOT/BOOTX64.EFI verification inside the partitioned mount; bounded stream, FNV-1a digest, PE check, writes stay refused | Candidate |
+| [138](ADR-138-install-plan.md) | Target identity and dry-run install plan inside the partitioned mount; classed blockers, consent model, no execution | Candidate |

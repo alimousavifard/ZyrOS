@@ -26,6 +26,9 @@ mod gate;
 /// STO-02 (ADR-135): bounded read-only GPT discovery model.
 #[cfg(zyros_unified)]
 mod gpt;
+/// STO-05 (ADR-138): target identity + dry-run install plan.
+#[cfg(zyros_unified)]
+mod install;
 mod memory;
 /// NW-02 (ADR-095): net protocol model declared in the
 /// production guest for the kernel virtio-net adapter's
