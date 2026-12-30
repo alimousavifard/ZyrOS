@@ -73,7 +73,7 @@ def esp_fat_disk(corrupt_bpb=False):
     root = bytearray(SECTOR)
     entries = [
         dir_entry(b"ZYROS      ", 0x08, 0, 0),          # volume label
-        dir_entry(b"\x41\x00B\x00O\x00O\x00T\x00", 0x0F, 0, 0),  # LFN
+        dir_entry(b"\x41\x00B\x00O\x00O\x00T\x00\x00", 0x0F, 0, 0),  # LFN
         dir_entry(b"EFI        ", 0x10, 3, 0),
         dir_entry(b"BOOTX64 EFI", 0x20, 4, 1234),
         dir_entry(b"README  TXT", 0x20, 5, 42),

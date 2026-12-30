@@ -1,3 +1,21 @@
+## ESP bootloader verification (STO-04, ADR-137, candidate)
+
+Read-only fixed-path `EFI/BOOT/BOOTX64.EFI` verification after
+STO-03 ESP inspection: case-insensitive 8.3 component lookup
+through bounded, loop-checked directory chains (64 clusters),
+file streamed under a bounded plan (at most 16 MiB, exact chain
+length with terminal EOC, classed truncated/extra/free/bad/range
+stops), FNV-1a 64-bit digest over exactly the directory size, and
+PE/COFF validation (MZ, bounded e_lfanew, PE signature, machine
+0x8664, PE32+ optional header, sane size_of_image, subsystem 10)
+reported in one bounded `[INFO] ESP boot ...` record. Missing or
+invalid loader is a classed record; writes stay refused and the
+disk stays byte-identical either way. Digest is integrity
+evidence, not Secure Boot authenticity. No mount, general file
+API, LFN decoding, AHCI/NVMe data path or physical-hardware
+claim. Acceptance after exact-commit CI; guest proof CI wiring
+rides the pending manual workflow package.
+
 ## ESP/FAT inspection (STO-03, ADR-136, candidate)
 
 Read-only FAT32 inspection of the first reported ESP inside the
