@@ -4,6 +4,9 @@
 //! This module is the only place where the memory core knows about Limine's
 //! memory-map ABI. The rest of ZyrOS consumes normalized MemoryRegion values.
 
+pub(super) mod framebuffer;
+mod panel;
+
 use core::mem::{align_of, size_of};
 use core::ptr;
 
@@ -439,7 +442,7 @@ impl LimineHhdm {
 ///
 /// # Safety
 /// The Limine handoff must be complete, and the caller must have validated and
-/// copied or reduced all three responses. The bootloader no longer owns these
+/// consumed each required and optional response. The bootloader no longer owns these
 /// request fields after transferring control to the kernel.
 pub(super) unsafe fn clear_consumed_response_pointers() -> bool {
     unsafe {
@@ -447,9 +450,10 @@ pub(super) unsafe fn clear_consumed_response_pointers() -> bool {
         ptr::addr_of_mut!(HHDM_REQUEST.response).write_volatile(ptr::null_mut());
         ptr::addr_of_mut!(RSDP_REQUEST.response).write_volatile(ptr::null_mut());
 
-        ptr::addr_of!(MEMORY_MAP_REQUEST.response)
-            .read_volatile()
-            .is_null()
+        framebuffer::clear()
+            && ptr::addr_of!(MEMORY_MAP_REQUEST.response)
+                .read_volatile()
+                .is_null()
             && ptr::addr_of!(HHDM_REQUEST.response)
                 .read_volatile()
                 .is_null()

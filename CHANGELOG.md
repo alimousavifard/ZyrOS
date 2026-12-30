@@ -54,6 +54,18 @@ accepted only after exact-commit CI passes; see
   `plan=/mem=/tools=` visibility. No ABI change,
   no new agent authority, no language model yet.
 
+nges to ZyrOS are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
+[Semantic Versioning](https://semver.org/) as defined in
+[docs/RELEASE_POLICY.md](docs/RELEASE_POLICY.md). A milestone is recorded as
+accepted only after exact-commit CI passes; see
+[docs/STATUS.md](docs/STATUS.md) for the full evidence record and
+[docs/decisions/](docs/decisions/README.md) for architecture decisions.
+
+## [Unreleased]
+
+### Added
+
 - NET-03 DHCP + DNS (ADR-130, accepted `dec5443`): operator `dhcp`
   DORA exchange applying the lease (address/mask/
   gateway/DNS) to the netsvc configuration with

@@ -61,6 +61,17 @@ plan/why/mem. No ABI change, no new authority, no
 language model yet. AGENT static 3256 -> 4664 bytes.
 Acceptance after exact-commit CI.
 
+## Early boot panel (candidate)
+
+Optional 480x144 framebuffer panel during Limine handoff showing
+memory-map and ACPI discovery status when no serial terminal is
+available. Metadata chain and the full pitched surface are validated
+fail-closed before any store; clipped volatile writes, no retained
+framebuffer pointer, unsupported displays skip. Local q35 evidence
+checks screendump pixels with standard VGA and the skip path without
+VGA. Acceptance requires the panel guest proof in exact-commit CI and
+hardware-access review; no runtime graphics claim.
+
 ## NET-03 — DHCP + DNS in netsvc (ADR-130, accepted `dec5443`)
 
 Operator `dhcp` (41) runs one bounded DORA
