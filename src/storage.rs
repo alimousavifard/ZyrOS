@@ -294,6 +294,13 @@ pub enum MountState {
     /// also exists: serve last-good read-only so the newer
     /// record is never overwritten by this kernel.
     ReadOnly,
+    /// STO-02 (ADR-135): the disk carries a protective
+    /// MBR (valid GPT or a GPT that failed validation).
+    /// It is never used as the raw append-slot store:
+    /// no append, no format, no new identity. Partition
+    /// discovery is read-only; mounting a partition
+    /// filesystem is future work.
+    Partitioned,
     /// STO-01 (ADR-124): no usable block device was
     /// discovered at boot. The node runs degraded:
     /// identity unknown, every append refused classed,
@@ -311,6 +318,7 @@ impl MountState {
             Self::Corrupt => "corrupt",
             Self::UnsupportedVersion => "unsupported-version",
             Self::ReadOnly => "read-only",
+            Self::Partitioned => "partitioned",
             Self::Absent => "absent",
         }
     }
@@ -845,6 +853,27 @@ impl StoreState {
                 io_failures: 0,
                 formats: 0,
             },
+        }
+    }
+
+    /// STO-02 (ADR-135): the partitioned-disk state.
+    /// Empty record, identity unknown, appends and
+    /// format refused at the mount; the GPT structures
+    /// and partition contents are left byte-identical.
+    pub fn partitioned() -> Self {
+        Self {
+            record: Record::EMPTY,
+            next_slot: 0,
+            mount_state: MountState::Partitioned,
+            valid_slots: 0,
+            corrupt_slots: 0,
+            unsupported_slots: 0,
+            note_at_boot: false,
+            reads: 0,
+            writes: 0,
+            flushes: 0,
+            io_failures: 0,
+            formats: 0,
         }
     }
 

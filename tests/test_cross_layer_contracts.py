@@ -441,7 +441,8 @@ class StorageNodeContractTests(unittest.TestCase):
         variants = re.findall(r"^\s{4}(\w+),$", enum_block, re.M)
         self.assertEqual(variants, [
             "Fresh", "Healthy", "Degraded", "Corrupt",
-            "UnsupportedVersion", "ReadOnly", "Absent"])
+            "UnsupportedVersion", "ReadOnly", "Partitioned",
+            "Absent"])
         writable = segment(storage, "pub const fn writable(self)",
                            "pub const fn format_eligible")
         writable_set = set(re.findall(r"Self::(\w+)", writable))
@@ -450,9 +451,10 @@ class StorageNodeContractTests(unittest.TestCase):
         self.assertEqual(writable_set, {"Fresh", "Healthy", "Degraded"})
         self.assertEqual(set(variants) - writable_set,
                          {"Corrupt", "UnsupportedVersion",
-                          "ReadOnly", "Absent"})
+                          "ReadOnly", "Partitioned", "Absent"})
         # STO-01: only recovery mounts may be formatted;
-        # absent has nothing to erase.
+        # absent has nothing to erase and a partitioned
+        # disk (STO-02) is never erased by format.
         eligible = segment(storage, "pub const fn format_eligible",
                            "}\n}")
         self.assertEqual(set(re.findall(r"Self::(\w+)", eligible)),

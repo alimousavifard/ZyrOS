@@ -254,9 +254,9 @@ pub(super) fn native_inventory_of(context: &UnifiedContext) -> Inventory {
             crate::storage::MountState::Fresh | crate::storage::MountState::Healthy => {
                 HealthState::Healthy
             }
-            crate::storage::MountState::Degraded | crate::storage::MountState::ReadOnly => {
-                HealthState::Degraded
-            }
+            crate::storage::MountState::Degraded
+            | crate::storage::MountState::ReadOnly
+            | crate::storage::MountState::Partitioned => HealthState::Degraded,
             crate::storage::MountState::Corrupt
             | crate::storage::MountState::UnsupportedVersion => HealthState::Failed,
             crate::storage::MountState::Absent => HealthState::Absent,

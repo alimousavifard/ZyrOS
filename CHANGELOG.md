@@ -12,6 +12,14 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- GPT partition discovery candidate (STO-02, ADR-135):
+  read-only primary-GPT validation during store mount
+  (protective MBR, header/entry CRC32, bounded entry
+  array, range/overlap checks) with a bounded boot
+  record; protective-MBR disks mount `partitioned` and
+  refuse the raw store, valid GPT or not, leaving media
+  byte-identical. Candidate until exact-commit CI.
+
 - QUAL-01 kernel Clippy quality (ADR-133): kernel
   Clippy diagnostics 436 -> 286 (one hard
   reversed-empty-range error fixed; mechanical

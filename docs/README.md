@@ -16,6 +16,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [PCI_CONTROLLER_INVENTORY.md](PCI_CONTROLLER_INVENTORY.md) | Bus-zero AHCI/NVMe/xHCI inventory contract and limits |
 | [EARLY_BOOT_PANEL.md](EARLY_BOOT_PANEL.md) | Early framebuffer memory-map/ACPI diagnostic panel |
 | [LOCAL_KEYBOARD.md](LOCAL_KEYBOARD.md) | Opt-in q35 PS/2 operator keyboard contract and test |
+| [GPT_PARTITION_DISCOVERY.md](GPT_PARTITION_DISCOVERY.md) | Read-only GPT discovery and partitioned-disk store refusal |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Product planes, subsystem boundaries, RHELMA relationship |
 | [ARCHITECTURE_DEBT.md](ARCHITECTURE_DEBT.md) | Kernel debt register, migration order and regression gates |
 | [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) | Cross-cutting resource-budget contracts, pressure/recovery, fairness, adaptive control, measurement and security guardrails |
