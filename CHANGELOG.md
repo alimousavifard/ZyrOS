@@ -12,6 +12,13 @@ accepted only after exact-commit CI passes; see
 
 ### Fixed
 
+- Bootstrap-stack headroom at the unified dispatcher
+  checkpoint (STO-07): the owner CI log showed calibration
+  samples passing and 32104 bytes headroom vs the 32 KiB
+  gate. The install-plan builder and journal sector moved
+  to a registered static install workspace; threshold
+  unchanged, calibration icount narrowing reverted.
+
 - LAPIC calibration robustness (ADR-069 amendment): the
   isolated calibration profile failed three consecutive
   hosted CI runs at the STO-07 head while the normal-boot

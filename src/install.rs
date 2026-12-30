@@ -254,27 +254,54 @@ pub struct PlanBuilder {
 }
 
 impl PlanBuilder {
+    /// Zeroed builder for a static workspace: the
+    /// 128-entry range array must never live on the
+    /// bootstrap stack (STO-07 stack-headroom fix), so
+    /// the guest keeps one builder in a registered
+    /// static and resets it in place at mount.
+    pub const EMPTY: Self = Self {
+        capacity_sectors: 0,
+        digest: Fnv1a64(0),
+        seen: 0,
+        ranges: [(0, 0); MAX_STREAMED],
+        range_bad: false,
+        overlap: false,
+        truncated: false,
+        esp: None,
+        esp_count: 0,
+        data: None,
+        data_count: 0,
+        eligible_data_count: 0,
+        reserved_count: 0,
+        unknown_count: 0,
+    };
+
     pub fn new(capacity_sectors: u64, disk_guid: [u8; 16]) -> Self {
+        let mut builder = Self::EMPTY;
+        builder.reset(capacity_sectors, disk_guid);
+        builder
+    }
+
+    /// Reset in place (no by-value builder temporary).
+    pub fn reset(&mut self, capacity_sectors: u64, disk_guid: [u8; 16]) {
         let mut digest = Fnv1a64::new();
         digest.update(b"zyros-install-plan-v2\0");
         digest.u64(capacity_sectors);
         digest.update(&disk_guid);
-        Self {
-            capacity_sectors,
-            digest,
-            seen: 0,
-            ranges: [(0, 0); MAX_STREAMED],
-            range_bad: false,
-            overlap: false,
-            truncated: false,
-            esp: None,
-            esp_count: 0,
-            data: None,
-            data_count: 0,
-            eligible_data_count: 0,
-            reserved_count: 0,
-            unknown_count: 0,
-        }
+        self.capacity_sectors = capacity_sectors;
+        self.digest = digest;
+        self.seen = 0;
+        self.ranges = [(0, 0); MAX_STREAMED];
+        self.range_bad = false;
+        self.overlap = false;
+        self.truncated = false;
+        self.esp = None;
+        self.esp_count = 0;
+        self.data = None;
+        self.data_count = 0;
+        self.eligible_data_count = 0;
+        self.reserved_count = 0;
+        self.unknown_count = 0;
     }
 
     /// Observe one validated partition in entry order.
@@ -334,12 +361,12 @@ impl PlanBuilder {
     /// one data partition meeting the minimum size, and
     /// no unknown partitions a future format step might
     /// endanger. Reserved partitions never block.
-    pub fn finish(mut self, expected_count: Option<u16>, boot: &Boot) -> Plan {
-        self.digest.u16(self.seen);
-        self.digest
-            .update(&[u8::from(boot.fat_ok), u8::from(boot.verified)]);
-        self.digest.u32(boot.size);
-        self.digest.u64(boot.digest);
+    pub fn finish(&self, expected_count: Option<u16>, boot: &Boot) -> Plan {
+        let mut digest = self.digest;
+        digest.u16(self.seen);
+        digest.update(&[u8::from(boot.fat_ok), u8::from(boot.verified)]);
+        digest.u32(boot.size);
+        digest.u64(boot.digest);
         let mut blockers = [None; MAX_BLOCKERS];
         let mut blockers_len = 0usize;
         let mut push = |blocker: Blocker| {
@@ -376,7 +403,7 @@ impl PlanBuilder {
             push(Blocker::UnknownPartition);
         }
         Plan {
-            identity: self.digest.0,
+            identity: digest.0,
             ready: blockers_len == 0,
             esp: self.esp,
             data: if self.eligible_data_count == 1 {

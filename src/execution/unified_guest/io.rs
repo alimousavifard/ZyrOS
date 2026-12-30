@@ -194,7 +194,11 @@ pub(super) enum Operation {
         plan: crate::install::Plan,
         generation: u64,
         step: u8,
-        sector: [u8; crate::storage::SECTOR_BYTES],
+        // The readback sector lives in the static
+        // install workspace, not in this enum: a
+        // 512-byte variant inflated the by-value
+        // dispatcher context past the bootstrap-stack
+        // headroom gate (STO-07 CI diagnosis).
     },
 }
 
@@ -256,7 +260,6 @@ pub(super) fn start_install_format(
         plan,
         generation,
         step: INSTALL_WRITE_INTENT_A,
-        sector: [0; crate::storage::SECTOR_BYTES],
     });
     if context.table.block_io(id).is_err() {
         fail("io-block", id);
@@ -467,11 +470,11 @@ pub(super) fn service(context: &mut UnifiedContext) {
     // STO-07 read steps own the sector buffer the
     // completion copies into; every other operation is
     // write/flush only.
-    let read_out = match &mut context.io {
-        Some(Operation::InstallFormat { step, sector, .. })
+    let read_out = match &context.io {
+        Some(Operation::InstallFormat { step, .. })
             if matches!(*step, INSTALL_READ_A | INSTALL_READ_B | INSTALL_READBACK_A) =>
         {
-            Some(sector)
+            Some(&mut install_workspace().sector)
         }
         _ => None,
     };
@@ -642,7 +645,6 @@ pub(super) fn service(context: &mut UnifiedContext) {
             plan,
             generation,
             step,
-            sector,
         } => {
             context.io_tracker.complete(now());
             let data = plan.data.expect("ready plan has data");
@@ -670,7 +672,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
                 _ => None,
             };
             if let Some(expected) = expected {
-                if sector != expected {
+                if install_workspace().sector != expected {
                     contain_install_readback(context, generation);
                     return;
                 }
@@ -746,7 +748,6 @@ pub(super) fn service(context: &mut UnifiedContext) {
                         plan,
                         generation,
                         step: next,
-                        sector,
                     });
                     contain_io_failure(context, "install-format-submit", EIO);
                     return;
@@ -763,7 +764,6 @@ pub(super) fn service(context: &mut UnifiedContext) {
                     plan,
                     generation,
                     step: next,
-                    sector,
                 });
                 return;
             }

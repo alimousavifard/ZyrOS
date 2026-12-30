@@ -394,7 +394,7 @@ fn mount_store(
     u64,
     GptOutcome,
     EspOutcome,
-    Option<crate::install::PlanBuilder>,
+    bool,
 ) {
     let mut scan = crate::storage::MountScan::new();
     let mut sector = [0u8; crate::storage::SECTOR_BYTES];
@@ -425,7 +425,7 @@ fn mount_store(
     // read-only and refuse the raw store either way, so
     // boot appends can never overwrite GPT structures.
     if &first[0..8] != crate::storage::RECORD_MAGIC && crate::gpt::protective_mbr(&first) {
-        let mut plan_builder = None;
+        let mut plan_builder_ready = false;
         let outcome = match crate::gpt::parse_header(&second, dev.capacity_sectors) {
             Err(error) => GptOutcome::Invalid(error),
             Ok(header) => {
@@ -436,8 +436,12 @@ fn mount_store(
                 // count, not just the reported four. The
                 // builder is discarded unless the whole
                 // table (entries CRC included) validates.
-                let mut builder =
-                    crate::install::PlanBuilder::new(dev.capacity_sectors, header.disk_guid);
+                // STO-07: builder lives in the static
+                // install workspace, reset in place; its
+                // range array never touches the boot stack.
+                install_workspace()
+                    .builder
+                    .reset(dev.capacity_sectors, header.disk_guid);
                 let mut read_ok = true;
                 for offset in 0..header.entry_array_sectors() {
                     if !store_execute(
@@ -452,27 +456,31 @@ fn mount_store(
                         break;
                     }
                     validator.feed_observed(&sector, &mut |partition| {
-                        builder.observe(crate::install::Partition {
-                            index: partition.index,
-                            class: match partition.class {
-                                crate::gpt::PartitionClass::Esp => crate::install::Class::Esp,
-                                crate::gpt::PartitionClass::Data => crate::install::Class::Data,
-                                crate::gpt::PartitionClass::Reserved => {
-                                    crate::install::Class::Reserved
-                                }
-                                crate::gpt::PartitionClass::Other => crate::install::Class::Other,
-                            },
-                            first_lba: partition.first_lba,
-                            last_lba: partition.last_lba,
-                            type_guid: partition.type_guid,
-                            unique_guid: partition.unique_guid,
-                        });
+                        install_workspace()
+                            .builder
+                            .observe(crate::install::Partition {
+                                index: partition.index,
+                                class: match partition.class {
+                                    crate::gpt::PartitionClass::Esp => crate::install::Class::Esp,
+                                    crate::gpt::PartitionClass::Data => crate::install::Class::Data,
+                                    crate::gpt::PartitionClass::Reserved => {
+                                        crate::install::Class::Reserved
+                                    }
+                                    crate::gpt::PartitionClass::Other => {
+                                        crate::install::Class::Other
+                                    }
+                                },
+                                first_lba: partition.first_lba,
+                                last_lba: partition.last_lba,
+                                type_guid: partition.type_guid,
+                                unique_guid: partition.unique_guid,
+                            });
                     });
                 }
                 if read_ok {
                     match validator.finish() {
                         Ok(gpt) => {
-                            plan_builder = Some(builder);
+                            plan_builder_ready = true;
                             GptOutcome::Valid(gpt)
                         }
                         Err(error) => GptOutcome::Invalid(error),
@@ -492,7 +500,7 @@ fn mount_store(
             0,
             outcome,
             esp_outcome,
-            plan_builder,
+            plan_builder_ready,
         );
     }
     (
@@ -501,7 +509,7 @@ fn mount_store(
         scan.corrupt_slots,
         GptOutcome::NotGpt,
         EspOutcome::None,
-        None,
+        false,
     )
 }
 
@@ -878,7 +886,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         store_buddy_after,
         gpt_outcome,
         esp_outcome,
-        plan_builder,
+        plan_builder_ready,
     ) = match pci_find_virtio_blk() {
         Err(detail) if detail == 0 || detail == 0x1042 => (
             None,
@@ -891,7 +899,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             store_buddy_before,
             GptOutcome::NotGpt,
             EspOutcome::None,
-            None,
+            false,
         ),
         Err(detail) => fail("store-absent", detail),
         Ok(found) => {
@@ -939,7 +947,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                 store_corrupt_slots,
                 gpt_outcome,
                 esp_outcome,
-                plan_builder,
+                plan_builder_ready,
             ) = mount_store(&mut store_dev, &mut store_queue);
             (
                 Some(storage_dma),
@@ -952,7 +960,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                 store_buddy_after,
                 gpt_outcome,
                 esp_outcome,
-                plan_builder,
+                plan_builder_ready,
             )
         }
     };
@@ -960,8 +968,8 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     // builder streamed during mount plus the STO-03/04
     // boot facts. STO-07: execution exists only behind
     // the explicit operator consent command.
-    let install_plan = match (&gpt_outcome, plan_builder) {
-        (GptOutcome::Valid(gpt), Some(builder)) => {
+    let install_plan = match (&gpt_outcome, plan_builder_ready) {
+        (GptOutcome::Valid(gpt), true) => {
             let boot = match &esp_outcome {
                 EspOutcome::Valid {
                     boot: BootOutcome::Valid { size, digest, .. },
@@ -978,7 +986,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                 },
                 _ => crate::install::Boot::UNVERIFIED,
             };
-            Some(builder.finish(Some(gpt.count), &boot))
+            Some(install_workspace().builder.finish(Some(gpt.count), &boot))
         }
         _ => None,
     };

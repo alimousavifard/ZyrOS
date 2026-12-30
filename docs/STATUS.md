@@ -11,7 +11,11 @@ Wrong suffix/blocked plan and formatted/corrupt journal refuse
 zero-write; intent completes at its generation after power
 loss; re-format is refused. GPT/ESP/reserved never written,
 general store stays refused, no filesystem or mount yet.
-Dispatcher context 10856 -> 11176 bytes (registered).
+Dispatcher context 10856 -> 11048 bytes; the plan
+builder and journal sector live in the registered 2704-byte
+install workspace, off the bootstrap stack (owner CI log:
+32104 bytes headroom vs the 32 KiB gate, calibration samples
+passing, so the LAPIC icount narrowing was reverted).
 Acceptance after exact-commit CI; guest proof CI wiring rides
 the pending manual workflow package. The isolated LAPIC
 calibration profile failed three consecutive hosted runs at

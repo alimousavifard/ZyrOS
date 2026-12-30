@@ -54,3 +54,17 @@ store identity exists on the partition.
 - Next: write-store-identity inside the formatted partition
   and mount it as the named-object store, then upgrade/
   rollback and rescue flows.
+
+## Amendment: bootstrap-stack headroom (2026-12-30)
+
+The owner-supplied CI log for the unified dispatcher step
+showed LAPIC calibration samples passing (998-1000 MHz) and
+the real failure: 32104 bytes of bootstrap-stack headroom,
+below the 32 KiB gate. The streaming plan builder (128-entry
+range array) and the journal sector therefore live in the
+registered static install workspace (2704 bytes), reset and
+finished in place; the dispatcher context is 11048 bytes.
+The 32 KiB threshold is unchanged. The earlier icount
+narrowing of the calibration claim was reverted as
+unnecessary; the longer 16 ms windows and failure-evidence
+logging remain.
