@@ -1,3 +1,14 @@
+## Early boot panel (candidate)
+
+Optional 480x144 framebuffer panel during Limine handoff showing
+memory-map and ACPI discovery status when no serial terminal is
+available. Metadata chain and the full pitched surface are validated
+fail-closed before any store; clipped volatile writes, no retained
+framebuffer pointer, unsupported displays skip. Local q35 evidence
+checks screendump pixels with standard VGA and the skip path without
+VGA. Acceptance requires the panel guest proof in exact-commit CI and
+hardware-access review; no runtime graphics claim.
+
 ## SEC-01 — Fabric/network security (ADR-132, proposed)
 
 External-review fixes: Fabric wire v2 signs

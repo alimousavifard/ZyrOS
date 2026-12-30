@@ -12,6 +12,12 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- Early boot panel candidate: validated, fail-closed
+  480x144 framebuffer diagnostic showing memory-map and
+  ACPI status during Limine handoff, with screendump pixel
+  and no-VGA guest proofs. Candidate until the proof runs
+  in exact-commit CI.
+
 - SEC-01 Fabric/network security (ADR-132):
   Fabric wire v2 (recipient+session in the signed
   header), challenge-response session
