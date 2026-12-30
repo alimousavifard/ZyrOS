@@ -79,3 +79,40 @@ PYEOF
   fi
   echo "$action passed (exit $result, $marker)"
 done
+
+# Reuse the diagnostic shutdown image. Its input is scripted, so no
+# working UART is required to prove progress through a clean power exit.
+rustc --edition=2021 --test -D warnings src/arch/x86_64/serial/uart.rs -o "$work/test-uart"
+"$work/test-uart"
+for fault in absent stalled; do
+  ports=()
+  warning=COM1_UNAVAILABLE
+  if [[ "$fault" == stalled ]]; then
+    # A read-only stand-in for LSR at COM1 + 5, THRE permanently clear.
+    ports=(-chardev null,id=stall -device isa-debugcon,chardev=stall,iobase=0x3fd,readback=0)
+    warning=COM1_TX_TIMEOUT
+  fi
+  dbg="$work/com1-$fault.debug"
+  result=0
+  timeout 90s qemu-system-x86_64 -machine q35 -smp 1 -m 256M \
+    -cdrom "$work/shutdown.iso" -boot d -display none -monitor none -no-reboot \
+    -serial none -nic none -debugcon "file:$dbg" "${ports[@]}" \
+    -device isa-debug-exit,iobase=0x501,iosize=0x04 || result=$?
+  if [[ $result != 33 ]] || ! python3 - "$dbg" "$warning" <<'PYEOF'
+from pathlib import Path
+import sys
+
+lines = Path(sys.argv[1]).read_bytes().splitlines()
+observed = [line for line in lines if b"COM1_" in line or line in (
+    b"[DEBUG] ZYROS_RUNTIME_LIVE", b"[DEBUG] ZYROS_RUNTIME_DONE",
+    b"[DEBUG] ZYROS_DEBUG_EXIT")]
+if observed != [b"[WARN] " + sys.argv[2].encode(), b"[DEBUG] ZYROS_RUNTIME_LIVE",
+                b"[DEBUG] ZYROS_RUNTIME_DONE", b"[DEBUG] ZYROS_DEBUG_EXIT"]:
+    sys.exit(f"Unexpected COM1 boot sequence: {observed!r}")
+PYEOF
+  then
+    echo "COM1 $fault failed (exit $result, see $dbg)" >&2
+    exit 1
+  fi
+  echo "COM1 $fault passed (exit $result, $warning)"
+done

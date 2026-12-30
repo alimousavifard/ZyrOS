@@ -117,6 +117,31 @@ python3 scripts/test_quota_guest.py
 bash scripts/test-runtime-actions.sh
 ```
 
+#### COM1 fault checks (ZYR.02.01)
+
+The runtime action script also runs the host UART tests and boots the same
+diagnostic shutdown ISO twice with no serial device, NIC or data disk.
+The second guest uses a QEMU debug port at 0x3fd returning zero to model
+a stuck line-status register. Inspect `com1-absent.debug` and
+`com1-stalled.debug` in the printed evidence directory. Expect exactly
+one `COM1_UNAVAILABLE` or `COM1_TX_TIMEOUT` warning respectively on port
+0xe9, then runtime live, done and debug exit (33). A normal serial boot
+afterwards should again accept operator input.
+
+The single BSP checks for TX readiness before and after setup and before
+each transmission. The 65,536-read limit bounds polling work without a
+clock. An all-ones status on TX or RX is treated as an unavailable port.
+Either fault disables both directions until reboot. The ring still drains
+and counts admitted bytes, but undeliverable output is discarded. Only
+the fixed fault marker goes to debugcon in addition to existing boot
+markers. This adds one atomic flag and no heap storage.
+
+These checks use scripted shutdown input. A production boot without COM1
+has no interactive fallback yet. Restore the UART and reboot for console
+access. The QEMU markers do not establish physical display support.
+
+#### Quotas and serial interaction
+
 `test_quota_guest.py` (TEST-02, ADR-114) drives the
 storage quotas to their exact boundary in the guest
 (32 writes / 128 reads per 1024-tick window, classed

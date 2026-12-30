@@ -25,10 +25,12 @@
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
-use core::hint::spin_loop;
+mod uart;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use uart::{Fault, Uart};
 
-/// PERF-01 (ADR-100): total COM1 bytes written this boot.
+/// PERF-01 (ADR-100): bytes admitted to the COM1 ring this boot.
+/// This measures log volume even if the transmitter goes offline.
 /// The trace-volume baseline; counting is one relaxed
 /// increment per emitted byte. PERF-03: suppressed
 /// Debug/Trace bytes are not counted here; they are in
@@ -92,8 +94,8 @@ fn classify(prefix: &[u8]) -> Level {
 
 /// Bounded log ring. Single-BSP serialized access only;
 /// head/tail are monotonic counters, index is modulo
-/// capacity. Flush-on-full means bytes are never dropped:
-/// the ring bounds burst latency, not total volume.
+/// capacity. Flush-on-full preserves order. Once COM1 fails, drain
+/// consumes remaining bytes without attempting further port access.
 pub const LOG_RING_BYTES: usize = 4096;
 
 struct LogRing(UnsafeCell<[u8; LOG_RING_BYTES]>);
@@ -177,7 +179,28 @@ const FIFO_CONTROL: u16 = COM1 + 2;
 const MODEM_CONTROL: u16 = COM1 + 4;
 const LINE_STATUS: u16 = COM1 + 5;
 
-pub fn initialize() {
+static UART: Uart = Uart::new();
+
+fn line_status() -> u8 {
+    // SAFETY: read the legacy COM1 line status register on the BSP.
+    unsafe { read_port(LINE_STATUS) }
+}
+
+fn ready(result: Result<bool, Fault>) -> bool {
+    // Report directly, never through the ring we may be draining.
+    match result {
+        Ok(value) => return value,
+        Err(Fault::FloatingBus) => super::debugcon::write_str("[WARN] COM1_UNAVAILABLE\r\n"),
+        Err(Fault::TxTimeout) => super::debugcon::write_str("[WARN] COM1_TX_TIMEOUT\r\n"),
+    }
+    false
+}
+
+pub fn initialize() -> bool {
+    // Do not program a floating port or wait forever for firmware TX.
+    if !ready(UART.wait_tx(line_status)) {
+        return false;
+    }
     unsafe {
         write_port(INTERRUPT_ENABLE, 0x00);
         write_port(LINE_CONTROL, 0x80); // Enable divisor latch.
@@ -187,27 +210,17 @@ pub fn initialize() {
         write_port(FIFO_CONTROL, 0xC7);
         write_port(MODEM_CONTROL, 0x0B);
     }
+    ready(UART.wait_tx(line_status))
 }
 
-/// NV-03 console input polling: read one received byte if the
-/// 16550 data-ready bit is set, without blocking or enabling
-/// interrupts (IOAPIC routing is deferred). Returns None when
-/// no byte is present; the caller counts every poll.
-/// True when a received byte is waiting (data-ready bit).
+/// Poll once. A floating bus sets every bit, including data-ready.
 pub fn data_ready() -> bool {
-    // SAFETY: COM1 line-status port read, no side effects.
-    unsafe { read_port(LINE_STATUS) & 0x01 != 0 }
+    ready(UART.data_ready(line_status))
 }
 
 pub fn read_byte_nonblocking() -> Option<u8> {
-    // SAFETY: COM1 line-status/data ports, initialized by
-    // initialize(); reading data only when data-ready is set.
-    unsafe {
-        if read_port(LINE_STATUS) & 0x01 == 0 {
-            return None;
-        }
-        Some(read_port(COM1))
-    }
+    // SAFETY: read COM1 data only after an online data-ready status.
+    data_ready().then(|| unsafe { read_port(COM1) })
 }
 
 /// Drain the log ring to COM1. Called outside the
@@ -383,11 +396,9 @@ pub fn write_dec_u64(mut value: u64) {
 }
 
 fn port_write_byte(byte: u8) {
-    unsafe {
-        while read_port(LINE_STATUS) & 0x20 == 0 {
-            spin_loop();
-        }
-        write_port(COM1, byte);
+    if ready(UART.wait_tx(line_status)) {
+        // SAFETY: the online transmitter reported an empty holding register.
+        unsafe { write_port(COM1, byte) };
     }
 }
 

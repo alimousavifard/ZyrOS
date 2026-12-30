@@ -13,8 +13,9 @@ pub(crate) struct CpuBootstrapState {
 /// Initialize serial output, capture CPU capabilities, and install the
 /// bootstrap descriptor tables/IST1 before memory ownership is established.
 pub(crate) fn initialize(stack_start: u64, stack_end: u64) -> CpuBootstrapState {
-    arch::x86_64::serial::initialize();
-    debugcon::write_str("[DEBUG] COM1_INITIALIZED\r\n");
+    if arch::x86_64::serial::initialize() {
+        debugcon::write_str("[DEBUG] COM1_INITIALIZED\r\n");
+    }
 
     report_bootstrap_stack_checkpoint("post_cpu_serial_init", stack_start, stack_end);
 
