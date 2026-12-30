@@ -519,6 +519,17 @@ impl MountScan {
         }
     }
 
+    /// Reset in place: a `MountScan` temporary is ~0.5 KiB
+    /// and must not sit on the bootstrap stack in the
+    /// dispatcher call chain (32 KiB headroom gate).
+    pub fn reset(&mut self) {
+        self.best = None;
+        self.valid_slots = 0;
+        self.empty_slots = 0;
+        self.corrupt_slots = 0;
+        self.unsupported_slots = 0;
+    }
+
     /// Fold one slot into the scan; identical accounting to
     /// `scan_slots`, for callers that read slots one at a
     /// time instead of buffering the whole store.
@@ -905,11 +916,50 @@ impl StoreState {
     /// install workspace, not in this state, so the
     /// dispatcher context does not grow (STO-07 lesson).
     pub fn mount_at(scan: &MountScan, base_lba: u64, end_lba: u64) -> Self {
+        let mut state = Self::partitioned();
+        state.mount_at_into(scan, base_lba, end_lba);
+        state.reads = 0;
+        state.writes = 0;
+        state.flushes = 0;
+        state.io_failures = 0;
+        state.formats = 0;
+        state
+    }
+
+    /// In-place `mount_at`: no `StoreState`/`MountScan`
+    /// temporary on the bootstrap stack (the owner log
+    /// for PR #92 showed 31976 bytes headroom, 792 below
+    /// the 32 KiB gate, after by-value mount temporaries
+    /// enlarged the production/service frames). I/O
+    /// counters are preserved, so a same-boot remount
+    /// after install-format keeps its accounting.
+    pub fn mount_at_into(&mut self, scan: &MountScan, base_lba: u64, end_lba: u64) {
         if end_lba < base_lba.saturating_add(SLOT_COUNT as u64) {
-            return Self::partitioned();
+            self.record = Record::EMPTY;
+            self.next_slot = 0;
+            self.mount_state = MountState::Partitioned;
+            self.valid_slots = 0;
+            self.corrupt_slots = 0;
+            self.unsupported_slots = 0;
+            self.note_at_boot = false;
+            return;
         }
-        let _ = (base_lba, end_lba);
-        Self::mount(scan)
+        match scan.best {
+            Some((slot, record)) => {
+                self.record = record;
+                self.next_slot = (slot + 1) % SLOT_COUNT;
+                self.note_at_boot = record.note_len > 0;
+            }
+            None => {
+                self.record = Record::EMPTY;
+                self.next_slot = 0;
+                self.note_at_boot = false;
+            }
+        }
+        self.mount_state = scan.mount_state();
+        self.valid_slots = scan.valid_slots;
+        self.corrupt_slots = scan.corrupt_slots;
+        self.unsupported_slots = scan.unsupported_slots;
     }
 
     /// Absolute LBA for `slot`, checked against the
@@ -1854,5 +1904,20 @@ mod tests {
         let _legacy = StoreState::mount(&scan);
         assert_eq!(StoreState::slot_lba(0, SLOT_COUNT as u64, 0), Some(0));
         assert_eq!(StoreState::slot_lba(0, SLOT_COUNT as u64, 15), Some(15));
+        // In-place remount preserves I/O counters and a
+        // reset scan mounts fresh (same-boot install).
+        let mut scan = scan;
+        scan.reset();
+        let mut state = StoreState::partitioned();
+        state.writes = 19;
+        state.flushes = 4;
+        state.mount_at_into(&scan, 1002, 2000);
+        assert_eq!(state.mount_state, MountState::Fresh);
+        assert_eq!(state.writes, 19);
+        assert_eq!(state.flushes, 4);
+        // Too-small region refuses in place too.
+        state.mount_at_into(&scan, 1002, 1010);
+        assert_eq!(state.mount_state, MountState::Partitioned);
+        assert!(!state.writable());
     }
 }

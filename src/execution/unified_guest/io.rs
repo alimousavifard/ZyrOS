@@ -656,29 +656,42 @@ pub(super) fn service(context: &mut UnifiedContext) {
             let data = plan.data.expect("ready plan has data");
             // Verify readback steps before advancing:
             // intent A, then committed B, then final A.
-            let expected = match step {
-                INSTALL_READ_A => Some(crate::install::encode_format_header(
-                    &plan,
-                    crate::install::FormatSlotState::Intent,
-                    0,
-                    generation,
-                )),
-                INSTALL_READ_B => Some(crate::install::encode_format_header(
-                    &plan,
-                    crate::install::FormatSlotState::Committed,
-                    1,
-                    generation,
-                )),
-                INSTALL_READBACK_A => Some(crate::install::encode_format_header(
-                    &plan,
-                    crate::install::FormatSlotState::Committed,
-                    0,
-                    generation,
-                )),
-                _ => None,
+            // Expected header encoded into the static
+            // workspace: no 512-byte stack temporary in
+            // the dispatcher service frame.
+            let has_expected = match step {
+                INSTALL_READ_A => {
+                    install_workspace().expected = crate::install::encode_format_header(
+                        &plan,
+                        crate::install::FormatSlotState::Intent,
+                        0,
+                        generation,
+                    );
+                    true
+                }
+                INSTALL_READ_B => {
+                    install_workspace().expected = crate::install::encode_format_header(
+                        &plan,
+                        crate::install::FormatSlotState::Committed,
+                        1,
+                        generation,
+                    );
+                    true
+                }
+                INSTALL_READBACK_A => {
+                    install_workspace().expected = crate::install::encode_format_header(
+                        &plan,
+                        crate::install::FormatSlotState::Committed,
+                        0,
+                        generation,
+                    );
+                    true
+                }
+                _ => false,
             };
-            if let Some(expected) = expected {
-                if install_workspace().sector != expected {
+            if has_expected {
+                let workspace = install_workspace();
+                if workspace.sector != workspace.expected {
                     contain_install_readback(context, generation);
                     return;
                 }
@@ -686,25 +699,17 @@ pub(super) fn service(context: &mut UnifiedContext) {
             if step == INSTALL_READBACK_A {
                 context.install_state = crate::install::FormatState::Formatted { generation };
                 // STO-08: mount the freshly erased store
-                // region in this boot too; counters carry
-                // over, identity is the plan identity.
-                let (reads, writes, flushes, io_failures, formats) = (
-                    context.store.reads,
-                    context.store.writes,
-                    context.store.flushes,
-                    context.store.io_failures,
-                    context.store.formats + 1,
-                );
-                context.store = crate::storage::StoreState::mount_at(
-                    &crate::storage::MountScan::new(),
+                // region in this boot too, in place (no
+                // MountScan/StoreState stack temporaries);
+                // counters carry over, identity is the
+                // plan identity.
+                install_workspace().scan.reset();
+                context.store.mount_at_into(
+                    &install_workspace().scan,
                     data.first_lba + 2,
                     data.last_lba + 1,
                 );
-                context.store.reads = reads;
-                context.store.writes = writes;
-                context.store.flushes = flushes;
-                context.store.io_failures = io_failures;
-                context.store.formats = formats;
+                context.store.formats += 1;
                 context.store.record.node_id = plan.identity;
                 install_workspace().store_base_lba = data.first_lba + 2;
                 install_workspace().store_end_lba = data.last_lba + 1;
@@ -735,38 +740,42 @@ pub(super) fn service(context: &mut UnifiedContext) {
                     context.store.writes += 1;
                 }
                 let next = step + 1;
-                let (op, lba, write_sector) = match next {
+                // Write payload staged in the static
+                // workspace sector, not a 512-byte stack
+                // temporary in the service frame.
+                let (op, lba, has_payload) = match next {
                     INSTALL_FLUSH_INTENT
                     | INSTALL_FLUSH_ERASE
                     | INSTALL_FLUSH_COMMITTED_B
-                    | INSTALL_FLUSH_COMMITTED_A => (BlockOp::Flush, 0, None),
-                    INSTALL_ERASE_FIRST..INSTALL_FLUSH_ERASE => (
-                        BlockOp::Write,
-                        data.first_lba + 2 + u64::from(next - INSTALL_ERASE_FIRST),
-                        Some([0u8; crate::storage::SECTOR_BYTES]),
-                    ),
-                    INSTALL_WRITE_COMMITTED_B => (
-                        BlockOp::Write,
-                        data.first_lba + 1,
-                        Some(crate::install::encode_format_header(
+                    | INSTALL_FLUSH_COMMITTED_A => (BlockOp::Flush, 0, false),
+                    INSTALL_ERASE_FIRST..INSTALL_FLUSH_ERASE => {
+                        install_workspace().sector = [0u8; crate::storage::SECTOR_BYTES];
+                        (
+                            BlockOp::Write,
+                            data.first_lba + 2 + u64::from(next - INSTALL_ERASE_FIRST),
+                            true,
+                        )
+                    }
+                    INSTALL_WRITE_COMMITTED_B => {
+                        install_workspace().sector = crate::install::encode_format_header(
                             &plan,
                             crate::install::FormatSlotState::Committed,
                             1,
                             generation,
-                        )),
-                    ),
-                    INSTALL_READ_A | INSTALL_READBACK_A => (BlockOp::Read, data.first_lba, None),
-                    INSTALL_READ_B => (BlockOp::Read, data.first_lba + 1, None),
-                    INSTALL_WRITE_COMMITTED_A => (
-                        BlockOp::Write,
-                        data.first_lba,
-                        Some(crate::install::encode_format_header(
+                        );
+                        (BlockOp::Write, data.first_lba + 1, true)
+                    }
+                    INSTALL_READ_A | INSTALL_READBACK_A => (BlockOp::Read, data.first_lba, false),
+                    INSTALL_READ_B => (BlockOp::Read, data.first_lba + 1, false),
+                    INSTALL_WRITE_COMMITTED_A => {
+                        install_workspace().sector = crate::install::encode_format_header(
                             &plan,
                             crate::install::FormatSlotState::Committed,
                             0,
                             generation,
-                        )),
-                    ),
+                        );
+                        (BlockOp::Write, data.first_lba, true)
+                    }
                     _ => fail("install-format-step", u64::from(next)),
                 };
                 // Bounds proof at the sink: every write
@@ -783,7 +792,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
                     &mut context.store_queue,
                     op,
                     lba,
-                    write_sector.as_ref(),
+                    has_payload.then(|| &install_workspace().sector),
                 ) {
                     context.io = Some(Operation::InstallFormat {
                         plan,

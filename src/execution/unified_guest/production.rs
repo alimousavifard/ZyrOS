@@ -1038,7 +1038,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     {
         let data = plan.data.expect("ready plan has data");
         let base = data.first_lba + 2;
-        install_workspace().scan = crate::storage::MountScan::new();
+        install_workspace().scan.reset();
         for index in 0..crate::storage::SLOT_COUNT {
             if !store_execute(
                 &mut store_dev,
@@ -1056,11 +1056,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         }
         store_valid_slots = install_workspace().scan.valid_slots;
         store_corrupt_slots = install_workspace().scan.corrupt_slots;
-        store_state = crate::storage::StoreState::mount_at(
-            &install_workspace().scan,
-            base,
-            data.last_lba + 1,
-        );
+        store_state.mount_at_into(&install_workspace().scan, base, data.last_lba + 1);
         if store_state.mount_state != crate::storage::MountState::Partitioned {
             install_workspace().store_base_lba = base;
             install_workspace().store_end_lba = data.last_lba + 1;

@@ -355,6 +355,9 @@ static CONTEXT: SyncCell<Option<UnifiedContext>> = SyncCell(UnsafeCell::new(None
 struct InstallWorkspace {
     builder: crate::install::PlanBuilder,
     sector: [u8; crate::storage::SECTOR_BYTES],
+    /// Expected readback header, compared against
+    /// `sector` without a stack temporary.
+    expected: [u8; crate::storage::SECTOR_BYTES],
     /// STO-08 store region: legacy 0..16, or the
     /// formatted data partition store region.
     store_base_lba: u64,
@@ -366,6 +369,7 @@ static INSTALL_WORKSPACE: SyncCell<InstallWorkspace> =
     SyncCell(UnsafeCell::new(InstallWorkspace {
         builder: crate::install::PlanBuilder::EMPTY,
         sector: [0; crate::storage::SECTOR_BYTES],
+        expected: [0; crate::storage::SECTOR_BYTES],
         store_base_lba: 0,
         store_end_lba: crate::storage::SLOT_COUNT as u64,
         scan: crate::storage::MountScan::new(),
