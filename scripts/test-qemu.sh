@@ -51,6 +51,21 @@ DEBUGCON_LOG="build/${LOG_PREFIX}-debugcon.log"
 QEMU_LOG="build/${LOG_PREFIX}-debug.log"
 QEMU_STDOUT_LOG="build/${LOG_PREFIX}-stdout.log"
 QMP_SOCKET="build/${LOG_PREFIX}-qmp.sock"
+# Surface the failing profile and serial tail as a GitHub annotation
+# so hosted failures are diagnosable without log access. The exit
+# status is preserved exactly.
+annotate_failure() {
+  local status=$?
+  if [[ "$status" -ne 0 && "${GITHUB_ACTIONS:-}" == "true" ]]; then
+    local tail_lines=""
+    if [[ -f "$SERIAL_LOG" ]]; then
+      tail_lines="$(tail -n 6 "$SERIAL_LOG" | tr -d '\r' | sed 's/%/%25/g' | paste -sd'|' -)"
+    fi
+    echo "::error title=QEMU profile ${LOG_PREFIX} failed::status=${status} serial_tail=${tail_lines:0:900}"
+  fi
+  exit "$status"
+}
+trap annotate_failure EXIT
 QEMU_ELAPSED_SECONDS=0
 QMP_QUIT_SENT=0
 QEMU_STATUS="not-started"

@@ -148,12 +148,31 @@ pub(crate) fn probe(
     if restored != *initial || after != *banks {
         return None;
     }
-    bounds(samples?, clock.mask())
+    // Failure evidence: report the raw samples and class so a
+    // hosted-runner rejection is diagnosable from the serial log
+    // alone. Success records are unchanged.
+    let Some(samples) = samples else {
+        #[cfg(not(test))]
+        crate::arch::x86_64::serial::write_str("[APIC-LIVE-CAL-FAIL] class=capture\r\n");
+        return None;
+    };
+    let measurement = bounds(samples, clock.mask());
+    #[cfg(not(test))]
+    if measurement.is_none() {
+        Measurement {
+            samples,
+            lower: 0,
+            upper: 0,
+        }
+        .report_samples();
+        crate::arch::x86_64::serial::write_str("[APIC-LIVE-CAL-FAIL] class=bounds\r\n");
+    }
+    measurement
 }
 
 #[cfg(not(test))]
 impl Measurement {
-    pub(crate) fn report(&self) {
+    fn report_samples(&self) {
         use crate::arch::x86_64::serial;
         for (i, s) in self.samples.iter().enumerate() {
             serial::write_str("[APIC-LIVE-CAL-SAMPLE] index=");
@@ -169,6 +188,11 @@ impl Measurement {
             }
             serial::write_str("\r\n");
         }
+    }
+
+    pub(crate) fn report(&self) {
+        use crate::arch::x86_64::serial;
+        self.report_samples();
         serial::write_str(
             "[APIC-LIVE-CAL-RATE] masked=1 initial=2147483647 reference_hz=3579545 min_hz=",
         );
