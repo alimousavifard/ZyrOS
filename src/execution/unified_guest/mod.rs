@@ -266,6 +266,12 @@ struct UnifiedContext {
     /// legacy virtio-blk device and the bounded request
     /// queue. Absent in the isolated profile.
     store: crate::storage::StoreState,
+    /// STO-07: boot-time install plan + journal state.
+    /// Execution only via the consent command; the
+    /// general store stays refused on partitioned disks.
+    install_plan: Option<crate::install::Plan>,
+    install_state: crate::install::FormatState,
+    install_attempts: u64,
     io: Option<io::Operation>,
     store_dev: VirtioBlk,
     store_queue: crate::storage::RequestQueue,
@@ -338,6 +344,28 @@ struct SyncCell<T>(UnsafeCell<T>);
 unsafe impl<T> Sync for SyncCell<T> {}
 
 static CONTEXT: SyncCell<Option<UnifiedContext>> = SyncCell(UnsafeCell::new(None));
+/// STO-07 stack-headroom fix: the install-plan builder
+/// (128-entry range array) and the in-flight journal
+/// sector live in this registered static workspace,
+/// never on the bootstrap stack or inside the
+/// by-value-constructed dispatcher context. Serialized
+/// by the same single-BSP discipline as CONTEXT: the
+/// builder is used once at mount, the sector only by
+/// the single outstanding install-format operation.
+struct InstallWorkspace {
+    builder: crate::install::PlanBuilder,
+    sector: [u8; crate::storage::SECTOR_BYTES],
+}
+static INSTALL_WORKSPACE: SyncCell<InstallWorkspace> =
+    SyncCell(UnsafeCell::new(InstallWorkspace {
+        builder: crate::install::PlanBuilder::EMPTY,
+        sector: [0; crate::storage::SECTOR_BYTES],
+    }));
+fn install_workspace() -> &'static mut InstallWorkspace {
+    // SAFETY: see SyncCell note; single BSP, IF clear or
+    // boot-only mount path, never re-entered.
+    unsafe { &mut *INSTALL_WORKSPACE.0.get() }
+}
 struct CpuLocal {
     boot: SyncCell<Tcb>,
     workers: SyncCell<[Tcb; 4]>,

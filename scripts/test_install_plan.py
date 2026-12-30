@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""STO-05/06 (ADR-138/139): target identity + dry-run install plan proof.
+"""STO-05/06 (ADR-138/139): target identity + install plan proof.
 
 Boots the production (serial) guest with GPT disks whose ESP
 carries the verified STO-04 bootloader, retargeted here to
 three layouts: ESP + one 64 MiB data partition (ready
-dry-run plan with the identity digest and confirmation
+ready plan with the identity digest and confirmation
 suffix computed below), ESP only (`no-data-partition`), ESP + two eligible data
 partitions (`multiple-data-candidates`), ESP + data +
 three reserved partitions (five partitions, ready: the
@@ -16,8 +16,8 @@ same five with an unknown fifth partition
 four reserved partitions (ready, ESP found beyond the
 bounded report). Every boot must keep the store
 `partitioned`, answer health/device, refuse writes, shut
-down cleanly, and leave every disk byte unchanged: the plan
-is dry-run only and no consent command exists.
+down cleanly, and leave every disk byte unchanged: no
+consent line is sent, so nothing executes.
 
 Not part of CI yet (guest-proof wiring rides the pending
 manual workflow package); run after building the serial ISO:
@@ -112,19 +112,19 @@ def main():
          "steps=verify-identity,preserve-esp,format-data,"
          "write-store-identity,verify-readback "
          f"confirm={digest & 0xFFFFFFFF:08x} "
-         "execution=dry-run store=refused".encode()],
+         "execution=consent-gated store=refused".encode()],
     )
     exercise(
         build, "plan-no-data", retarget([ESP], 32768),
         [b"ready=0 blockers=no-data-partition confirm=none "
-         b"execution=dry-run store=refused"],
+         b"execution=consent-gated store=refused"],
     )
     second = (LINUX_DATA_GUID, 18432 + MIN_DATA,
               18432 + 2 * MIN_DATA - 1, 3)
     exercise(
         build, "plan-multiple", retarget([ESP, data, second], 282624),
         [b"ready=0 blockers=multiple-data-candidates confirm=none "
-         b"execution=dry-run store=refused"],
+         b"execution=consent-gated store=refused"],
     )
     # STO-06: five partitions, three of them reserved.
     tail = 18432 + MIN_DATA
@@ -143,14 +143,14 @@ def main():
          "steps=verify-identity,preserve-esp,format-data,"
          "write-store-identity,verify-readback "
          f"confirm={digest5 & 0xFFFFFFFF:08x} "
-         "execution=dry-run store=refused".encode()],
+         "execution=consent-gated store=refused".encode()],
     )
     unknown_five = five[:4] + [(UNKNOWN_GUID, tail + 4096, tail + 6143, 5)]
     exercise(
         build, "plan-five-unknown", retarget(unknown_five, five_capacity),
         [b"partitions=5 reserved=2 esp=p0:16384",
          b"ready=0 blockers=unknown-partition confirm=none "
-         b"execution=dry-run store=refused"],
+         b"execution=consent-gated store=refused"],
     )
     # ESP as fifth entry: beyond the four-partition
     # report, still inspected and verified.
@@ -172,7 +172,7 @@ def main():
          "steps=verify-identity,preserve-esp,format-data,"
          "write-store-identity,verify-readback "
          f"confirm={digest_late & 0xFFFFFFFF:08x} "
-         "execution=dry-run store=refused".encode()],
+         "execution=consent-gated store=refused".encode()],
     )
 
 

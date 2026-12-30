@@ -93,10 +93,18 @@ pub(crate) fn capture<const N: usize>(
     mut read: impl FnMut(usize) -> u32,
 ) -> Option<[Sample; N]> {
     let mut samples = [Sample::default(); N];
-    let mut previous = clock.read(&mut pm);
+    // Discard one 16 ms warmup window after the load so a rate
+    // transient while the emulated timer settles cannot disjoint
+    // the two measured windows. The measured gaps are also 16 ms:
+    // four times the original 4 ms observation at the same 3%
+    // interval and 5% bracket requirements, so a host scheduling
+    // pause inside a bracket is four times less likely to reject
+    // an otherwise consistent rate. No retry hides a failure.
+    let start = clock.read(&mut pm);
+    let mut previous = clock.wait::<16>(start, &mut pm)?.end;
     for (i, sample) in samples.iter_mut().enumerate() {
         if i != 0 {
-            let window = clock.wait::<4>(previous, &mut pm)?;
+            let window = clock.wait::<16>(previous, &mut pm)?;
             previous = window.end;
             sample.polls = window.polls;
         }
@@ -140,12 +148,31 @@ pub(crate) fn probe(
     if restored != *initial || after != *banks {
         return None;
     }
-    bounds(samples?, clock.mask())
+    // Failure evidence: report the raw samples and class so a
+    // hosted-runner rejection is diagnosable from the serial log
+    // alone. Success records are unchanged.
+    let Some(samples) = samples else {
+        #[cfg(not(test))]
+        crate::arch::x86_64::serial::write_str("[APIC-LIVE-CAL-FAIL] class=capture\r\n");
+        return None;
+    };
+    let measurement = bounds(samples, clock.mask());
+    #[cfg(not(test))]
+    if measurement.is_none() {
+        Measurement {
+            samples,
+            lower: 0,
+            upper: 0,
+        }
+        .report_samples();
+        crate::arch::x86_64::serial::write_str("[APIC-LIVE-CAL-FAIL] class=bounds\r\n");
+    }
+    measurement
 }
 
 #[cfg(not(test))]
 impl Measurement {
-    pub(crate) fn report(&self) {
+    fn report_samples(&self) {
         use crate::arch::x86_64::serial;
         for (i, s) in self.samples.iter().enumerate() {
             serial::write_str("[APIC-LIVE-CAL-SAMPLE] index=");
@@ -161,6 +188,11 @@ impl Measurement {
             }
             serial::write_str("\r\n");
         }
+    }
+
+    pub(crate) fn report(&self) {
+        use crate::arch::x86_64::serial;
+        self.report_samples();
         serial::write_str(
             "[APIC-LIVE-CAL-RATE] masked=1 initial=2147483647 reference_hz=3579545 min_hz=",
         );
@@ -239,14 +271,14 @@ mod tests {
         value
     }
 
-    const PM: [u32; 6] = [0, 2, 14322, 14324, 28644, 28646];
-    const COUNTS: [u32; 3] = [LOAD, LOAD - 4_001_000, LOAD - 8_002_000];
+    const PM: [u32; 7] = [0, 57282, 57284, 114564, 114566, 171846, 171848];
+    const COUNTS: [u32; 3] = [LOAD, LOAD - 16_002_000, LOAD - 32_004_000];
 
     #[test]
     fn reference_rate_survives_overflow_at_every_endpoint() {
         for width in [24, 32] {
             for offset in [
-                0, 1, 2, 3, 14321, 14322, 14323, 14324, 14325, 28644, 28645, 28646,
+                0, 1, 2, 3, 57281, 57282, 57283, 57284, 57285, 114564, 114566, 171848,
             ] {
                 let pm = PM.map(|x| x.wrapping_sub(offset));
                 let m = exercise(width, LOAD, &COUNTS, &pm, None).unwrap();
@@ -293,11 +325,11 @@ mod tests {
     #[test]
     fn stop_on_timeout_reversal_expiry_or_bad_load() {
         assert!(exercise(24, 0, &[], &[], None).is_none());
-        assert!(exercise(24, LOAD, &[0], &[0, 1], None).is_none());
-        assert!(exercise(24, LOAD, &[LOAD], &[0, 5, 4], None).is_none());
+        assert!(exercise(24, LOAD, &[0], &[0, 57282, 57284], None).is_none());
+        assert!(exercise(24, LOAD, &[LOAD], &[0, 57282, 57284, 57283], None).is_none());
         for i in 0..2 {
-            let mut stalled = PM[..2 + 2 * i].to_vec();
-            stalled.extend(std::iter::repeat_n(stalled[1 + 2 * i], 131072));
+            let mut stalled = PM[..3 + 2 * i].to_vec();
+            stalled.extend(std::iter::repeat_n(stalled[2 + 2 * i], 524288));
             assert!(exercise(24, LOAD, &COUNTS[..=i], &stalled, None).is_none());
         }
         for i in 0..20 {
@@ -308,13 +340,13 @@ mod tests {
     #[test]
     fn reject_wide_disjoint_or_invalid_intervals() {
         for pm in [
-            [0, 220, 14540, 14760, 29080, 29300],
-            [0, 900, 15220, 15221, 29541, 29542],
-            [5, 2, 14322, 14324, 28644, 28646],
+            [0, 57282, 58162, 115442, 116322, 173602, 174482],
+            [0, 57282, 60882, 118162, 118163, 175443, 175444],
+            [0, 57282, 57280, 114560, 114562, 171842, 171844],
         ] {
             assert!(exercise(24, LOAD, &COUNTS, &pm, None).is_none());
         }
-        for n in [1, 4_001_000, 4_001_001, 7_000_000] {
+        for n in [1, 16_002_000, 16_002_001, 28_000_000] {
             assert!(exercise(24, LOAD, &[LOAD, COUNTS[1], LOAD - n], &PM, None).is_none());
         }
     }

@@ -14,9 +14,9 @@ use super::{
 #[cfg(not(test))]
 use crate::arch::x86_64::pm_clock::{Clock, HZ};
 
-// One four-millisecond PM gap, matching each calibration gap. The
+// One sixteen-millisecond PM gap, matching each calibration gap. The
 // upper bound is the ADR-068 rejection limit for a single window.
-const MIN_GAP: u32 = 14_320;
+const MIN_GAP: u32 = 57_280;
 const MAX_GAP: u32 = 357_954;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -156,10 +156,10 @@ mod tests {
     use super::super::pm_clock::tests::clock;
     use super::*;
     const IDLE: [u32; 12] = [0x10000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    const CAL_PM: [u32; 6] = [0, 2, 14322, 14324, 28644, 28646];
-    const CAL_COUNTS: [u32; 3] = [LOAD, LOAD - 4_001_000, LOAD - 8_002_000];
-    const PRED_PM: [u32; 4] = [28646, 28648, 42968, 42970];
-    const PRED_COUNTS: [u32; 2] = [LOAD, LOAD - 4_001_000];
+    const CAL_PM: [u32; 7] = [0, 57282, 57284, 114564, 114566, 171846, 171848];
+    const CAL_COUNTS: [u32; 3] = [LOAD, LOAD - 16_002_000, LOAD - 32_004_000];
+    const PRED_PM: [u32; 5] = [171848, 229130, 229132, 286412, 286414];
+    const PRED_COUNTS: [u32; 2] = [LOAD, LOAD - 16_002_000];
 
     // An explicit device transcript catches register reordering, a
     // second load after a failed calibration, and a missing stop in
@@ -229,9 +229,9 @@ mod tests {
     #[test]
     fn holdout_window_matches_prediction_across_pm_wrap() {
         for width in [24, 32] {
-            for offset in [0, 1, 2, 14322, 28646, 42969, 42970] {
+            for offset in [0, 1, 2, 57282, 171848, 286413, 286414] {
                 let p = good(width, offset).unwrap();
-                assert_eq!(p.observed, 4_001_000);
+                assert_eq!(p.observed, 16_002_000);
                 assert!(p.pred_min <= p.observed && p.observed <= p.pred_max);
                 assert_eq!(p.samples[1].polls, 1);
                 assert!(p.calibration.lower <= 1_000_000_000);
@@ -250,19 +250,19 @@ mod tests {
                 polls: 0,
             },
             Sample {
-                before: 14322,
-                count: LOAD - 4_001_000,
-                after: 14324,
+                before: 57282,
+                count: LOAD - 16_002_000,
+                after: 57284,
                 polls: 1,
             },
         ];
         assert_eq!(
             predict(999_773_540, 1_000_192_970, samples, 0x00ff_ffff),
-            Some((4_001_000, 3_999_322, 4_002_679))
+            Some((16_002_000, 15_998_129, 16_006_520))
         );
         // One count outside either endpoint rejects, even though the
         // bracket and gap are otherwise unchanged.
-        for observed in [3_999_321, 4_002_680] {
+        for observed in [15_998_128, 16_006_521] {
             let mut outside = samples;
             outside[1].count = LOAD - observed;
             assert_eq!(
@@ -277,7 +277,7 @@ mod tests {
         // Disjoint calibration windows: no second load may follow.
         assert!(exercise(
             24,
-            &[LOAD, CAL_COUNTS[1], LOAD - 7_000_000],
+            &[LOAD, CAL_COUNTS[1], LOAD - 28_000_000],
             &CAL_PM,
             None,
             &[],
@@ -296,7 +296,7 @@ mod tests {
             &CAL_PM,
             Some(LOAD),
             &[0],
-            &[28646, 28647],
+            &[171848, 229130, 229132],
             None,
         )
         .is_none());
@@ -306,12 +306,12 @@ mod tests {
             &CAL_PM,
             Some(LOAD),
             &[LOAD],
-            &[28646, 28651, 28650],
+            &[171848, 229130, 229132, 229131],
             None,
         )
         .is_none());
-        let mut stalled = vec![28646, 28648];
-        stalled.extend(std::iter::repeat_n(28648, 131072));
+        let mut stalled = vec![171848, 229130, 229132];
+        stalled.extend(std::iter::repeat_n(229132, 524288));
         assert!(exercise(
             24,
             &CAL_COUNTS,
@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn reject_observed_counts_outside_prediction() {
-        for observed in [1_000_000, 7_000_000] {
+        for observed in [4_000_000, 28_000_000] {
             assert!(exercise(
                 24,
                 &CAL_COUNTS,

@@ -728,14 +728,14 @@ mod tests {
     use super::super::pm_clock::tests::clock;
     use super::*;
     const IDLE: [u32; 12] = [0x10000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    const CAL_PM: [u32; 6] = [0, 2, 14322, 14324, 28644, 28646];
+    const CAL_PM: [u32; 7] = [0, 57282, 57284, 114564, 114566, 171846, 171848];
     const CAL_COUNTS: [u32; 3] = [
         calibration::LOAD,
-        calibration::LOAD - 4_001_000,
-        calibration::LOAD - 8_002_000,
+        calibration::LOAD - 16_002_000,
+        calibration::LOAD - 32_004_000,
     ];
     const AUDIT: [u32; 7] = [0x1ff, 0, 0x10000, 0x10000, 0x10000, 0x10000, 0x10000];
-    const INITIAL: u32 = 999_900;
+    const INITIAL: u32 = 1_000_037;
     // Load bracket at 28648..28650; tick k lands at LOAD_PM + k *
     // period in the scripted window.
     const LOAD_PM: u32 = 28648;
@@ -896,7 +896,7 @@ mod tests {
         let (value, mock, writes) = exercise(AUDIT, good_mock(), &good_pm());
         let periodic = value.unwrap();
         assert_eq!(periodic.initial, INITIAL);
-        assert_eq!((periodic.pred_min, periodic.pred_max), (3578, 3580));
+        assert_eq!((periodic.pred_min, periodic.pred_max), (3579, 3580));
         assert_eq!((periodic.coalesced, periodic.max_jump), (0, 1));
         assert!(periodic.interval_min_pm <= 3579 && periodic.interval_max_pm >= 3579);
         assert!(!mock.retained);

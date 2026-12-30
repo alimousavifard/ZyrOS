@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.20. STO-01 appends
+//! Append-only user/kernel ABI v0.21. STO-07 appends
+//! the `STORE_INSTALL_FORMAT` store op; STO-01 appends
 //! the `STORE_FORMAT` store op (below); FAB-02 appends
 //! the `NODE_OP_FABRIC` summary selector (below);
 //! AGT-01 appends
@@ -30,7 +31,7 @@
 #[allow(dead_code)]
 pub const ABI_VERSION_MAJOR: u64 = 0;
 #[allow(dead_code)]
-pub const ABI_VERSION_MINOR: u64 = 20;
+pub const ABI_VERSION_MINOR: u64 = 21;
 /// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
 /// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
 /// publishes magic at `DATA_VA` and pid at
@@ -112,6 +113,22 @@ pub const STORE_FS_DELETE: u64 = 5;
 /// retried). The operator surface requires the exact
 /// `format confirm` line; bare `format` only prompts.
 pub const STORE_FORMAT: u64 = 6;
+/// STO-07 (ADR-140): consent-gated journaled format
+/// of the ready plan's data partition, init-only.
+/// rsi = ptr to the 8-byte lowercase-hex identity
+/// confirmation suffix, rdx = 8. The kernel checks
+/// the exact consent phrase model plus suffix against
+/// the boot-time ready plan, the journal state
+/// (none/intent only), and writes only the two header
+/// sectors inside the data partition (intent A, flush,
+/// committed B, flush, readback, committed A, flush,
+/// readback) before returning 0. Blocked plan, wrong
+/// suffix: `-EPERM`, zero writes. Already formatted
+/// or corrupt journal: `-EBUSY`, zero writes. Bad
+/// shape `-EINVAL`, bad buffer `-EFAULT`, contained
+/// device failure `-EIO`/`-ETIMEDOUT` (journal is
+/// intent-classifiable and consent may retry).
+pub const STORE_INSTALL_FORMAT: u64 = 7;
 pub const FS_BUFFER_BYTES: usize = 256;
 #[allow(dead_code)]
 pub const OBJECT_NAME_MAX_BYTES: usize = 16;

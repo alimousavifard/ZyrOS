@@ -127,7 +127,7 @@ class KernelInitContractTests(unittest.TestCase):
         probed = set(re.findall(r"-zyros_abi::([A-Z]+)", init))
         self.assertEqual(probed, {"EFAULT", "ENOSYS", "EPERM"})
         expected = {"EPERM", "ENOENT", "ECHILD", "EAGAIN",
-                    "ENOMEM", "EINVAL", "EPIPE", "ENOSPC"}
+                    "ENOMEM", "EINVAL", "EPIPE", "ENOSPC", "EBUSY"}
         self.assertEqual(distinguished, expected)
         for name in distinguished | probed:
             self.assertIn(name, abi)
@@ -340,6 +340,10 @@ class SupervisorInitContractTests(unittest.TestCase):
             "REPLY_FORMAT_DONE": "format: done\n",
             "REPLY_FORMAT_REFUSED": "format: refused\n",
             "REPLY_FORMAT_ERROR": "format: error\n",
+            "REPLY_INSTALL_FORMATTED": "install: formatted\n",
+            "REPLY_INSTALL_REFUSED": "install: refused\n",
+            "REPLY_INSTALL_BUSY": "install: busy\n",
+            "REPLY_INSTALL_ERROR": "install: error\n",
             "BANNER": "ZYROS-INIT\n",
             "CONSOLE_OK": "ZYROS-CONSOLE-OK\n",
             "TEMPLATE_PING":
@@ -757,6 +761,39 @@ class FsContractTests(unittest.TestCase):
             "src/execution/unified_guest/production.rs")
         self.assertIn("StoreState::absent()", production)
         self.assertIn("VirtioBlk::absent()", production)
+
+    def test_install_format_contract_across_layers(self):
+        # STO-07: exact consent line (44), ABI v0.21
+        # store op, kernel consent/state gate zero-write,
+        # journal io sequence, init reply surface.
+        operator = read("src/process/operator.rs")
+        self.assertIn("Self::InstallFormat => 44,", operator)
+        self.assertIn("install_suffix(trimmed)", operator)
+        self.assertIn(
+            'b"install INSTALL ZYROS "',
+            operator)
+        init = init_source()
+        self.assertIn("44 => install_format_command(),", init)
+        self.assertIn("sdk::store_install_format(&suffix)", init)
+        abi = abi_consts()
+        self.assertEqual(abi["STORE_INSTALL_FORMAT"], 7)
+        self.assertEqual(
+            (abi["ABI_VERSION_MAJOR"], abi["ABI_VERSION_MINOR"]),
+            (0, 21))
+        syscall = read("src/execution/unified_guest/syscall.rs")
+        self.assertIn("op == STORE_INSTALL_FORMAT", syscall)
+        self.assertIn("check_consent", syscall)
+        self.assertIn("io::start_install_format", syscall)
+        io = read("src/execution/unified_guest/io.rs")
+        for name in ("INSTALL_WRITE_INTENT_A",
+                     "INSTALL_WRITE_COMMITTED_B",
+                     "INSTALL_READBACK_A",
+                     "install-format-bounds"):
+            self.assertIn(name, io)
+        install = read("src/install.rs")
+        for name in ("ZYROSDAT", "classify_format",
+                     "format_generation", "identity-mismatch"):
+            self.assertIn(name, install)
 
 
 class SdkAbiContractTests(unittest.TestCase):

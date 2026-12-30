@@ -45,8 +45,17 @@ fn contain_io_failure(context: &mut UnifiedContext, class: &str, errno: i64) {
         Operation::Writing(append) | Operation::Flushing(append) => append.record.seq,
         // STO-01: format steps carry the fresh record.
         Operation::Erasing { record, .. } | Operation::EraseFlushing { record } => record.seq,
+        Operation::InstallFormat { generation, .. } => *generation,
         Operation::Stopping => context.store.record.seq,
     };
+    if let Operation::InstallFormat { generation, .. } = &op {
+        // STO-07: a contained device failure leaves the
+        // journal intent-classifiable; consent may retry
+        // the same generation. Nothing is committed.
+        context.install_state = crate::install::FormatState::Intent {
+            generation: *generation,
+        };
+    }
     context.store_queue.abandon();
     let mount = context.store.note_io_failure();
     serial::write_str("[RT-STORE-IO-FAIL] class=");
@@ -109,6 +118,7 @@ pub(super) fn check_overdue(context: &mut UnifiedContext) {
     let seq = match context.io.as_ref() {
         Some(Operation::Writing(append) | Operation::Flushing(append)) => append.record.seq,
         Some(Operation::Erasing { record, .. } | Operation::EraseFlushing { record }) => record.seq,
+        Some(Operation::InstallFormat { generation, .. }) => *generation,
         _ => context.store.record.seq,
     };
     context.io_tracker.note_timeout();
@@ -177,6 +187,110 @@ pub(super) enum Operation {
         record: Record,
     },
     Stopping,
+    /// STO-07: journaled data-partition format steps.
+    /// Writes go only to the two header sectors inside
+    /// the ready plan's data partition.
+    InstallFormat {
+        plan: crate::install::Plan,
+        generation: u64,
+        step: u8,
+        // The readback sector lives in the static
+        // install workspace, not in this enum: a
+        // 512-byte variant inflated the by-value
+        // dispatcher context past the bootstrap-stack
+        // headroom gate (STO-07 CI diagnosis).
+    },
+}
+
+pub(super) const INSTALL_WRITE_INTENT_A: u8 = 0;
+pub(super) const INSTALL_FLUSH_INTENT: u8 = 1;
+pub(super) const INSTALL_WRITE_COMMITTED_B: u8 = 2;
+pub(super) const INSTALL_FLUSH_COMMITTED_B: u8 = 3;
+pub(super) const INSTALL_READ_A: u8 = 4;
+pub(super) const INSTALL_READ_B: u8 = 5;
+pub(super) const INSTALL_WRITE_COMMITTED_A: u8 = 6;
+pub(super) const INSTALL_FLUSH_COMMITTED_A: u8 = 7;
+pub(super) const INSTALL_READBACK_A: u8 = 8;
+
+/// STO-07: start a consent-gated journaled format.
+/// The syscall layer has already checked the ready
+/// plan, exact consent suffix and journal state.
+pub(super) fn start_install_format(
+    context: &mut UnifiedContext,
+    id: u64,
+    frame: UserFrame,
+    plan: crate::install::Plan,
+    generation: u64,
+) -> Option<i64> {
+    if id != context.table.workers() + 1 || context.io.is_some() {
+        fail("io-owner", id);
+    }
+    let data = plan.data.expect("ready plan has data");
+    let sector = crate::install::encode_format_header(
+        &plan,
+        crate::install::FormatSlotState::Intent,
+        0,
+        generation,
+    );
+    if !submit(
+        &mut context.store_dev,
+        &mut context.store_queue,
+        BlockOp::Write,
+        data.first_lba,
+        Some(&sector),
+    ) {
+        context.install_state = crate::install::FormatState::Intent { generation };
+        let mount = context.store.note_io_failure();
+        serial::write_str("[INFO] install-format result=error class=submit generation=");
+        serial::write_dec_u64(generation);
+        serial::write_str(" mount=");
+        serial::write_str(mount.as_str());
+        serial::write_str(" store=refused\r\n");
+        record_contained(
+            context,
+            "install-format-submit",
+            crate::unified::RecoveryAction::ReadonlyRecovery,
+            generation,
+        );
+        return Some(EIO);
+    }
+    context.io_tracker.begin(IoClass::StoreWrite, now());
+    context.user_frames[0] = frame;
+    context.io = Some(Operation::InstallFormat {
+        plan,
+        generation,
+        step: INSTALL_WRITE_INTENT_A,
+    });
+    if context.table.block_io(id).is_err() {
+        fail("io-block", id);
+    }
+    None
+}
+
+/// STO-07 readback mismatch: journal is corrupt for
+/// this boot, no further writes, init wakes `-EIO`.
+fn contain_install_readback(context: &mut UnifiedContext, generation: u64) {
+    context.io = None;
+    context.install_state = crate::install::FormatState::Corrupt {
+        reason: "readback-mismatch",
+    };
+    let mount = context.store.note_io_failure();
+    serial::write_str("[INFO] install-format result=error class=readback-mismatch generation=");
+    serial::write_dec_u64(generation);
+    serial::write_str(" mount=");
+    serial::write_str(mount.as_str());
+    serial::write_str(" store=refused\r\n");
+    record_contained(
+        context,
+        "install-format-readback",
+        crate::unified::RecoveryAction::ReadonlyRecovery,
+        generation,
+    );
+    context.user_frames[0].rax = (-EIO) as u64;
+    let id = context.table.workers() + 1;
+    if context.table.complete_io(id).is_err() {
+        fail("io-wake", id);
+    }
 }
 
 /// STO-01: start a confirmed format. Erases slot 0
@@ -353,7 +467,18 @@ pub(super) fn service(context: &mut UnifiedContext) {
         }
         return;
     }
-    match poll(&mut context.store_dev, &mut context.store_queue, None) {
+    // STO-07 read steps own the sector buffer the
+    // completion copies into; every other operation is
+    // write/flush only.
+    let read_out = match &context.io {
+        Some(Operation::InstallFormat { step, .. })
+            if matches!(*step, INSTALL_READ_A | INSTALL_READ_B | INSTALL_READBACK_A) =>
+        {
+            Some(&mut install_workspace().sector)
+        }
+        _ => None,
+    };
+    match poll(&mut context.store_dev, &mut context.store_queue, read_out) {
         Ok(false) => return,
         Err(()) => {
             // REC-01: a failed write/flush leaves
@@ -366,6 +491,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
                 Operation::Flushing(_) => "store-flush-uncertain",
                 Operation::Erasing { .. } => "store-format-erase-failed",
                 Operation::EraseFlushing { .. } => "store-format-flush-uncertain",
+                Operation::InstallFormat { .. } => "install-format-failed",
                 Operation::Stopping => "store-stop-flush-failed",
             };
             contain_io_failure(context, class, EIO);
@@ -373,6 +499,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
         }
         Ok(true) => {}
     }
+    let mut count_flush = true;
     let outcome = match context.io.take().expect("pending I/O") {
         Operation::Erasing { record, slot } => {
             context.io_tracker.complete(now());
@@ -514,6 +641,133 @@ pub(super) fn service(context: &mut UnifiedContext) {
                 }
             }
         }
+        Operation::InstallFormat {
+            plan,
+            generation,
+            step,
+        } => {
+            context.io_tracker.complete(now());
+            let data = plan.data.expect("ready plan has data");
+            // Verify readback steps before advancing:
+            // intent A, then committed B, then final A.
+            let expected = match step {
+                INSTALL_READ_A => Some(crate::install::encode_format_header(
+                    &plan,
+                    crate::install::FormatSlotState::Intent,
+                    0,
+                    generation,
+                )),
+                INSTALL_READ_B => Some(crate::install::encode_format_header(
+                    &plan,
+                    crate::install::FormatSlotState::Committed,
+                    1,
+                    generation,
+                )),
+                INSTALL_READBACK_A => Some(crate::install::encode_format_header(
+                    &plan,
+                    crate::install::FormatSlotState::Committed,
+                    0,
+                    generation,
+                )),
+                _ => None,
+            };
+            if let Some(expected) = expected {
+                if install_workspace().sector != expected {
+                    contain_install_readback(context, generation);
+                    return;
+                }
+            }
+            if step == INSTALL_READBACK_A {
+                context.install_state = crate::install::FormatState::Formatted { generation };
+                context.store.formats += 1;
+                serial::write_str("[INFO] install-format result=formatted generation=");
+                serial::write_dec_u64(generation);
+                serial::write_str(" identity=");
+                serial::write_hex_u64(plan.identity);
+                serial::write_str(" data=p");
+                serial::write_dec_u64(u64::from(data.index));
+                serial::write_str(" readback=ok store=refused\r\n");
+                count_flush = false;
+                0
+            } else {
+                if matches!(
+                    step,
+                    INSTALL_FLUSH_INTENT | INSTALL_FLUSH_COMMITTED_B | INSTALL_FLUSH_COMMITTED_A
+                ) {
+                    context.store.flushes += 1;
+                }
+                if matches!(
+                    step,
+                    INSTALL_WRITE_INTENT_A | INSTALL_WRITE_COMMITTED_B | INSTALL_WRITE_COMMITTED_A
+                ) {
+                    context.store.writes += 1;
+                }
+                let next = step + 1;
+                let (op, lba, write_sector) = match next {
+                    INSTALL_FLUSH_INTENT
+                    | INSTALL_FLUSH_COMMITTED_B
+                    | INSTALL_FLUSH_COMMITTED_A => (BlockOp::Flush, 0, None),
+                    INSTALL_WRITE_COMMITTED_B => (
+                        BlockOp::Write,
+                        data.first_lba + 1,
+                        Some(crate::install::encode_format_header(
+                            &plan,
+                            crate::install::FormatSlotState::Committed,
+                            1,
+                            generation,
+                        )),
+                    ),
+                    INSTALL_READ_A | INSTALL_READBACK_A => (BlockOp::Read, data.first_lba, None),
+                    INSTALL_READ_B => (BlockOp::Read, data.first_lba + 1, None),
+                    INSTALL_WRITE_COMMITTED_A => (
+                        BlockOp::Write,
+                        data.first_lba,
+                        Some(crate::install::encode_format_header(
+                            &plan,
+                            crate::install::FormatSlotState::Committed,
+                            0,
+                            generation,
+                        )),
+                    ),
+                    _ => fail("install-format-step", u64::from(next)),
+                };
+                // Bounds proof at the sink: every write
+                // lands on a header sector strictly
+                // inside the data partition.
+                if op == BlockOp::Write && !(data.first_lba..=data.first_lba + 1).contains(&lba) {
+                    fail("install-format-bounds", lba);
+                }
+                if !submit(
+                    &mut context.store_dev,
+                    &mut context.store_queue,
+                    op,
+                    lba,
+                    write_sector.as_ref(),
+                ) {
+                    context.io = Some(Operation::InstallFormat {
+                        plan,
+                        generation,
+                        step: next,
+                    });
+                    contain_io_failure(context, "install-format-submit", EIO);
+                    return;
+                }
+                context.io_tracker.begin(
+                    if op == BlockOp::Flush {
+                        IoClass::StoreFlush
+                    } else {
+                        IoClass::StoreWrite
+                    },
+                    now(),
+                );
+                context.io = Some(Operation::InstallFormat {
+                    plan,
+                    generation,
+                    step: next,
+                });
+                return;
+            }
+        }
         Operation::Stopping => {
             context.io_tracker.complete(now());
             serial::write_str("[RT-STORE-FLUSH] seq=");
@@ -527,7 +781,9 @@ pub(super) fn service(context: &mut UnifiedContext) {
             0
         }
     };
-    context.store.flushes += 1;
+    if count_flush {
+        context.store.flushes += 1;
+    }
     context.user_frames[0].rax = outcome;
     let id = context.table.workers() + 1;
     if context.table.complete_io(id).is_err() {

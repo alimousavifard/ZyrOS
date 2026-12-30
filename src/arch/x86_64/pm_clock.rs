@@ -96,7 +96,7 @@ impl Clock {
         mut previous: u32,
         read: &mut impl FnMut(Clock) -> u32,
     ) -> Option<Window> {
-        const { assert!(MILLIS == 1 || MILLIS == 4) }
+        const { assert!(MILLIS == 1 || MILLIS == 4 || MILLIS == 16) }
         let mut ticks = 0u32;
         for polls in 1..=MAX_POLLS * MILLIS {
             let end = self.read(read);

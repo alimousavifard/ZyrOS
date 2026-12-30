@@ -10,7 +10,35 @@ accepted only after exact-commit CI passes; see
 
 ## [Unreleased]
 
+### Fixed
+
+- Bootstrap-stack headroom at the unified dispatcher
+  checkpoint (STO-07): the owner CI log showed calibration
+  samples passing and 32104 bytes headroom vs the 32 KiB
+  gate. The install-plan builder and journal sector moved
+  to a registered static install workspace; threshold
+  unchanged, calibration icount narrowing reverted.
+
+- LAPIC calibration robustness (ADR-069 amendment): the
+  isolated calibration profile failed three consecutive
+  hosted CI runs at the STO-07 head while the normal-boot
+  probe passed. Capture now discards a 16 ms warmup window
+  after the load and measures two 16 ms gaps instead of
+  4 ms, at the unchanged 3% rate-interval and 5% bracket
+  requirements; host checkers pin the new minimum gap and
+  poll bound. No retry and no wider bound.
+
 ### Added
+
+- Consent-gated journaled install format candidate
+  (STO-07, ADR-140): boot-time read-only journal
+  classification (none/intent/formatted/corrupt) and the
+  exact `install INSTALL ZYROS <suffix>` operator command
+  (ABI v0.21 `STORE_INSTALL_FORMAT`) writing only the two
+  header sectors inside a ready plan's data partition
+  (intent/flush/committed/readback journal, power-loss
+  states, zero-write refusals). Candidate until
+  exact-commit CI.
 
 - Streamed install-plan inputs candidate (STO-06,
   ADR-139): plan builder fed every validated GPT entry

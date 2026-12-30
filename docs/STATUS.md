@@ -1,3 +1,28 @@
+## Consent-gated journaled install format (STO-07, ADR-140, candidate)
+
+First destructive installer step, bounded to the two header
+sectors inside a ready plan's data partition. Boot classifies
+the journal read-only (`none`/`intent`/`formatted`/`corrupt`);
+only the exact `install INSTALL ZYROS <suffix>` operator line
+(code 44, ABI v0.21 `STORE_INSTALL_FORMAT`) executes:
+intent A, flush, committed B, flush, readback, committed A,
+flush, readback, with write LBAs bounds-checked at the sink.
+Wrong suffix/blocked plan and formatted/corrupt journal refuse
+zero-write; intent completes at its generation after power
+loss; re-format is refused. GPT/ESP/reserved never written,
+general store stays refused, no filesystem or mount yet.
+Dispatcher context 10856 -> 11048 bytes; the plan
+builder and journal sector live in the registered 2704-byte
+install workspace, off the bootstrap stack (owner CI log:
+32104 bytes headroom vs the 32 KiB gate, calibration samples
+passing, so the LAPIC icount narrowing was reverted).
+Acceptance after exact-commit CI; guest proof CI wiring rides
+the pending manual workflow package. The isolated LAPIC
+calibration profile failed three consecutive hosted runs at
+this head while the normal-boot probe passed; ADR-069 was
+amended to a discarded 16 ms warmup plus two 16 ms measured
+gaps at the unchanged 3%/5% requirements.
+
 ## Streamed install-plan inputs (STO-06, ADR-139, candidate)
 
 Install-plan inputs now stream over all 128 GPT entries

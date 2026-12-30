@@ -139,3 +139,4 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [137](ADR-137-esp-boot-file.md) | Read-only EFI/BOOT/BOOTX64.EFI verification inside the partitioned mount; bounded stream, FNV-1a digest, PE check, writes stay refused | Candidate |
 | [138](ADR-138-install-plan.md) | Target identity and dry-run install plan inside the partitioned mount; classed blockers, consent model, no execution | Candidate |
 | [139](ADR-139-streamed-install-plan.md) | Streamed install-plan inputs over all 128 GPT entries, reserved partition class, identity v2, late-ESP tracking | Candidate |
+| [140](ADR-140-install-format.md) | Consent-gated journaled data-partition format inside the partitioned mount; exact consent line, two header sectors, power-loss classification, ABI v0.21 | Candidate |

@@ -1036,7 +1036,7 @@ class CalibrationTests(unittest.TestCase):
     def test_reject_partial_unsafe_or_inconsistent_evidence(self):
         for old, new in (("checksum=valid", "checksum=bad"), ("index=2", "index=1"),
                          ("before=14322", "before=14321"), ("after=2 ", "after=16777216 "),
-                         ("count=5999000", "count=6009000"), ("polls=2", "polls=131073"),
+                         ("count=5999000", "count=6009000"), ("polls=2", "polls=524289"),
                          ("polls=0", "polls=1"), ("min_hz=999773540", "min_hz=999773541"),
                          ("max_hz=1000192970", "max_hz=1000192969"), ("stopped=1", "stopped=0"),
                          ("masked=1", "masked=0"), ("restored=1", "restored=0"),
@@ -1079,7 +1079,7 @@ class PredictionTests(unittest.TestCase):
 
     def test_reject_partial_unsafe_or_outside_prediction(self):
         for old, new in (("index=1", "index=0"), ("before=42968", "before=42967"),
-                         ("count=5999000", "count=4999000"), ("polls=1", "polls=131073"),
+                         ("count=5999000", "count=4999000"), ("polls=1", "polls=524289"),
                          ("polls=0", "polls=1"), ("observed=4001000", "observed=4001001"),
                          ("pred_min=3999322", "pred_min=3999323"),
                          ("pred_max=4002679", "pred_max=4002678"),
@@ -1136,7 +1136,7 @@ class ExpiryTests(unittest.TestCase):
                          ("count=100", "count=0"), ("index=1 before=32232 count=0",
                          "index=1 before=32232 count=1"),
                          ("index=2 before=35814 count=0", "index=2 before=35814 count=1"),
-                         ("polls=3 count_writes", "polls=131073 count_writes"),
+                         ("polls=3 count_writes", "polls=524289 count_writes"),
                          ("elapsed_min_pm=3577", "elapsed_min_pm=3578"),
                          ("elapsed_max_pm=3587", "elapsed_max_pm=3588"),
                          ("pred_min_pm=3578 pred_max_pm=3580 polls", "pred_min_pm=3579 pred_max_pm=3580 polls"),
@@ -1284,7 +1284,7 @@ class DeliveryTests(unittest.TestCase):
                          ("initial=999900 before", "initial=999901 before"),
                          ("elapsed_max_pm=3580", "elapsed_max_pm=3577"),
                          ("elapsed_min_pm=3575", "elapsed_min_pm=3581"),
-                         ("polls=3577", "polls=131073"),
+                         ("polls=3577", "polls=524289"),
                          ("count_writes=4", "count_writes=3"),
                          ("lvtt_writes=3", "lvtt_writes=2"),
                          ("stopped=1", "stopped=0"), ("restored=1", "restored=0")):
