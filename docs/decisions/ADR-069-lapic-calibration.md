@@ -51,7 +51,13 @@ a bracket. Amendment (2026-12-30): discard one 16 ms warmup
 window after the load, then measure two 16 ms gaps. The 3%
 interval and 5% bracket requirements are unchanged, so the
 evidence is strictly longer observation at the same precision,
-not a wider bound and not a retry. Report the observed count
+not a wider bound and not a retry. That alone did not pass on
+the hosted runner, so the isolated calibration and prediction
+profiles also run under QEMU instruction time
+(`-icount shift=5,align=off,sleep=off`, as the expiry proof
+already did): the claim is then a rate bound under deterministic
+virtual time in the isolated image, while the normal-boot probe
+continues to measure the wall-clock ratio in the warm image. Report the observed count
 rate at the unchanged divider. Do not infer a CPU or bus frequency.
 
 This bounds quantization and sampling delay under a common stable

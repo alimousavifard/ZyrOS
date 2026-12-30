@@ -7,11 +7,25 @@ cd "$(dirname "$0")/.."
 ISO="${QEMU_TEST_ISO:-build/zyros.iso}"
 TIMEOUT_SECONDS="${QEMU_TEST_TIMEOUT_SECONDS:-30}"
 LOG_PREFIX="${QEMU_TEST_LOG_PREFIX:-qemu}"
-# Only the isolated masked-expiry proof can opt into instruction time.
+# Only isolated masked-timer proofs can opt into instruction time.
 # Other guests retain their normal clock and interrupt-delivery conditions.
+# The isolated calibration and prediction profiles default to
+# instruction time: on hosted TCG runners the wall-clock PM/LAPIC
+# ratio in the cold isolated image rejected consistently (PR #91)
+# while the same probe in the warm normal-boot image passed, even
+# after lengthening the measured windows to 16 ms. Instruction
+# time makes the virtual-clock ratio deterministic; the rate
+# interval and bracket requirements are unchanged.
 CLOCK_ARGS=()
 case "${QEMU_EXPIRY_CLOCK:-default}" in
-  default) ;;
+  default)
+    case "$LOG_PREFIX" in
+      qemu-lapic-calibration|qemu-lapic-prediction)
+        CLOCK_ARGS=(-icount shift=5,align=off,sleep=off)
+        echo "[QEMU] $LOG_PREFIX uses instruction time (32 ns/instruction)"
+        ;;
+    esac
+    ;;
   icount)
     if [[ "$LOG_PREFIX" != qemu-lapic-expiry ]]; then
       echo "Instruction time requires the isolated LAPIC expiry profile" >&2
