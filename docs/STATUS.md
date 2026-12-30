@@ -1,14 +1,3 @@
-## Local PS/2 keyboard (candidate)
-
-Opt-in `ZYROS_SCENARIO=keyboard` build: single PS/2 operator input
-source on q35, COM1 output-only, serial remains the default. Read-only
-status/data port access with a bounded per-pass budget, fail-closed
-decode that invalidates damaged edits instead of submitting shortened
-commands, and recorded input provenance. Anyone controlling the local
-keyboard has full operator rights; no authentication, USB or physical
-hardware claim. Local guest proof covers present and absent i8042.
-Acceptance requires the keyboard guest proof in exact-commit CI.
-
 ## SEC-01 — Fabric/network security (ADR-132, proposed)
 
 External-review fixes: Fabric wire v2 signs
@@ -71,6 +60,17 @@ quota 17 -> 20); ELF memory quota raised
 DNS caching/CNAME/EDNS, no IPv6. Acceptance after
 exact-commit CI; CI wiring of the guest proof
 needs the manual workflow package.
+
+## Local PS/2 keyboard (candidate)
+
+Opt-in `ZYROS_SCENARIO=keyboard` build: single PS/2 operator input
+source on q35, COM1 output-only, serial remains the default. Read-only
+status/data port access with a bounded per-pass budget, fail-closed
+decode that invalidates damaged edits instead of submitting shortened
+commands, and recorded input provenance. Anyone controlling the local
+keyboard has full operator rights; no authentication, USB or physical
+hardware claim. Local guest proof covers present and absent i8042.
+Acceptance requires the keyboard guest proof in exact-commit CI.
 
 ## NET-02 — bounded TCP in netsvc (ADR-129, accepted `b496d6f`)
 

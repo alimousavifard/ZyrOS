@@ -12,10 +12,10 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [DEVICE_MODEL.md](DEVICE_MODEL.md) | Proposed Node/Device identity, inventory, capability and state contract |
 | [STATUS.md](STATUS.md) | Exact current implementation and validation status |
 | [PROJECT_COMPLETION.md](PROJECT_COMPLETION.md) | Workstream-based completion assessment and remaining release gates |
-| [LOCAL_KEYBOARD.md](LOCAL_KEYBOARD.md) | Opt-in q35 PS/2 operator keyboard contract and test |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Product planes, subsystem boundaries, RHELMA relationship |
 | [ARCHITECTURE_DEBT.md](ARCHITECTURE_DEBT.md) | Kernel debt register, migration order and regression gates |
 | [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) | Cross-cutting resource-budget contracts, pressure/recovery, fairness, adaptive control, measurement and security guardrails |
+| [LOCAL_KEYBOARD.md](LOCAL_KEYBOARD.md) | Opt-in q35 PS/2 operator keyboard contract and test |
 | [RESOURCE_WORKSPACE_INVENTORY.md](RESOURCE_WORKSPACE_INVENTORY.md) | Static Kernel workspace inventory, capacity accounting and optimization review candidates |
 | [RESOURCE_CROSS_PROFILE_WORKSPACES.md](RESOURCE_CROSS_PROFILE_WORKSPACES.md) | Cross-profile runtime workspace observations with explicit snapshot/requirement semantics |
 | [RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md](RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md) | Physical memory-map, reservation, PMM, HHDM, page-table and Buddy accounting baseline |

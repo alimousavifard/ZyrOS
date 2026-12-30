@@ -12,12 +12,6 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
-- Local PS/2 keyboard candidate: opt-in q35 operator input
-  (`ZYROS_SCENARIO=keyboard`) with bounded read-only port
-  polling, fail-closed line editing and provenance counters;
-  serial stays the default. Candidate until the keyboard
-  guest proof runs in exact-commit CI.
-
 - SEC-01 Fabric/network security (ADR-132):
   Fabric wire v2 (recipient+session in the signed
   header), challenge-response session
@@ -52,6 +46,18 @@ accepted only after exact-commit CI passes; see
   as DHCP+DNS server. ELF memory quota raised
   32 -> 40 KiB for the grown netsvc image.
   No ABI change.
+nges to ZyrOS are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
+[Semantic Versioning](https://semver.org/) as defined in
+[docs/RELEASE_POLICY.md](docs/RELEASE_POLICY.md). A milestone is recorded as
+accepted only after exact-commit CI passes; see
+[docs/STATUS.md](docs/STATUS.md) for the full evidence record and
+[docs/decisions/](docs/decisions/README.md) for architecture decisions.
+
+## [Unreleased]
+
+### Added
+
 - NET-02 bounded TCP (ADR-129, accepted
   `b496d6f`): operator `tcp`
   echo listen window (port 7779, at most 1024
