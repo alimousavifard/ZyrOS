@@ -50,11 +50,227 @@ enum EspOutcome {
         partition_index: u16,
         cluster_sectors: u16,
         report: crate::fat::RootReport,
+        boot: BootOutcome,
     },
     Invalid {
         partition_index: u16,
         error: crate::fat::FatError,
     },
+}
+
+/// STO-04 (ADR-137): fixed-path bootloader verification
+/// outcome. The FNV-1a digest is integrity evidence for
+/// the boot record, not authenticity; writes stay
+/// refused either way.
+#[cfg(zyros_runtime)]
+#[derive(Clone, Copy)]
+enum BootOutcome {
+    Valid {
+        size: u32,
+        digest: u64,
+        pe: crate::fat::PeInfo,
+    },
+    Invalid(crate::fat::FatError),
+}
+
+#[cfg(zyros_runtime)]
+fn esp_read(
+    dev: &mut VirtioBlk,
+    queue: &mut crate::storage::RequestQueue,
+    lba: u64,
+    sector: &mut [u8; crate::storage::SECTOR_BYTES],
+) -> bool {
+    store_execute(
+        dev,
+        queue,
+        crate::storage::BlockOp::Read,
+        lba,
+        None,
+        Some(sector),
+    )
+}
+
+/// Read and classify the FAT entry for `cluster`.
+#[cfg(zyros_runtime)]
+#[inline(never)]
+fn esp_chain_step(
+    dev: &mut VirtioBlk,
+    queue: &mut crate::storage::RequestQueue,
+    esp_first_lba: u64,
+    fat: &crate::fat::Fat32,
+    cluster: u32,
+    visited: &[u32],
+    sector: &mut [u8; crate::storage::SECTOR_BYTES],
+) -> Result<crate::fat::ChainStep, crate::fat::FatError> {
+    let (fat_sector, entry_offset) = fat.fat_entry_location(cluster);
+    if !esp_read(dev, queue, esp_first_lba + fat_sector, sector) {
+        return Err(crate::fat::FatError::Truncated);
+    }
+    let raw = u32::from_le_bytes([
+        sector[entry_offset],
+        sector[entry_offset + 1],
+        sector[entry_offset + 2],
+        sector[entry_offset + 3],
+    ]);
+    crate::fat::chain_step(fat, raw, visited)
+}
+
+/// Bounded single-name lookup inside one directory
+/// chain (STO-04). Loop detection via the visited set;
+/// chain end without a match is `NotFound`.
+#[cfg(zyros_runtime)]
+#[inline(never)]
+fn esp_lookup(
+    dev: &mut VirtioBlk,
+    queue: &mut crate::storage::RequestQueue,
+    esp_first_lba: u64,
+    fat: &crate::fat::Fat32,
+    start_cluster: u32,
+    target: &[u8; 11],
+    sector: &mut [u8; crate::storage::SECTOR_BYTES],
+) -> Result<crate::fat::DirEntryInfo, crate::fat::FatError> {
+    if !fat.valid_cluster(start_cluster) {
+        return Err(crate::fat::FatError::EntryCluster);
+    }
+    let mut lookup = crate::fat::DirLookup::new(*fat, target);
+    let mut visited = [0u32; crate::fat::MAX_DIR_CLUSTERS];
+    let mut visited_len = 0usize;
+    let mut cluster = start_cluster;
+    loop {
+        if visited_len == crate::fat::MAX_DIR_CLUSTERS {
+            return Err(crate::fat::FatError::Truncated);
+        }
+        visited[visited_len] = cluster;
+        visited_len += 1;
+        let first_sector = esp_first_lba + fat.cluster_sector(cluster);
+        for offset in 0..u64::from(fat.cluster_sectors) {
+            if !esp_read(dev, queue, first_sector + offset, sector) {
+                return Err(crate::fat::FatError::Truncated);
+            }
+            if let Some(entry) = lookup.feed(sector)? {
+                return Ok(entry);
+            }
+        }
+        match esp_chain_step(
+            dev,
+            queue,
+            esp_first_lba,
+            fat,
+            cluster,
+            &visited[..visited_len],
+            sector,
+        )? {
+            crate::fat::ChainStep::End => return Err(crate::fat::FatError::NotFound),
+            crate::fat::ChainStep::Next(next) => cluster = next,
+        }
+    }
+}
+
+/// STO-04: resolve `EFI/BOOT/BOOTX64.EFI`, stream it
+/// read-only under the model plan (exact chain length,
+/// terminal EOC), digest it, and validate the PE header.
+/// Every failure is a classed record; nothing is written.
+#[cfg(zyros_runtime)]
+#[inline(never)]
+fn inspect_boot_file(
+    dev: &mut VirtioBlk,
+    queue: &mut crate::storage::RequestQueue,
+    esp_first_lba: u64,
+    fat: &crate::fat::Fat32,
+    sector: &mut [u8; crate::storage::SECTOR_BYTES],
+) -> BootOutcome {
+    let invalid = BootOutcome::Invalid;
+    let efi = match esp_lookup(
+        dev,
+        queue,
+        esp_first_lba,
+        fat,
+        fat.root_cluster,
+        crate::fat::BOOT_DIR_EFI,
+        sector,
+    ) {
+        Ok(entry) if entry.is_dir => entry,
+        Ok(_) => return invalid(crate::fat::FatError::NotDir),
+        Err(error) => return invalid(error),
+    };
+    let boot = match esp_lookup(
+        dev,
+        queue,
+        esp_first_lba,
+        fat,
+        efi.first_cluster,
+        crate::fat::BOOT_DIR_BOOT,
+        sector,
+    ) {
+        Ok(entry) if entry.is_dir => entry,
+        Ok(_) => return invalid(crate::fat::FatError::NotDir),
+        Err(error) => return invalid(error),
+    };
+    let file = match esp_lookup(
+        dev,
+        queue,
+        esp_first_lba,
+        fat,
+        boot.first_cluster,
+        crate::fat::BOOT_FILE_NAME,
+        sector,
+    ) {
+        Ok(entry) => entry,
+        Err(error) => return invalid(error),
+    };
+    let plan = match crate::fat::plan_boot_file(fat, &file) {
+        Ok(plan) => plan,
+        Err(error) => return invalid(error),
+    };
+    let mut digest = crate::fat::Fnv1a64::new();
+    let mut header = [0u8; crate::fat::PE_HEADER_BYTES];
+    let mut header_len = 0usize;
+    let mut remaining = u64::from(plan.size);
+    let mut cluster = plan.first_cluster;
+    for index in 0..plan.needed_clusters {
+        let first_sector = esp_first_lba + fat.cluster_sector(cluster);
+        for offset in 0..u64::from(fat.cluster_sectors) {
+            if remaining == 0 {
+                break;
+            }
+            if !esp_read(dev, queue, first_sector + offset, sector) {
+                return invalid(crate::fat::FatError::Truncated);
+            }
+            let take = remaining.min(crate::storage::SECTOR_BYTES as u64) as usize;
+            digest.update(&sector[..take]);
+            if header_len < header.len() {
+                let copy = take.min(header.len() - header_len);
+                header[header_len..header_len + copy].copy_from_slice(&sector[..copy]);
+                header_len += copy;
+            }
+            remaining -= take as u64;
+        }
+        // No visited set for the file chain: the exact
+        // needed-cluster count plus terminal EOC below
+        // excludes accepted loops (see fat::BootFilePlan).
+        match esp_chain_step(dev, queue, esp_first_lba, fat, cluster, &[], sector) {
+            Ok(crate::fat::ChainStep::Next(next)) => {
+                if index + 1 == plan.needed_clusters {
+                    return invalid(crate::fat::FatError::ChainExtra);
+                }
+                cluster = next;
+            }
+            Ok(crate::fat::ChainStep::End) => {
+                if index + 1 != plan.needed_clusters {
+                    return invalid(crate::fat::FatError::Truncated);
+                }
+            }
+            Err(error) => return invalid(error),
+        }
+    }
+    match crate::fat::parse_pe(&header, plan.size) {
+        Ok(pe) => BootOutcome::Valid {
+            size: plan.size,
+            digest: digest.finish(),
+            pe,
+        },
+        Err(error) => invalid(error),
+    }
 }
 
 /// Read-only ESP inspection: BPB, then the root cluster
@@ -158,10 +374,12 @@ fn inspect_esp(
             Err(error) => return invalid(error),
         }
     }
+    let boot = inspect_boot_file(dev, queue, esp.first_lba, &fat, sector);
     EspOutcome::Valid {
         partition_index: esp.index,
         cluster_sectors: fat.cluster_sectors,
         report: scanner.report,
+        boot,
     }
 }
 
@@ -727,6 +945,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             partition_index,
             cluster_sectors,
             report,
+            boot,
         } => {
             serial::write_str("[INFO] ESP p");
             serial::write_dec_u64(u64::from(partition_index));
@@ -748,6 +967,24 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                 serial::write_dec_u64(u64::from(entry.size));
             }
             serial::write_str(" store=refused\r\n");
+            // STO-04: bounded bootloader verification
+            // record. Digest is integrity evidence only.
+            match boot {
+                BootOutcome::Valid { size, digest, pe } => {
+                    serial::write_str("[INFO] ESP boot EFI/BOOT/BOOTX64.EFI size=");
+                    serial::write_dec_u64(u64::from(size));
+                    serial::write_str(" fnv1a64=");
+                    serial::write_hex_u64(digest);
+                    serial::write_str(" pe=ok machine=x86_64 subsystem=efi-app sections=");
+                    serial::write_dec_u64(u64::from(pe.sections));
+                    serial::write_str(" store=refused\r\n");
+                }
+                BootOutcome::Invalid(error) => {
+                    serial::write_str("[INFO] ESP boot invalid class=");
+                    serial::write_str(error.as_str());
+                    serial::write_str(" store=refused\r\n");
+                }
+            }
         }
         EspOutcome::Invalid {
             partition_index,

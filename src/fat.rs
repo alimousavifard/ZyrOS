@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! STO-03 (ADR-136): bounded, read-only FAT32 inspection
 //! model for the EFI System Partition found by STO-02.
+//! STO-04 (ADR-137) adds the fixed-path bootloader lookup
+//! (`EFI/BOOT/BOOTX64.EFI`), a bounded streaming file
+//! plan with an FNV-1a digest, and PE/COFF header
+//! validation. The digest is integrity evidence only,
+//! never cryptographic authenticity or Secure Boot.
 //!
 //! Pure, allocation-free and standalone via
 //! `rustc --test src/fat.rs`, like the GPT model. The
@@ -20,6 +25,16 @@ pub const MAX_REPORTED: usize = 4;
 pub const MAX_ROOT_CLUSTERS: usize = 64;
 /// Largest cluster size inspected, in sectors (32 KiB).
 pub const MAX_CLUSTER_SECTORS: u16 = 64;
+/// Directory cluster chain bound for one path lookup.
+pub const MAX_DIR_CLUSTERS: usize = 64;
+/// Largest bootloader file inspected (16 MiB).
+pub const MAX_BOOT_FILE_BYTES: u32 = 16 * 1024 * 1024;
+/// Header bytes captured for PE validation.
+pub const PE_HEADER_BYTES: usize = 1024;
+/// Fixed 8.3 path components for the x64 fallback loader.
+pub const BOOT_DIR_EFI: &[u8; 11] = b"EFI        ";
+pub const BOOT_DIR_BOOT: &[u8; 11] = b"BOOT       ";
+pub const BOOT_FILE_NAME: &[u8; 11] = b"BOOTX64 EFI";
 
 const FAT32_EOC: u32 = 0x0fff_fff8;
 const FAT32_BAD: u32 = 0x0fff_fff7;
@@ -52,6 +67,19 @@ pub enum FatError {
     ChainRange,
     ChainLoop,
     Truncated,
+    NotFound,
+    NotDir,
+    NotFile,
+    TooLarge,
+    ChainExtra,
+    BadPeMagic,
+    BadPeOffset,
+    BadPeSignature,
+    BadPeMachine,
+    BadPeSections,
+    BadPeOptional,
+    BadPeSubsystem,
+    BadPeImage,
 }
 
 impl FatError {
@@ -80,6 +108,19 @@ impl FatError {
             Self::ChainRange => "chain-range",
             Self::ChainLoop => "chain-loop",
             Self::Truncated => "truncated",
+            Self::NotFound => "not-found",
+            Self::NotDir => "not-dir",
+            Self::NotFile => "not-file",
+            Self::TooLarge => "too-large",
+            Self::ChainExtra => "chain-extra",
+            Self::BadPeMagic => "bad-pe-magic",
+            Self::BadPeOffset => "bad-pe-offset",
+            Self::BadPeSignature => "bad-pe-signature",
+            Self::BadPeMachine => "bad-pe-machine",
+            Self::BadPeSections => "bad-pe-sections",
+            Self::BadPeOptional => "bad-pe-optional",
+            Self::BadPeSubsystem => "bad-pe-subsystem",
+            Self::BadPeImage => "bad-pe-image",
         }
     }
 }
@@ -407,6 +448,201 @@ impl RootScanner {
     }
 }
 
+/// One directory entry found by a fixed-path lookup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirEntryInfo {
+    pub is_dir: bool,
+    pub first_cluster: u32,
+    pub size: u32,
+}
+
+/// Case-insensitive ASCII compare of raw 8.3 names.
+fn name_matches(raw: &[u8], target: &[u8; 11]) -> bool {
+    raw.len() == 11
+        && raw
+            .iter()
+            .zip(target.iter())
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
+/// Streaming single-name directory lookup: feed sectors
+/// in chain order. Returns `Ok(Some(entry))` on match,
+/// `Ok(None)` to continue, and the end-of-directory
+/// marker yields `Err(NotFound)`. LFN, deleted, volume
+/// label and dot entries are skipped, never decoded.
+pub struct DirLookup {
+    fat: Fat32,
+    target: [u8; 11],
+}
+
+impl DirLookup {
+    pub const fn new(fat: Fat32, target: &[u8; 11]) -> Self {
+        Self {
+            fat,
+            target: *target,
+        }
+    }
+
+    pub fn feed(&mut self, sector: &[u8; SECTOR_BYTES]) -> Result<Option<DirEntryInfo>, FatError> {
+        for entry in sector.as_chunks::<32>().0 {
+            match entry[0] {
+                0x00 => return Err(FatError::NotFound),
+                0xe5 => continue,
+                _ => {}
+            }
+            let attr = entry[11];
+            if attr == 0x0f || attr & 0x08 != 0 {
+                continue;
+            }
+            // Dot entries (`.` / `..`) are navigation
+            // metadata, never path components here.
+            if entry[0] == b'.' {
+                continue;
+            }
+            if !name_matches(&entry[0..11], &self.target) {
+                continue;
+            }
+            let first_cluster =
+                (u32::from(read_u16(entry, 20)) << 16) | u32::from(read_u16(entry, 26));
+            if first_cluster != 0 && !self.fat.valid_cluster(first_cluster) {
+                return Err(FatError::EntryCluster);
+            }
+            return Ok(Some(DirEntryInfo {
+                is_dir: attr & 0x10 != 0,
+                first_cluster,
+                size: read_u32(entry, 28),
+            }));
+        }
+        Ok(None)
+    }
+}
+
+/// Bounded streaming plan for the bootloader file. The
+/// chain must cover exactly `needed_clusters` clusters
+/// and end with EOC on the last one: a shorter chain is
+/// `Truncated`, a longer one is `ChainExtra`. Exactness
+/// also excludes accepted loops, because a revisited
+/// cluster repeats its successor forever and can never
+/// reach the required terminal EOC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootFilePlan {
+    pub size: u32,
+    pub first_cluster: u32,
+    pub needed_clusters: u64,
+}
+
+pub fn plan_boot_file(fat: &Fat32, entry: &DirEntryInfo) -> Result<BootFilePlan, FatError> {
+    if entry.is_dir {
+        return Err(FatError::NotFile);
+    }
+    if entry.size == 0 {
+        return Err(FatError::BadPeMagic);
+    }
+    if entry.size > MAX_BOOT_FILE_BYTES {
+        return Err(FatError::TooLarge);
+    }
+    if !fat.valid_cluster(entry.first_cluster) {
+        return Err(FatError::EntryCluster);
+    }
+    let cluster_bytes = u64::from(fat.cluster_sectors) * SECTOR_BYTES as u64;
+    let needed_clusters = u64::from(entry.size).div_ceil(cluster_bytes);
+    Ok(BootFilePlan {
+        size: entry.size,
+        first_cluster: entry.first_cluster,
+        needed_clusters,
+    })
+}
+
+/// FNV-1a 64-bit streaming digest. Integrity evidence
+/// for the boot record only; not a signature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fnv1a64(u64);
+
+impl Fnv1a64 {
+    pub const fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    pub fn update(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 ^= u64::from(byte);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    pub const fn finish(self) -> u64 {
+        self.0
+    }
+}
+
+impl Default for Fnv1a64 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Validated PE/COFF facts for the boot record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeInfo {
+    pub machine: u16,
+    pub subsystem: u16,
+    pub sections: u16,
+    pub size_of_image: u32,
+}
+
+/// Validate a PE32+ EFI application header from the
+/// first `PE_HEADER_BYTES` captured bytes. `file_size`
+/// is the directory size; every offset must lie inside
+/// both the capture and the file.
+pub fn parse_pe(header: &[u8], file_size: u32) -> Result<PeInfo, FatError> {
+    let available = header.len().min(file_size as usize);
+    if available < 64 || &header[0..2] != b"MZ" {
+        return Err(FatError::BadPeMagic);
+    }
+    let pe_offset = read_u32(header, 0x3c) as usize;
+    // COFF header is 20 bytes after the 4-byte signature;
+    // the optional header must start inside the capture.
+    if pe_offset < 64 || pe_offset.checked_add(24).is_none_or(|end| end > available) {
+        return Err(FatError::BadPeOffset);
+    }
+    if &header[pe_offset..pe_offset + 4] != b"PE\0\0" {
+        return Err(FatError::BadPeSignature);
+    }
+    let coff = pe_offset + 4;
+    let machine = read_u16(header, coff);
+    if machine != 0x8664 {
+        return Err(FatError::BadPeMachine);
+    }
+    let sections = read_u16(header, coff + 2);
+    if sections == 0 || sections > 96 {
+        return Err(FatError::BadPeSections);
+    }
+    let optional_size = usize::from(read_u16(header, coff + 16));
+    let optional = coff + 20;
+    // PE32+ optional header: subsystem at +68,
+    // size_of_image at +56; require the standard span.
+    if optional_size < 112
+        || optional.checked_add(112).is_none_or(|end| end > available)
+        || read_u16(header, optional) != 0x20b
+    {
+        return Err(FatError::BadPeOptional);
+    }
+    let size_of_image = read_u32(header, optional + 56);
+    if size_of_image == 0 || size_of_image > 1024 * 1024 * 1024 || size_of_image % 4096 != 0 {
+        return Err(FatError::BadPeImage);
+    }
+    let subsystem = read_u16(header, optional + 68);
+    if subsystem != 10 {
+        return Err(FatError::BadPeSubsystem);
+    }
+    Ok(PeInfo {
+        machine,
+        subsystem,
+        sections,
+        size_of_image,
+    })
+}
+
 fn sanitise(byte: u8) -> u8 {
     if (0x21..=0x7e).contains(&byte) {
         byte
@@ -583,5 +819,119 @@ mod tests {
         sector[0..32].copy_from_slice(&dir_entry(b"BAD     BIN", 0x20, 999_999, 1));
         let mut scanner = RootScanner::new(fat);
         assert_eq!(scanner.feed(&sector), Err(FatError::EntryCluster));
+    }
+
+    #[test]
+    fn dir_lookup_skips_and_matches_case_insensitively() {
+        let fat = parse_bpb(&bpb(), PARTITION_SECTORS).unwrap();
+        let mut sector = [0u8; SECTOR_BYTES];
+        sector[0..32].copy_from_slice(&dir_entry(b".          ", 0x10, 3, 0));
+        sector[32..64].copy_from_slice(&dir_entry(b"..         ", 0x10, 2, 0));
+        let mut deleted = dir_entry(b"BOOT       ", 0x10, 9, 0);
+        deleted[0] = 0xe5;
+        sector[64..96].copy_from_slice(&deleted);
+        sector[96..128].copy_from_slice(&dir_entry(
+            b"\x41\x00B\x00O\x00O\x00T\x00\x00",
+            0x0f,
+            0,
+            0,
+        ));
+        sector[128..160].copy_from_slice(&dir_entry(b"boot       ", 0x10, 7, 0));
+        let mut lookup = DirLookup::new(fat, BOOT_DIR_BOOT);
+        assert_eq!(
+            lookup.feed(&sector),
+            Ok(Some(DirEntryInfo {
+                is_dir: true,
+                first_cluster: 7,
+                size: 0
+            }))
+        );
+        let mut lookup = DirLookup::new(fat, BOOT_FILE_NAME);
+        assert_eq!(lookup.feed(&sector), Err(FatError::NotFound));
+    }
+
+    #[test]
+    fn boot_file_plan_bounds() {
+        let fat = parse_bpb(&bpb(), PARTITION_SECTORS).unwrap();
+        let file = DirEntryInfo {
+            is_dir: false,
+            first_cluster: 4,
+            size: 1234,
+        };
+        assert_eq!(plan_boot_file(&fat, &file).unwrap().needed_clusters, 3);
+        let dir = DirEntryInfo {
+            is_dir: true,
+            ..file
+        };
+        assert_eq!(plan_boot_file(&fat, &dir), Err(FatError::NotFile));
+        let huge = DirEntryInfo {
+            size: MAX_BOOT_FILE_BYTES + 1,
+            ..file
+        };
+        assert_eq!(plan_boot_file(&fat, &huge), Err(FatError::TooLarge));
+        let empty = DirEntryInfo { size: 0, ..file };
+        assert_eq!(plan_boot_file(&fat, &empty), Err(FatError::BadPeMagic));
+        let stray = DirEntryInfo {
+            first_cluster: 999_999,
+            ..file
+        };
+        assert_eq!(plan_boot_file(&fat, &stray), Err(FatError::EntryCluster));
+    }
+
+    #[test]
+    fn fnv1a64_known_vectors() {
+        let mut digest = Fnv1a64::new();
+        assert_eq!(digest.finish(), 0xcbf2_9ce4_8422_2325);
+        digest.update(b"a");
+        assert_eq!(digest.finish(), 0xaf63_dc4c_8601_ec8c);
+        let mut digest = Fnv1a64::new();
+        digest.update(b"foobar");
+        assert_eq!(digest.finish(), 0x8594_4171_f739_67e8);
+    }
+
+    fn pe_header() -> [u8; PE_HEADER_BYTES] {
+        let mut header = [0u8; PE_HEADER_BYTES];
+        header[0..2].copy_from_slice(b"MZ");
+        header[0x3c..0x40].copy_from_slice(&128u32.to_le_bytes());
+        header[128..132].copy_from_slice(b"PE\0\0");
+        header[132..134].copy_from_slice(&0x8664u16.to_le_bytes());
+        header[134..136].copy_from_slice(&2u16.to_le_bytes());
+        header[148..150].copy_from_slice(&240u16.to_le_bytes());
+        header[152..154].copy_from_slice(&0x20bu16.to_le_bytes());
+        header[152 + 56..152 + 60].copy_from_slice(&8192u32.to_le_bytes());
+        header[152 + 68..152 + 70].copy_from_slice(&10u16.to_le_bytes());
+        header
+    }
+
+    #[test]
+    fn pe_validation_and_classed_rejections() {
+        let header = pe_header();
+        let info = parse_pe(&header, 4096).unwrap();
+        assert_eq!(info.machine, 0x8664);
+        assert_eq!(info.subsystem, 10);
+        assert_eq!(info.sections, 2);
+        let mut bad = pe_header();
+        bad[0] = 0;
+        assert_eq!(parse_pe(&bad, 4096), Err(FatError::BadPeMagic));
+        let mut bad = pe_header();
+        bad[0x3c..0x40].copy_from_slice(&4096u32.to_le_bytes());
+        assert_eq!(parse_pe(&bad, 4096), Err(FatError::BadPeOffset));
+        let mut bad = pe_header();
+        bad[128] = 0;
+        assert_eq!(parse_pe(&bad, 4096), Err(FatError::BadPeSignature));
+        let mut bad = pe_header();
+        bad[132..134].copy_from_slice(&0x14cu16.to_le_bytes());
+        assert_eq!(parse_pe(&bad, 4096), Err(FatError::BadPeMachine));
+        let mut bad = pe_header();
+        bad[152..154].copy_from_slice(&0x10bu16.to_le_bytes());
+        assert_eq!(parse_pe(&bad, 4096), Err(FatError::BadPeOptional));
+        let mut bad = pe_header();
+        bad[152 + 68..152 + 70].copy_from_slice(&3u16.to_le_bytes());
+        assert_eq!(parse_pe(&bad, 4096), Err(FatError::BadPeSubsystem));
+        let mut bad = pe_header();
+        bad[152 + 56..152 + 60].copy_from_slice(&8191u32.to_le_bytes());
+        assert_eq!(parse_pe(&bad, 4096), Err(FatError::BadPeImage));
+        // Header truncated by a short file.
+        assert_eq!(parse_pe(&header, 200), Err(FatError::BadPeOptional));
     }
 }

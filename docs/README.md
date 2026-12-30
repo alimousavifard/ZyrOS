@@ -18,6 +18,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [LOCAL_KEYBOARD.md](LOCAL_KEYBOARD.md) | Opt-in q35 PS/2 operator keyboard contract and test |
 | [GPT_PARTITION_DISCOVERY.md](GPT_PARTITION_DISCOVERY.md) | Read-only GPT discovery and partitioned-disk store refusal |
 | [ESP_FAT_INSPECTION.md](ESP_FAT_INSPECTION.md) | Read-only FAT32 ESP inspection and bounded root listing |
+| [ESP_BOOT_FILE.md](ESP_BOOT_FILE.md) | Read-only EFI/BOOT/BOOTX64.EFI verification: bounded stream, FNV-1a digest, PE check |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Product planes, subsystem boundaries, RHELMA relationship |
 | [ARCHITECTURE_DEBT.md](ARCHITECTURE_DEBT.md) | Kernel debt register, migration order and regression gates |
 | [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) | Cross-cutting resource-budget contracts, pressure/recovery, fairness, adaptive control, measurement and security guardrails |
