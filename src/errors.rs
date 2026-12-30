@@ -231,6 +231,7 @@ mod tests {
             ("net-deliver", ErrorDomain::Device),
             ("net-dma-claim", ErrorDomain::Device),
             ("apic-alias", ErrorDomain::Device),
+            ("apic-firmware-timer", ErrorDomain::Device),
             ("store-write-failed", ErrorDomain::Storage),
             ("store-flush-uncertain", ErrorDomain::Storage),
             ("store-write-timeout", ErrorDomain::Storage),

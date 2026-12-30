@@ -34,6 +34,8 @@
 //! identities, classification sum, preemption floors and
 //! sleep lower bounds. No elapsed-time bound is asserted.
 
+mod firmware_timer;
+
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -77,6 +79,7 @@ const PRESENT: u64 = 1 << 0;
 const WRITABLE: u64 = 1 << 1;
 const NX_BIT: u64 = 1 << 63;
 const TABLE_ENTRY_FLAGS: u64 = PRESENT | WRITABLE | NX_BIT;
+
 const MASKED: u32 = 1 << 16;
 const PERIODIC: u32 = 1 << 17;
 const STAGED: u32 = MASKED | PERIODIC | 0x40;
@@ -396,8 +399,28 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
 
     // Calibration + baseline audit, IF=0 (WP06-10/12 rules via
     // the proven probes; LVTT stays masked throughout).
-    let initial_timer = timer::OFFSETS.map(mmio_read);
-    let initial_isr = isr::OFFSETS.map(mmio_read);
+    let mut initial_timer = timer::OFFSETS.map(mmio_read);
+    let mut initial_isr = isr::OFFSETS.map(mmio_read);
+    if !matches!(timer::decode(&initial_timer), timer::State::Idle(_)) {
+        let delivery = delivery_prep::OFFSETS.map(mmio_read);
+        if activation::interrupts_enabled()
+            || !firmware_timer::stop_masked_periodic(
+                &initial_timer,
+                &initial_isr,
+                &delivery,
+                mmio_read,
+                mmio_write,
+            )
+        {
+            fail("apic-firmware-timer", u64::from(initial_timer[0]));
+        }
+        initial_timer = timer::OFFSETS.map(mmio_read);
+        initial_isr = isr::OFFSETS.map(mmio_read);
+        if delivery_prep::OFFSETS.map(mmio_read) != delivery {
+            fail("apic-firmware-timer", 1);
+        }
+        serial::write_str("[RT-FIRMWARE-TIMER] masked=1 stopped=1\r\n");
+    }
     let calibration = match calibration::probe(
         clock,
         |clock| clock.read_port(),

@@ -41,7 +41,9 @@ pub(crate) const CRITICAL_TABLE_FRAME_CAPACITY: usize = 512;
 
 const BUDDY_FREE_BLOCK_STORAGE_CAPACITY: usize = 1_048_576;
 const BUDDY_BITMAP_STORAGE_CAPACITY: usize = 16_384;
-const BUDDY_ZONE_PLAN_CAPACITY: usize = 128;
+// A fragmented q35/OVMF map needed 139 plans at 512 MiB. Keep the
+// inventory bounded and derive its claim bitmap from the same limit.
+const BUDDY_ZONE_PLAN_CAPACITY: usize = 256;
 const BUDDY_ZONE_CLAIM_WORD_CAPACITY: usize =
     (BUDDY_ZONE_PLAN_CAPACITY + usize::BITS as usize - 1) / usize::BITS as usize;
 pub(crate) const BUDDY_DESCRIPTOR_STORAGE_WORDS: usize = 8_192;
