@@ -47,6 +47,7 @@ fn mount_store(
     let mut scan = crate::storage::MountScan::new();
     let mut sector = [0u8; crate::storage::SECTOR_BYTES];
     let mut first = [0u8; crate::storage::SECTOR_BYTES];
+    let mut second = [0u8; crate::storage::SECTOR_BYTES];
     for index in 0..crate::storage::SLOT_COUNT {
         if !store_execute(
             dev,
@@ -60,6 +61,8 @@ fn mount_store(
         }
         if index == 0 {
             first = sector;
+        } else if index == 1 {
+            second = sector;
         }
         scan.observe(index, &sector);
     }
@@ -70,19 +73,7 @@ fn mount_store(
     // read-only and refuse the raw store either way, so
     // boot appends can never overwrite GPT structures.
     if &first[0..8] != crate::storage::RECORD_MAGIC && crate::gpt::protective_mbr(&first) {
-        // Re-read LBA 1 only on the GPT path instead of
-        // holding a second sector buffer across the scan.
-        if !store_execute(
-            dev,
-            queue,
-            crate::storage::BlockOp::Read,
-            1,
-            None,
-            Some(&mut sector),
-        ) {
-            fail("store-read", 1);
-        }
-        let outcome = match crate::gpt::parse_header(&sector, dev.capacity_sectors) {
+        let outcome = match crate::gpt::parse_header(&second, dev.capacity_sectors) {
             Err(error) => GptOutcome::Invalid(error),
             Ok(header) => {
                 let mut validator = crate::gpt::EntriesValidator::new(header, dev.capacity_sectors);
