@@ -73,6 +73,7 @@ pub enum GptError {
     HeaderSize,
     HeaderCrc,
     HeaderLba,
+    DiskGuid,
     UsableRange,
     EntryArrayBounds,
     EntryCount,
@@ -92,6 +93,7 @@ impl GptError {
             Self::HeaderSize => "header-size",
             Self::HeaderCrc => "header-crc",
             Self::HeaderLba => "header-lba",
+            Self::DiskGuid => "disk-guid",
             Self::UsableRange => "usable-range",
             Self::EntryArrayBounds => "entry-array-bounds",
             Self::EntryCount => "entry-count",
@@ -128,12 +130,18 @@ pub struct Partition {
     pub class: PartitionClass,
     pub first_lba: u64,
     pub last_lba: u64,
+    /// Raw stored type GUID (STO-05 identity input).
+    pub type_guid: [u8; 16],
+    /// Raw stored unique partition GUID (STO-05).
+    pub unique_guid: [u8; 16],
 }
 
 /// Bounded discovery result: total used partitions plus
 /// the first few, in entry order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gpt {
+    /// Raw stored disk GUID from the header (STO-05).
+    pub disk_guid: [u8; 16],
     pub count: u16,
     pub reported: [Option<Partition>; MAX_REPORTED],
     pub reported_len: usize,
@@ -141,6 +149,7 @@ pub struct Gpt {
 
 impl Gpt {
     pub const EMPTY: Self = Self {
+        disk_guid: [0; 16],
         count: 0,
         reported: [None; MAX_REPORTED],
         reported_len: 0,
@@ -151,6 +160,7 @@ impl Gpt {
 /// the entry array.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
+    pub disk_guid: [u8; 16],
     pub entries_lba: u64,
     pub entry_count: u32,
     pub entry_size: u32,
@@ -239,6 +249,10 @@ pub fn parse_header(
     {
         return Err(GptError::UsableRange);
     }
+    if sector[56..72] == [0; 16] {
+        // STO-05: target identity needs a real disk GUID.
+        return Err(GptError::DiskGuid);
+    }
     let entries_lba = read_u64(sector, 72);
     let entry_count = read_u32(sector, 80);
     let entry_size = read_u32(sector, 84);
@@ -267,6 +281,7 @@ pub fn parse_header(
         }
     }
     Ok(Header {
+        disk_guid: sector[56..72].try_into().unwrap_or([0; 16]),
         entries_lba,
         entry_count,
         entry_size,
@@ -298,7 +313,10 @@ impl EntriesValidator {
             crc: 0,
             fed_bytes: 0,
             ranges: [(0, 0); MAX_ENTRIES as usize],
-            result: Gpt::EMPTY,
+            result: Gpt {
+                disk_guid: header.disk_guid,
+                ..Gpt::EMPTY
+            },
             error: None,
         }
     }
@@ -387,6 +405,8 @@ impl EntriesValidator {
                 class,
                 first_lba,
                 last_lba,
+                type_guid,
+                unique_guid,
             });
             self.result.reported_len += 1;
         }
@@ -477,6 +497,7 @@ mod tests {
         header[32..40].copy_from_slice(&(CAPACITY - 1).to_le_bytes());
         header[40..48].copy_from_slice(&2048u64.to_le_bytes());
         header[48..56].copy_from_slice(&(CAPACITY - 34).to_le_bytes());
+        header[56] = 0x5a;
         header[72..80].copy_from_slice(&2u64.to_le_bytes());
         header[80..84].copy_from_slice(&128u32.to_le_bytes());
         header[84..88].copy_from_slice(&128u32.to_le_bytes());

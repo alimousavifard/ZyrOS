@@ -1,3 +1,20 @@
+## Target identity and dry-run install plan (STO-05, ADR-138, candidate)
+
+Read-only install-plan evaluation after STO-04: GPT disk GUID
+(required non-zero) and partition type/unique GUIDs feed an
+FNV-1a target identity over capacity, layout and bootloader
+facts; ready only with the full partition list, exactly one
+ESP with verified FAT32/bootloader, exactly one data
+partition of at least 64 MiB and no unknown partitions, else
+classed blockers with `confirm=none`. Future steps are
+enumerated, never executed; the consent model (exact phrase
+plus identity suffix) is host-tested with no guest command,
+and acceptance still yields `execution=unavailable-dry-run`.
+Writes stay refused and media byte-identical. Identity is
+non-cryptographic; partition-level separation on one
+virtio-blk disk only. Acceptance after exact-commit CI; guest
+proof CI wiring rides the pending manual workflow package.
+
 ## ESP bootloader verification (STO-04, ADR-137, candidate)
 
 Read-only fixed-path `EFI/BOOT/BOOTX64.EFI` verification after

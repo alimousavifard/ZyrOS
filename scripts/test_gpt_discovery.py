@@ -63,6 +63,7 @@ def gpt_disk(corrupt_header=False):
     struct.pack_into("<Q", header, 32, CAPACITY - 1)
     struct.pack_into("<Q", header, 40, 2048)
     struct.pack_into("<Q", header, 48, CAPACITY - 34)
+    header[56:72] = bytes(range(0xA0, 0xB0))  # disk GUID
     struct.pack_into("<Q", header, 72, 2)
     struct.pack_into("<I", header, 80, 128)
     struct.pack_into("<I", header, 84, 128)

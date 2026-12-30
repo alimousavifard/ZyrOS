@@ -12,6 +12,14 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- Target identity and dry-run install plan candidate
+  (STO-05, ADR-138): FNV-1a identity over GPT disk GUID,
+  partition tuples and verified bootloader facts, classed
+  blockers, enumerated future steps and a host-tested
+  consent model with no execution path, inside the
+  partitioned mount with writes still refused and media
+  byte-identical. Candidate until exact-commit CI.
+
 - ESP bootloader verification candidate (STO-04, ADR-137):
   read-only fixed-path `EFI/BOOT/BOOTX64.EFI` lookup on
   the ESP inspected by STO-03, bounded exact-chain
