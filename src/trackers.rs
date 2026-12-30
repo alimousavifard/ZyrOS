@@ -37,6 +37,9 @@
 /// and fires first; the deadline check still runs there
 /// and cannot false-trip, since every demo I/O phase
 /// completes in a handful of ticks.
+// Variant names are the stable store-operation
+// vocabulary used in records (QUAL-01).
+#[allow(clippy::enum_variant_names)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IoClass {
     StoreWrite,

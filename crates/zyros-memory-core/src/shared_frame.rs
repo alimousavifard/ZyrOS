@@ -25,7 +25,7 @@ static NEXT_REGISTRY_ID: AtomicUsize = AtomicUsize::new(1);
 
 fn allocate_registry_id() -> Option<usize> {
     NEXT_REGISTRY_ID
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
             current.checked_add(1)
         })
         .ok()

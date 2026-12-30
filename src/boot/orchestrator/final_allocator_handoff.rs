@@ -36,7 +36,7 @@ impl LatePmmQuiescenceAudit {
     /// 0=accounting, 1=quiescence, 2=outstanding tokens, 3=frame parity,
     /// 4=Buddy claims, 5=interrupt state.
     pub(crate) const fn failed_mask(self) -> u32 {
-        ((!self.consistent) as u32) << 0
+        ((!self.consistent) as u32)
             | ((!self.quiescent) as u32) << 1
             | ((self.allocated_frames != 0) as u32) << 2
             | ((self.total_frames != self.expected_frames) as u32) << 3

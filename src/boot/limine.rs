@@ -176,7 +176,7 @@ impl LimineMemoryMap {
             return Err(LimineMemoryMapError::MissingResponse);
         }
 
-        if (response_ptr as usize) % align_of::<LimineMemmapResponse>() != 0 {
+        if !(response_ptr as usize).is_multiple_of(align_of::<LimineMemmapResponse>()) {
             return Err(LimineMemoryMapError::MisalignedResponse);
         }
 
@@ -205,7 +205,7 @@ impl LimineMemoryMap {
             return Err(LimineMemoryMapError::MissingEntriesArray);
         }
 
-        if (response.entries as usize) % align_of::<*mut LimineMemmapEntry>() != 0 {
+        if !(response.entries as usize).is_multiple_of(align_of::<*mut LimineMemmapEntry>()) {
             return Err(LimineMemoryMapError::MisalignedEntriesArray);
         }
 
@@ -231,7 +231,7 @@ impl LimineMemoryMap {
                 return Err(LimineMemoryMapError::NullEntry);
             }
 
-            if (entry_ptr as usize) % align_of::<LimineMemmapEntry>() != 0 {
+            if !(entry_ptr as usize).is_multiple_of(align_of::<LimineMemmapEntry>()) {
                 return Err(LimineMemoryMapError::MisalignedEntry);
             }
 
@@ -408,7 +408,7 @@ impl LimineHhdm {
             return Err(LimineHhdmError::MissingResponse);
         }
 
-        if (response_ptr as usize) % align_of::<LimineHhdmResponse>() != 0 {
+        if !(response_ptr as usize).is_multiple_of(align_of::<LimineHhdmResponse>()) {
             return Err(LimineHhdmError::MisalignedResponse);
         }
 
@@ -524,7 +524,7 @@ impl LimineRsdp {
             return Ok(None);
         }
 
-        if (response_ptr as usize) % align_of::<LimineRsdpResponse>() != 0 {
+        if !(response_ptr as usize).is_multiple_of(align_of::<LimineRsdpResponse>()) {
             return Err(LimineRsdpError::MisalignedResponse);
         }
 

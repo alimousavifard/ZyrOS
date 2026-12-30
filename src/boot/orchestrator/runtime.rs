@@ -176,7 +176,7 @@ fn publish_entry(
         Err(_) => return false,
     };
     let slot = entries.as_ptr().wrapping_add(index);
-    if slot as usize % core::mem::align_of::<AtomicU64>() != 0 {
+    if !(slot as usize).is_multiple_of(core::mem::align_of::<AtomicU64>()) {
         return false;
     }
     // SAFETY: aligned in-page word; borrow ends with the CAS.
@@ -530,7 +530,11 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
             invlpg(STACK_WINDOW_BASE + page * PAGE_BYTES);
         }
         // Audit: guard leaves absent, stack leaves exact.
-        for slot in 0..WORKERS {
+        // WORKERS is 0 operationally; iterate the bounded
+        // stack table so the audit range is never a
+        // compile-time empty range (QUAL-01).
+        for (slot, _) in stack_physical.iter().enumerate().take(WORKERS as usize) {
+            let slot = slot as u64;
             let guard = STACK_WINDOW_BASE + slot * STACK_SLOT_BYTES;
             match inspector.translate(VirtualAddress::new(guard)) {
                 Ok(None) => {}
@@ -549,12 +553,12 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
                 }
             }
         }
-        match inspector.translate(VirtualAddress::new(
-            STACK_WINDOW_BASE + WORKERS * STACK_SLOT_BYTES,
-        )) {
-            Ok(None) => true,
-            _ => false,
-        }
+        matches!(
+            inspector.translate(VirtualAddress::new(
+                STACK_WINDOW_BASE + WORKERS * STACK_SLOT_BYTES,
+            )),
+            Ok(None)
+        )
     };
 
     // Claim retained init frames before construction (the
@@ -714,45 +718,44 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
     if snapshot.workers != WORKERS || snapshot.validation != VALIDATION {
         fail("accounting", snapshot.workers);
     }
-    if snapshot.terminal == 0 {
-        if spurious != 0
+    if snapshot.terminal == 0
+        && (spurious != 0
             || (VALIDATION && ticks >= crate::runtime::TICK_CAP)
             || eois != ticks
             || isr_evidence != ticks
             || need_resched != 0
             || classified != ticks
             || snapshot.dispatcher_ticks != 0
-            || snapshot.irq_ticks != 0
-        {
-            // Classed detail: classified ticks plus
-            // 10000 per failed sub-identity bit.
-            let mut mask = 0u64;
-            if spurious != 0 {
-                mask |= 1;
-            }
-            if VALIDATION && ticks >= crate::runtime::TICK_CAP {
-                mask |= 2;
-            }
-            if eois != ticks {
-                mask |= 4;
-            }
-            if isr_evidence != ticks {
-                mask |= 8;
-            }
-            if need_resched != 0 {
-                mask |= 16;
-            }
-            if classified != ticks {
-                mask |= 32;
-            }
-            if snapshot.dispatcher_ticks != 0 {
-                mask |= 64;
-            }
-            if snapshot.irq_ticks != 0 {
-                mask |= 128;
-            }
-            fail("accounting", classified + 10000 * mask);
+            || snapshot.irq_ticks != 0)
+    {
+        // Classed detail: classified ticks plus
+        // 10000 per failed sub-identity bit.
+        let mut mask = 0u64;
+        if spurious != 0 {
+            mask |= 1;
         }
+        if VALIDATION && ticks >= crate::runtime::TICK_CAP {
+            mask |= 2;
+        }
+        if eois != ticks {
+            mask |= 4;
+        }
+        if isr_evidence != ticks {
+            mask |= 8;
+        }
+        if need_resched != 0 {
+            mask |= 16;
+        }
+        if classified != ticks {
+            mask |= 32;
+        }
+        if snapshot.dispatcher_ticks != 0 {
+            mask |= 64;
+        }
+        if snapshot.irq_ticks != 0 {
+            mask |= 128;
+        }
+        fail("accounting", classified + 10000 * mask);
     }
     for (class, count) in [
         (TickClass::KernelWorker, snapshot.kernel_worker_ticks),
@@ -1229,15 +1232,20 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
     // Retained permanently: arena, table-frame and init-frame
     // tokens are forgotten, never returned to Buddy. Worker
     // stack tokens were forgotten inside the engine.
+    // Intentional permanent retention of a
+    // non-Drop ownership token (QUAL-01).
+    #[allow(clippy::forget_non_drop)]
     core::mem::forget(arena_allocation);
-    for allocation in table_allocations {
-        if let Some(allocation) = allocation {
-            core::mem::forget(allocation);
-        }
+    for allocation in table_allocations.into_iter().flatten() {
+        // Intentional permanent retention of a
+        // non-Drop ownership token (QUAL-01).
+        #[allow(clippy::forget_non_drop)]
+        core::mem::forget(allocation);
     }
-    for allocation in init_allocations {
-        if let Some(allocation) = allocation {
-            core::mem::forget(allocation);
-        }
+    for allocation in init_allocations.into_iter().flatten() {
+        // Intentional permanent retention of a
+        // non-Drop ownership token (QUAL-01).
+        #[allow(clippy::forget_non_drop)]
+        core::mem::forget(allocation);
     }
 }

@@ -259,7 +259,7 @@ pub(super) fn run_and_retain<S: MemoryRegionSource>(
     // SAFETY: the gate committed to this root; live (active) table
     // frames are retired to the kernel owner and never zeroed or
     // returned, unused pool frames are zeroed and returned.
-    let (mut critical_table_frames, critical_table_frame_active) =
+    let (critical_table_frames, critical_table_frame_active) =
         unsafe { critical_page_table.into_detached_frame_workspaces() };
 
     let mut critical_table_frames_returned = 0usize;

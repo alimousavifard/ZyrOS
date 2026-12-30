@@ -22,7 +22,7 @@ static NEXT_BUDDY_ALLOCATOR_ID: AtomicUsize = AtomicUsize::new(1);
 
 fn next_allocator_id() -> Option<usize> {
     NEXT_BUDDY_ALLOCATOR_ID
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
             current.checked_add(1)
         })
         .ok()
@@ -304,18 +304,18 @@ impl DmaAllocationConstraints {
         allocation_end_exclusive: u64,
         allocation_bytes: u64,
     ) -> bool {
-        if physical_start % self.alignment_bytes != 0 {
+        if !physical_start.is_multiple_of(self.alignment_bytes) {
             return false;
         }
         if self
             .max_address_exclusive
-            .map_or(false, |limit| allocation_end_exclusive > limit)
+            .is_some_and(|limit| allocation_end_exclusive > limit)
         {
             return false;
         }
         if self
             .max_allocation_bytes
-            .map_or(false, |maximum| allocation_bytes > maximum)
+            .is_some_and(|maximum| allocation_bytes > maximum)
         {
             return false;
         }
@@ -522,7 +522,7 @@ impl<'a> BuddyAllocator<'a> {
         base_address
             .checked_add(zone_bytes)
             .ok_or(BuddyAllocatorError::RegionEndOverflow)?;
-        if base_address % zone_bytes != 0 {
+        if !base_address.is_multiple_of(zone_bytes) {
             return Err(BuddyAllocatorError::MisalignedRegion);
         }
 
@@ -735,7 +735,7 @@ impl<'a> BuddyAllocator<'a> {
         physical_start: u64,
     ) -> Result<Option<BuddyAllocation<'a>>, BuddyAllocatorError> {
         let size = self.frame_size.bytes();
-        if physical_start < self.base_address || physical_start % size != 0 {
+        if physical_start < self.base_address || !physical_start.is_multiple_of(size) {
             return Ok(None);
         }
         let frame = (physical_start - self.base_address) / size;
@@ -845,7 +845,7 @@ impl<'a> BuddyAllocator<'a> {
                 allocation,
             ));
         };
-        if allocation.start_frame % block_frames != 0 || end_frame > self.frame_count {
+        if !allocation.start_frame.is_multiple_of(block_frames) || end_frame > self.frame_count {
             return Err(buddy_free_error(
                 BuddyAllocatorError::CorruptMetadata,
                 allocation,
@@ -1053,7 +1053,7 @@ impl<'a> BuddyAllocator<'a> {
             .bytes()
             .checked_mul(self.frame_count)
             .ok_or(BuddyAuditError::InvalidGeometry)?;
-        if self.base_address % zone_bytes != 0
+        if !self.base_address.is_multiple_of(zone_bytes)
             || self.base_address.checked_add(zone_bytes).is_none()
         {
             return Err(BuddyAuditError::InvalidGeometry);
@@ -1277,10 +1277,10 @@ impl BuddyAllocator<'_> {
             .ok_or(BuddyAllocatorError::RegionSizeOverflow)?;
         if constraints
             .max_allocation_bytes
-            .map_or(false, |maximum| requested_bytes > maximum)
+            .is_some_and(|maximum| requested_bytes > maximum)
             || constraints
                 .boundary_bytes
-                .map_or(false, |boundary| requested_bytes > boundary)
+                .is_some_and(|boundary| requested_bytes > boundary)
         {
             return Ok(None);
         }
@@ -1404,7 +1404,7 @@ impl BuddyAllocator<'_> {
                     return Err(BuddyAllocatorError::CorruptMetadata);
                 }
                 if block.order >= requested_order
-                    && best_block.map_or(true, |current| block.order < current.order)
+                    && best_block.is_none_or(|current| block.order < current.order)
                 {
                     best_block = Some(block);
                 }
@@ -1740,7 +1740,7 @@ impl<'zones, 'workspace> BuddyZoneManager<'zones, 'workspace> {
         let mut metadata_full = false;
 
         for (index, zone) in self.zones.iter().enumerate() {
-            if class.map_or(false, |required| required != zone.class) {
+            if class.is_some_and(|required| required != zone.class) {
                 continue;
             }
             matching_zones += 1;
@@ -1811,7 +1811,7 @@ impl<'zones, 'workspace> BuddyZoneManager<'zones, 'workspace> {
         let mut metadata_full = false;
 
         for (index, zone) in self.zones.iter().enumerate() {
-            if class.map_or(false, |required| required != zone.class) {
+            if class.is_some_and(|required| required != zone.class) {
                 continue;
             }
             if let Some(limit) = max_address_exclusive {

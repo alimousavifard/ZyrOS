@@ -532,9 +532,7 @@ pub(crate) fn net_harvest_rx(dev: &mut VirtioNet) -> usize {
             continue;
         }
         let index = used_id as usize;
-        let frame_len = (used_len as usize)
-            .checked_sub(crate::net::VIRTIO_NET_HEADER_BYTES)
-            .unwrap_or(0);
+        let frame_len = (used_len as usize).saturating_sub(crate::net::VIRTIO_NET_HEADER_BYTES);
         match dev.pool.complete_rx(index, frame_len) {
             Ok(None) => {
                 // Copy DMA -> ring, then release and
@@ -603,12 +601,12 @@ impl VirtioNet {
 }
 
 /// Frames queued in the kernel RX ring (NET-01).
-pub(crate) fn net_rx_queued_len(dev: &VirtioNet) -> usize {
+pub(crate) fn net_rx_queued_len(_dev: &VirtioNet) -> usize {
     rx_ring().len()
 }
 
 /// Oldest queued frame length, without consuming it.
-pub(crate) fn net_rx_peek_len(dev: &VirtioNet) -> Option<usize> {
+pub(crate) fn net_rx_peek_len(_dev: &VirtioNet) -> Option<usize> {
     rx_ring().peek().map(|frame| frame.len())
 }
 
@@ -634,7 +632,7 @@ pub(crate) fn net_rx_pop_into(
 /// Discard the oldest queued frame without delivery
 /// (classed quota drop at delivery, RES-01): the ring
 /// accounting stays exact and the frame is gone.
-pub(crate) fn net_rx_discard(dev: &mut VirtioNet) -> Option<usize> {
+pub(crate) fn net_rx_discard(_dev: &mut VirtioNet) -> Option<usize> {
     rx_ring().pop()
 }
 

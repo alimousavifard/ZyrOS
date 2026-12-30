@@ -482,7 +482,7 @@ fn validate_mmio_page(
     physical_base: u64,
     physical_address_bits: u8,
 ) -> Result<MmioPage, ApicResourceError> {
-    if physical_base == 0 || physical_base % PAGE_BYTES != 0 {
+    if physical_base == 0 || !physical_base.is_multiple_of(PAGE_BYTES) {
         return Err(ApicResourceError::InvalidMmioAddress);
     }
     let physical_limit = 1u64

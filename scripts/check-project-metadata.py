@@ -689,7 +689,7 @@ require("ZYROS_PMM_TEST_FIXTURE_FRAMES_RECLAIMED" in main
         and "ZYROS_CRITICAL_TABLE_FRAMES_RECLAIMED" not in main
         and "cr3_gate::run_and_retain(" in main
         and "critical_page_table.into_detached_frame_workspaces()" in cr3_gate
-        and "let (mut critical_table_frames, critical_table_frame_active)" in cr3_gate
+        and "let (critical_table_frames, critical_table_frame_active)" in cr3_gate
         and "frame_allocator.retire_frame(frame)" in cr3_gate
         and "critical_table_frames_retained != candidate_table_used" in cr3_gate
         and "critical_table_frames_returned + critical_table_frames_retained" in cr3_gate
@@ -775,7 +775,7 @@ require("buddy_commit::commit_and_validate_runtime(" in main
         and "stress_orders = [0u8, 1, 2, 3]" in buddy_commit
         and "ZYROS_BUDDY_RUNTIME_STRESS_PASSED" in buddy_commit
         and "stress_final_accounting.largest_free_order()" in buddy_commit
-        and "handoff_summary.max_order().map_or(true, |order| order < 3)" in buddy_rehearsal
+        and "handoff_summary.max_order().is_none_or(|order| order < 3)" in buddy_rehearsal
         and "ZYROS_BUDDY_COMMITTED_ZONE_INVENTORY_PASSED" in buddy_commit,
         "committed Buddy phase is missing its one-way commit, multi-order alignment, overlap, coalescing, or zone-inventory stress validation")
 capacity_fallback_start = main.find(

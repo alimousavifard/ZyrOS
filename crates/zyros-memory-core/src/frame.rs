@@ -713,7 +713,7 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
         }
 
         let address = frame.start_address;
-        if address == 0 || address % self.frame_size.bytes() != 0 {
+        if address == 0 || !address.is_multiple_of(self.frame_size.bytes()) {
             return Err(FrameAllocatorError::InvalidFrameAddress);
         }
 
@@ -746,7 +746,7 @@ impl<'a, S: MemoryRegionSource> PhysicalFrameAllocator<'a, S> {
             });
         }
 
-        if address == 0 || address % self.frame_size.bytes() != 0 {
+        if address == 0 || !address.is_multiple_of(self.frame_size.bytes()) {
             return Err(FrameFreeError {
                 reason: FrameAllocatorError::InvalidFrameAddress,
                 frame,
@@ -1729,7 +1729,7 @@ impl<S: MemoryRegionSource> core::fmt::Debug for ClaimedBuddyFreeError<'_, '_, '
 
 fn next_allocator_id() -> Result<usize, FrameAllocatorError> {
     NEXT_ALLOCATOR_ID
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
             current.checked_add(1)
         })
         .map_err(|_| FrameAllocatorError::AllocatorIdExhausted)
@@ -1834,7 +1834,7 @@ fn count_reserved_frames(
         let union_start = rounded_start.max(covered_until);
         if union_start < rounded_end {
             let bytes = rounded_end - union_start;
-            if bytes % frame_size != 0 {
+            if !bytes.is_multiple_of(frame_size) {
                 return Err(FrameAllocatorError::InvalidReservationSource);
             }
             reserved_frames = reserved_frames
@@ -2727,7 +2727,7 @@ impl<'zones, 'claim, 'set, 'workspace, 'source, S: MemoryRegionSource>
         let mut metadata_full = false;
 
         for (index, zone) in self.zones.iter().enumerate() {
-            if class.map_or(false, |required| required != zone.plan().class()) {
+            if class.is_some_and(|required| required != zone.plan().class()) {
                 continue;
             }
             matching_zones += 1;

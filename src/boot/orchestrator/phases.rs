@@ -28,18 +28,18 @@ pub(super) fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         reservation_slots,
         pmm_free_storage: free_storage,
         pmm_restored_free_storage: restored_free_storage,
-        pmm_buddy_fallback_storage: mut pmm_buddy_fallback_storage,
-        mut active_page_table_frames,
+        pmm_buddy_fallback_storage,
+        active_page_table_frames,
         critical_table_frame_storage,
         critical_table_frame_active,
-        buddy_zone_plans: mut handoff_plans_storage,
-        buddy_zone_claim_words: mut handoff_claim_words,
-        buddy_free_blocks: mut free_blocks_storage,
-        buddy_bitmap: mut bitmap_storage,
-        buddy_prepared_descriptors: mut prepared_descriptor_storage,
-        buddy_committed_descriptors: mut committed_descriptor_storage,
-        critical_mappings: mut critical_mapping_workspace,
-        critical_pages: mut critical_page_workspace,
+        buddy_zone_plans: handoff_plans_storage,
+        buddy_zone_claim_words: handoff_claim_words,
+        buddy_free_blocks: free_blocks_storage,
+        buddy_bitmap: bitmap_storage,
+        buddy_prepared_descriptors: prepared_descriptor_storage,
+        buddy_committed_descriptors: committed_descriptor_storage,
+        critical_mappings: critical_mapping_workspace,
+        critical_pages: critical_page_workspace,
     } = boot_workspaces;
     let hhdm_offset = boot_info.hhdm_offset();
     // This immutable view points into ZyrOS-owned static snapshot storage. It
@@ -159,7 +159,9 @@ pub(super) fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
 
     let active_page_table_records = machine_inventory::inventory_active_page_tables(
         &page_table_inspector,
-        active_page_table_frames.as_mut(),
+        // Explicit reborrow: the workspace is reused by
+        // the buddy page-table profile below (QUAL-01).
+        &mut *active_page_table_frames,
     );
 
     // The table-frame inventory must complete before collecting physical
@@ -471,7 +473,7 @@ pub(super) fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
         }
     };
     let pmm_preparation::PmmPreparationEvidence {
-        allocator: mut frame_allocator,
+        allocator: frame_allocator,
         report: pmm_report,
     } = pmm_preparation;
 
@@ -3932,9 +3934,8 @@ pub(super) fn run_after_boot_info(captured_boot_state: CapturedBootState) -> ! {
             runtime_objects: reservation_build::RuntimeObjectRanges {
                 idt: reservation_build::VirtualRange::new(idtr.base(), idtr.limit() as u64 + 1),
                 gdt: reservation_build::VirtualRange::new(gdtr.base(), gdtr.limit() as u64 + 1),
-                task_state_segment: task_state_segment_range.map(|(start, length)| {
-                    reservation_build::VirtualRange::new(start, length as u64)
-                }),
+                task_state_segment: task_state_segment_range
+                    .map(|(start, length)| reservation_build::VirtualRange::new(start, length)),
             },
             boot_snapshot: reservation_build::VirtualRange::new(
                 snapshot_virtual_start,

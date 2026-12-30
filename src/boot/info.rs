@@ -419,11 +419,6 @@ pub fn test_snapshot_copy_contract() -> bool {
     let overlapping_source = SliceMemoryRegionSource {
         regions: &overlapping_regions,
     };
-    if copy_memory_regions(&overlapping_source, &mut destination)
-        != Err(BootInfoCaptureError::UnsortedOrOverlappingRegions)
-    {
-        return false;
-    }
-
-    true
+    copy_memory_regions(&overlapping_source, &mut destination)
+        == Err(BootInfoCaptureError::UnsortedOrOverlappingRegions)
 }

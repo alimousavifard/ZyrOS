@@ -436,7 +436,7 @@ pub(crate) fn test_virtual_memory_contract() -> bool {
         Err(_) => return false,
     };
 
-    if larger_mapping.page_size().bytes() != 0x1_0000
+    !(larger_mapping.page_size().bytes() != 0x1_0000
         || larger_mapping.physical_address_at(VirtualAddress::new(0x1_ffff))
             != Some(PhysicalAddress::new(0x2_ffff))
         || PageSize::new(0).err() != Some(VirtualMemoryError::InvalidPageSize)
@@ -476,12 +476,7 @@ pub(crate) fn test_virtual_memory_contract() -> bool {
             permissions,
         )
         .err()
-            != Some(VirtualMemoryError::PhysicalAddressOverflow)
-    {
-        return false;
-    }
-
-    true
+            != Some(VirtualMemoryError::PhysicalAddressOverflow))
 }
 
 /// This validates page alignment, non-overlap, guard metadata, bounded storage,

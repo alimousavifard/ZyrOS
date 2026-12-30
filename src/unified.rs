@@ -1776,16 +1776,24 @@ impl UnifiedTable {
 /// exact; timing fields are the calibration/PM brackets only.
 #[path = "unified_snapshot.rs"]
 mod snapshot;
-pub use snapshot::{ProdSnapshot, UnifiedSnapshot};
+pub use snapshot::ProdSnapshot;
+// Used by the unified-sched APIC publication path;
+// unused in the default profile (QUAL-01).
+#[allow(unused_imports)]
+pub use snapshot::UnifiedSnapshot;
 
 // PERF-10 (ADR-105): I/O-deadline and phase trackers live
 // in `trackers.rs`, re-exported here so every existing
 // `crate::unified::` path keeps working.
 #[path = "trackers.rs"]
 pub mod trackers;
+pub use trackers::{IoClass, IoTracker, Phase, PhaseTracker};
+// Deadline/budget constants are consumed by the MODEL
+// host tests of this file; unused in the default
+// kernel profile (QUAL-01).
+#[allow(unused_imports)]
 pub use trackers::{
-    IoClass, IoTracker, Phase, PhaseTracker, IO_FLUSH_DEADLINE_TICKS, IO_STOP_FLUSH_DEADLINE_TICKS,
-    IO_WRITE_DEADLINE_TICKS, PHASE_BUDGETS,
+    IO_FLUSH_DEADLINE_TICKS, IO_STOP_FLUSH_DEADLINE_TICKS, IO_WRITE_DEADLINE_TICKS, PHASE_BUDGETS,
 };
 
 // STB-02 (ADR-109): error classification model, same

@@ -157,18 +157,18 @@ impl DmaBusConstraints {
     }
 
     pub(crate) fn permits(self, bus_start: u64, bus_end_exclusive: u64, byte_length: u64) -> bool {
-        if bus_start % self.alignment_bytes != 0 {
+        if !bus_start.is_multiple_of(self.alignment_bytes) {
             return false;
         }
         if self
             .max_address_exclusive
-            .map_or(false, |limit| bus_end_exclusive > limit)
+            .is_some_and(|limit| bus_end_exclusive > limit)
         {
             return false;
         }
         if self
             .max_transfer_bytes
-            .map_or(false, |maximum| byte_length > maximum)
+            .is_some_and(|maximum| byte_length > maximum)
         {
             return false;
         }

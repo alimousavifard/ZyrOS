@@ -103,6 +103,18 @@ accepted only after exact-commit CI passes; see
 
 ### Changed
 
+nges to ZyrOS are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
+[Semantic Versioning](https://semver.org/) as defined in
+[docs/RELEASE_POLICY.md](docs/RELEASE_POLICY.md). A milestone is recorded as
+accepted only after exact-commit CI passes; see
+[docs/STATUS.md](docs/STATUS.md) for the full evidence record and
+[docs/decisions/](docs/decisions/README.md) for architecture decisions.
+
+## [Unreleased]
+
+### Added
+
 - Reliability stage 3 refactors (ADR-128,
   REF-01..06), behavior-preserving: boot phases
   split to `orchestrator/phases.rs`; schedpol and

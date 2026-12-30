@@ -45,7 +45,7 @@ const BUDDY_BITMAP_STORAGE_CAPACITY: usize = 16_384;
 // inventory bounded and derive its claim bitmap from the same limit.
 const BUDDY_ZONE_PLAN_CAPACITY: usize = 256;
 const BUDDY_ZONE_CLAIM_WORD_CAPACITY: usize =
-    (BUDDY_ZONE_PLAN_CAPACITY + usize::BITS as usize - 1) / usize::BITS as usize;
+    BUDDY_ZONE_PLAN_CAPACITY.div_ceil(usize::BITS as usize);
 pub(crate) const BUDDY_DESCRIPTOR_STORAGE_WORDS: usize = 8_192;
 const CRITICAL_MAPPING_CAPACITY: usize = 8_192;
 

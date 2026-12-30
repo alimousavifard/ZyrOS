@@ -79,9 +79,9 @@ pub(crate) fn prepare_buddy_batch_preflight<'zones, 'claim, 'set, 'workspace, 's
 where
     S: memory::MemoryRegionSource,
 {
-    type Prepared<'claim, 'set, 'workspace, 'source, S: memory::MemoryRegionSource> =
+    type Prepared<'claim, 'set, 'workspace, 'source, S> =
         memory::PreparedClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>;
-    type Committed<'claim, 'set, 'workspace, 'source, S: memory::MemoryRegionSource> =
+    type Committed<'claim, 'set, 'workspace, 'source, S> =
         memory::frame::ClaimedBuddyAllocator<'claim, 'set, 'workspace, 'source, S>;
 
     let zone_count = claim_set.plan_count();
@@ -112,8 +112,8 @@ where
         core::mem::MaybeUninit<Committed<'claim, 'set, 'workspace, 'source, S>>,
     >();
 
-    if (prepared_base as usize) % prepared_alignment != 0
-        || (committed_base as usize) % committed_alignment != 0
+    if !(prepared_base as usize).is_multiple_of(prepared_alignment)
+        || !(committed_base as usize).is_multiple_of(committed_alignment)
     {
         return Err(BuddyBatchPreflightError::WorkspaceLayout);
     }

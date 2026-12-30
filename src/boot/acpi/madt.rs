@@ -428,7 +428,7 @@ pub(super) fn parse_into(
                 }
                 let address = read_u32(entry, 4).ok_or(MadtError::MalformedEntry)?;
                 let gsi_base = read_u32(entry, 8).ok_or(MadtError::MalformedEntry)?;
-                if address == 0 || address as u64 % PAGE_SIZE != 0 {
+                if address == 0 || !(address as u64).is_multiple_of(PAGE_SIZE) {
                     return Err(MadtError::InvalidIoApicAddress);
                 }
                 if snapshot

@@ -2334,7 +2334,7 @@ unsafe fn compare_empty_parent(direct_map: &DirectMapView, parent: PageTablePare
         return false;
     };
     let slot = entries.as_ptr().wrapping_add(index);
-    if slot as usize % core::mem::align_of::<AtomicU64>() != 0 {
+    if !(slot as usize).is_multiple_of(core::mem::align_of::<AtomicU64>()) {
         return false;
     }
     // SAFETY: aligned, in-bounds, live RW word. The reference ends here.
@@ -2706,7 +2706,7 @@ unsafe fn load_table_word(
         return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
     }
     let slot = entries.as_ptr().wrapping_add(index);
-    if slot as usize % core::mem::align_of::<AtomicU64>() != 0 {
+    if !(slot as usize).is_multiple_of(core::mem::align_of::<AtomicU64>()) {
         return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
     }
     // SAFETY: the caller proves the page lifetime and access contract.
@@ -2816,7 +2816,7 @@ fn inspect_page_table_path(
         }
 
         let child = entry & physical_mask;
-        if child == 0 || child % PAGE_BYTES != 0 {
+        if child == 0 || !child.is_multiple_of(PAGE_BYTES) {
             return Err(ActiveApicTransactionPlanError::InvalidPageTablePath);
         }
         // The next parent or leaf load verifies membership at its own level.

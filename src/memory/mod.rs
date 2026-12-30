@@ -32,41 +32,34 @@ pub use address_space::{
     AddressSpaceError, AddressSpaceId, AddressSpaceInfo, AddressSpaceRecordHandle,
     AddressSpaceRegistry, AddressSpaceSlot, AddressSpaceState,
 };
-pub use buddy::{
-    BuddyAllocation, BuddyAllocator, BuddyAllocatorError, BuddyFreeBlockSlot, BuddyFreeError,
-    BuddyZone, BuddyZoneClass, BuddyZoneManager, BuddyZoneManagerError,
-};
+pub use buddy::{BuddyFreeBlockSlot, BuddyZoneClass};
 pub use frame::{
-    BuddyZoneClaimError, FrameAllocatorError, FrameFreeError, FrameSize, PhysicalFrame,
-    PhysicalFrameAccounting, PhysicalFrameAllocator, PhysicalFrameHandoffError,
-    PhysicalFrameHandoffFailure, PhysicalMemoryDomain, PhysicalMemoryDomainOwner,
-    PhysicalMemoryHandoffDomain, PreparedClaimedBuddyAllocator, PreparedClaimedBuddyZoneManager,
-    PreparedClaimedBuddyZoneManagerError,
+    BuddyZoneClaimError, FrameAllocatorError, FrameSize, PhysicalFrame, PhysicalFrameAccounting,
+    PhysicalFrameAllocator, PhysicalFrameHandoffError, PhysicalMemoryDomain,
+    PhysicalMemoryDomainOwner, PhysicalMemoryHandoffDomain, PreparedClaimedBuddyAllocator,
+    PreparedClaimedBuddyZoneManager,
 };
 pub use map::{MemoryRegion, MemoryRegionKind, MemoryRegionSource};
 pub use reclaim::{BootloaderReclaimEvidence, BootloaderReclaimMap};
 pub use reservation::{
-    MemoryReservation, MemoryReservationError, MemoryReservationId, MemoryReservationKind,
-    MemoryReservationOwner, MemoryReservationRegistry, MemoryReservationSlot,
-    MemoryReservationSource, ReservationLifetime,
+    MemoryReservationError, MemoryReservationKind, MemoryReservationOwner,
+    MemoryReservationRegistry, MemoryReservationSlot, MemoryReservationSource, ReservationLifetime,
 };
 pub use shared_frame::{
-    SharedPhysicalFrameError, SharedPhysicalFrameInfo, SharedPhysicalFrameRef,
-    SharedPhysicalFrameRegistrationError, SharedPhysicalFrameRegistry, SharedPhysicalFrameRelease,
-    SharedPhysicalFrameReleaseError, SharedPhysicalFrameSlot,
+    SharedPhysicalFrameError, SharedPhysicalFrameRef, SharedPhysicalFrameRegistry,
+    SharedPhysicalFrameRelease, SharedPhysicalFrameSlot,
 };
 pub use virtual_memory::{
     PageMapping, PagePermissions, PageSize, PhysicalAddress, VirtualAddress, VirtualMemoryError,
 };
 pub use zyros_memory_core::{
-    PhysicalFrameBackend, PhysicalFrameBackendAccounting, PhysicalFrameBackendAuditError,
-    PhysicalFrameReleaseFailure, PhysicalFrameToken,
+    PhysicalFrameBackend, PhysicalFrameBackendAccounting, PhysicalFrameReleaseFailure,
+    PhysicalFrameToken,
 };
 
 pub use zyros_memory_core::{
-    ClaimedBuddyPhysicalFrame, ClaimedBuddyPhysicalFrameFreeError, ClaimedBuddyZoneAllocation,
-    ClaimedBuddyZoneManager, MemoryMapZonePlanner, MemoryZoneClassPolicy, MemoryZonePlan,
-    MemoryZonePlanError, MemoryZonePlanSummary,
+    ClaimedBuddyZoneAllocation, ClaimedBuddyZoneManager, MemoryMapZonePlanner,
+    MemoryZoneClassPolicy, MemoryZonePlan, MemoryZonePlanError, MemoryZonePlanSummary,
 };
 
 #[cfg(feature = "qemu-runtime-memory-telemetry")]

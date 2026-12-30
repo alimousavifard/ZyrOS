@@ -660,7 +660,7 @@ fn parse_root_table_bytes(
         AcpiRootKind::Xsdt => 8,
     };
     let entry_bytes = length_usize - ACPI_SDT_HEADER_BYTES as usize;
-    if entry_bytes % entry_width != 0 {
+    if !entry_bytes.is_multiple_of(entry_width) {
         return Err(AcpiError::InvalidRootTableEntryArray);
     }
     let entry_count = entry_bytes / entry_width;

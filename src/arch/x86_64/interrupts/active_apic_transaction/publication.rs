@@ -75,7 +75,7 @@ unsafe fn install(
         || parent.table_level != 4
         || index >= PAGE_TABLE_ENTRY_COUNT
         || child == 0
-        || child % PAGE_BYTES != 0
+        || !child.is_multiple_of(PAGE_BYTES)
         || direct.frame_size().bytes() != PAGE_BYTES
     {
         return Err(Error::PublicationFailed);
@@ -84,7 +84,7 @@ unsafe fn install(
     let entries = unsafe { direct.mapped_page_entries(parent.table_physical_address) }
         .map_err(|_| Error::PublicationFailed)?;
     let slot = entries.as_ptr().wrapping_add(index);
-    if slot as usize % core::mem::align_of::<AtomicU64>() != 0 {
+    if !(slot as usize).is_multiple_of(core::mem::align_of::<AtomicU64>()) {
         return Err(Error::PublicationFailed);
     }
     let desired = child | PRESENT | WRITABLE | NX_BIT;

@@ -980,12 +980,9 @@ pub(super) fn agent_note_heartbeat(service: u64, pid: u64) {
         return;
     }
     let now = exceptions::userpreempt::tick_cell();
-    match pending.confirm(pid, now) {
-        Some(outcome) => {
-            state.pending = None;
-            finalize_pending(state, pending, outcome, WorkloadState::Running, now);
-        }
-        None => {}
+    if let Some(outcome) = pending.confirm(pid, now) {
+        state.pending = None;
+        finalize_pending(state, pending, outcome, WorkloadState::Running, now);
     }
 }
 

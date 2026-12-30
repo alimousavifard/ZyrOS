@@ -63,10 +63,10 @@ impl KernelMappingRegion {
         if page_count == 0 {
             return Err(KernelMappingRegionError::EmptyRegion);
         }
-        if virtual_start.value() % PAGE_BYTES != 0 {
+        if !virtual_start.value().is_multiple_of(PAGE_BYTES) {
             return Err(KernelMappingRegionError::MisalignedVirtualAddress);
         }
-        if physical_start.value() == 0 || physical_start.value() % PAGE_BYTES != 0 {
+        if physical_start.value() == 0 || !physical_start.value().is_multiple_of(PAGE_BYTES) {
             return Err(KernelMappingRegionError::InvalidPhysicalAddress);
         }
         if !permissions.is_readable() {
@@ -757,9 +757,8 @@ fn reserve_guards_in_both<
 ) -> Result<(), KernelMappingRegionError> {
     let guards = guard_addresses(region);
     let mut completed = [VirtualAddress::new(0); 2];
-    let mut completed_count = 0usize;
 
-    for guard in guards.into_iter().flatten() {
+    for (completed_count, guard) in guards.into_iter().flatten().enumerate() {
         if let Err(error) = first.reserve_guard_4k(guard) {
             if !rollback_guard_pairs(&completed[..completed_count], first, second) {
                 return Err(KernelMappingRegionError::GuardRollbackFailed);
@@ -778,7 +777,6 @@ fn reserve_guards_in_both<
         }
 
         completed[completed_count] = guard;
-        completed_count += 1;
     }
 
     Ok(())

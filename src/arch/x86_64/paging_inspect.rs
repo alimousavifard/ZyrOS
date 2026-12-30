@@ -302,7 +302,7 @@ impl<'a> PageTableInspector<'a> {
             ((1u64 << physical_address_bits) - 1) & !((1u64 << PAGE_SHIFT) - 1);
         let root_physical_address = cr3 & physical_address_mask;
 
-        if root_physical_address == 0 || root_physical_address % (1u64 << PAGE_SHIFT) != 0 {
+        if root_physical_address == 0 || !root_physical_address.is_multiple_of(1u64 << PAGE_SHIFT) {
             return Err(PageTableInspectError::InvalidRootAddress);
         }
 
@@ -555,9 +555,9 @@ impl<'a> PageTableInspector<'a> {
         const PAGE_BYTES: u64 = 1 << PAGE_SHIFT;
 
         if physical_start == 0
-            || physical_start % PAGE_BYTES != 0
+            || !physical_start.is_multiple_of(PAGE_BYTES)
             || byte_length == 0
-            || byte_length % PAGE_BYTES != 0
+            || !byte_length.is_multiple_of(PAGE_BYTES)
         {
             return Err(PageTableInspectError::InvalidPhysicalRange);
         }

@@ -186,7 +186,7 @@ class CandidatePageTablePhaseTests(unittest.TestCase):
         )
         self.assertNotIn("drop(critical_page_table);", self.cr3_gate[transfer:frame_loop])
         self.assertIn(
-            "let (mut critical_table_frames, critical_table_frame_active)",
+            "let (critical_table_frames, critical_table_frame_active)",
             self.cr3_gate[transfer - 200:transfer + 200],
         )
 

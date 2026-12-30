@@ -146,7 +146,7 @@ impl ApicBaseSnapshot {
 
 fn validate_apic_base(base: u64, physical_limit: u64) -> Result<(), ApicBaseError> {
     if base == 0
-        || base % PAGE_BYTES != 0
+        || !base.is_multiple_of(PAGE_BYTES)
         || base
             .checked_add(PAGE_BYTES)
             .is_none_or(|end| end > physical_limit)

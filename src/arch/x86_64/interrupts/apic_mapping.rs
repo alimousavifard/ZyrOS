@@ -477,7 +477,7 @@ pub(crate) fn exercise_detached_mapping<T: PhysicalFrameToken>(
     if page_count == 0 {
         return Err(ApicMmioMappingError::EmptyEvidence);
     }
-    if virtual_base.value() % PAGE_BYTES != 0 {
+    if !virtual_base.value().is_multiple_of(PAGE_BYTES) {
         return Err(ApicMmioMappingError::InvalidVirtualRange);
     }
 

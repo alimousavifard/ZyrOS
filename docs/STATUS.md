@@ -129,6 +129,28 @@ buddy delta +1) and netsvc to 8 segment pages
 (frame quota 16 -> 17); serial production proof
 passes with buddy_delta=89.
 
+## QUAL-01 — Kernel Clippy quality (ADR-133, proposed)
+
+Kernel Clippy measured for the first time on
+`5b51be8`: 436 diagnostics including one hard error
+(reversed empty range in the stack-window audit,
+WORKERS=0 operationally), which alone blocked wiring
+kernel Clippy into CI. Error fixed, every safely
+mechanical warning class fixed in kernel and
+memory-core, cfg-only bindings/re-exports gated or
+scoped-allowed with reasons, intentional forget/Store*
+names scoped-allowed. Diagnostics 436 -> 286; plain
+build warnings 285 -> 252, all dead_code (host-model
+and feature-profile code, not deletable without losing
+MODEL coverage). New ratchet gate
+`scripts/check_kernel_clippy.py` +
+`docs/kernel-clippy-baseline.json` fails on any error,
+new lint code, or count increase; CI step ships as a
+manual workflow package (App cannot push workflows),
+not claimed CI-enforced until applied. No behavior,
+ABI or console change. Acceptance after exact-commit
+CI.
+
 ## Reliability stage 3 — REF-01..06 (ADR-128, accepted `e41150c`)
 
 Behavior-preserving refactors: orchestrator phases
