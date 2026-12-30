@@ -12,12 +12,6 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
-- PCI controller inventory candidate: bounded bus-zero
-  AHCI/NVMe/xHCI enumeration before virtio setup (counts and
-  first device per class, no BAR/DMA/config writes), with
-  q35 guest proof. Candidate until the focused proof runs
-  in exact-commit CI.
-
 - SEC-01 Fabric/network security (ADR-132):
   Fabric wire v2 (recipient+session in the signed
   header), challenge-response session
@@ -28,6 +22,18 @@ accepted only after exact-commit CI passes; see
   one); netsvc DRBG (RDRAND/TSC) randomizing TCP
   ISNs, DNS id/source port and DHCP xid. No ABI
   change, still authentication only.
+
+nges to ZyrOS are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
+[Semantic Versioning](https://semver.org/) as defined in
+[docs/RELEASE_POLICY.md](docs/RELEASE_POLICY.md). A milestone is recorded as
+accepted only after exact-commit CI passes; see
+[docs/STATUS.md](docs/STATUS.md) for the full evidence record and
+[docs/decisions/](docs/decisions/README.md) for architecture decisions.
+
+## [Unreleased]
+
+### Added
 
 - INT-01 Intelligence Core foundation (ADR-131, accepted `0d513e3`):
   deterministic goal planner over the agent
