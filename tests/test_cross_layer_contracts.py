@@ -309,7 +309,7 @@ class SupervisorInitContractTests(unittest.TestCase):
         self.assertEqual(texts, {
             "REPLY_UNKNOWN": "unknown command\n",
             "REPLY_HELP": "commands: help health status device agent fabric spawn kill "
-                          "svc net ping udp tcp dhcp dns read write fs format install "
+                          "svc net ping udp tcp dhcp dns read write fs format "
                           "reboot shutdown\n",
             "REPLY_SPAWN_ERROR": "spawn: error\n",
             "REPLY_SPAWN_EXIT": "spawn: exit=42\n",
