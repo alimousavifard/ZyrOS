@@ -132,9 +132,10 @@ The single BSP checks for TX readiness before and after setup and before
 each transmission. The 65,536-read limit bounds polling work without a
 clock. An all-ones status on TX or RX is treated as an unavailable port.
 Either fault disables both directions until reboot. The ring still drains
-and counts admitted bytes, but undeliverable output is discarded. Only
-the fixed fault marker goes to debugcon in addition to existing boot
-markers. This adds one atomic flag and no heap storage.
+and counts admitted bytes, but undeliverable output is discarded. The UART
+reports a fixed marker. If the runtime orchestrator subsequently halts,
+debugcon also records its kernel failure class without the numeric detail
+or serial payload. This adds one atomic flag and no heap storage.
 
 These checks use scripted shutdown input. A production boot without COM1
 has no interactive fallback yet. Restore the UART and reboot for console

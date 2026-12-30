@@ -98,6 +98,11 @@ fn fail(class: &str, detail: u64) -> ! {
     serial::write_str(" detail=");
     serial::write_dec_u64(detail);
     serial::write_str(" retained=1\r\n");
+    // Keep the failure class visible without a working COM1. The caller
+    // supplies a kernel label, never a guest buffer or a physical address.
+    debugcon_write_str("[DEBUG] ZYROS_RUNTIME_FAILURE_CLASS ");
+    debugcon_write_str(class);
+    debugcon_write_str("\r\n");
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_FAILED\r\n");
     arch::x86_64::halt_forever();
 }
