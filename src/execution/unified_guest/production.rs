@@ -38,12 +38,139 @@ enum GptOutcome {
     Invalid(crate::gpt::GptError),
 }
 
+/// STO-03 (ADR-136): ESP/FAT inspection outcome for the
+/// boot record. Only a valid GPT with a reported ESP
+/// partition is inspected, read-only, inside the
+/// partitioned mount; writes stay refused either way.
+#[cfg(zyros_runtime)]
+#[derive(Clone, Copy)]
+enum EspOutcome {
+    None,
+    Valid {
+        partition_index: u16,
+        cluster_sectors: u16,
+        report: crate::fat::RootReport,
+    },
+    Invalid {
+        partition_index: u16,
+        error: crate::fat::FatError,
+    },
+}
+
+/// Read-only ESP inspection: BPB, then the root cluster
+/// chain through the FAT, bounded at
+/// `fat::MAX_ROOT_CLUSTERS` clusters. Every read goes
+/// through the existing single-sector store path; a
+/// failed read is a classed truncation, never a halt,
+/// because the partitioned mount is already the safe
+/// degraded state.
+#[cfg(zyros_runtime)]
+#[inline(never)]
+fn inspect_esp(
+    dev: &mut VirtioBlk,
+    queue: &mut crate::storage::RequestQueue,
+    gpt: &crate::gpt::Gpt,
+    sector: &mut [u8; crate::storage::SECTOR_BYTES],
+) -> EspOutcome {
+    let Some(esp) = gpt.reported[..gpt.reported_len]
+        .iter()
+        .flatten()
+        .find(|partition| partition.class == crate::gpt::PartitionClass::Esp)
+        .copied()
+    else {
+        return EspOutcome::None;
+    };
+    let invalid = |error| EspOutcome::Invalid {
+        partition_index: esp.index,
+        error,
+    };
+    let partition_sectors = esp.last_lba - esp.first_lba + 1;
+    if !store_execute(
+        dev,
+        queue,
+        crate::storage::BlockOp::Read,
+        esp.first_lba,
+        None,
+        Some(sector),
+    ) {
+        return invalid(crate::fat::FatError::Truncated);
+    }
+    let fat = match crate::fat::parse_bpb(sector, partition_sectors) {
+        Ok(fat) => fat,
+        Err(error) => return invalid(error),
+    };
+    let mut scanner = crate::fat::RootScanner::new(fat);
+    let mut visited = [0u32; crate::fat::MAX_ROOT_CLUSTERS];
+    let mut visited_len = 0usize;
+    let mut cluster = fat.root_cluster;
+    loop {
+        if visited_len == crate::fat::MAX_ROOT_CLUSTERS {
+            scanner.report.truncated = true;
+            break;
+        }
+        visited[visited_len] = cluster;
+        visited_len += 1;
+        let first_sector = esp.first_lba + fat.cluster_sector(cluster);
+        let mut ended = false;
+        for offset in 0..u64::from(fat.cluster_sectors) {
+            if !store_execute(
+                dev,
+                queue,
+                crate::storage::BlockOp::Read,
+                first_sector + offset,
+                None,
+                Some(sector),
+            ) {
+                return invalid(crate::fat::FatError::Truncated);
+            }
+            match scanner.feed(sector) {
+                Ok(true) => {}
+                Ok(false) => {
+                    ended = true;
+                    break;
+                }
+                Err(error) => return invalid(error),
+            }
+        }
+        if ended {
+            break;
+        }
+        let (fat_sector, entry_offset) = fat.fat_entry_location(cluster);
+        if !store_execute(
+            dev,
+            queue,
+            crate::storage::BlockOp::Read,
+            esp.first_lba + fat_sector,
+            None,
+            Some(sector),
+        ) {
+            return invalid(crate::fat::FatError::Truncated);
+        }
+        let raw = u32::from_le_bytes([
+            sector[entry_offset],
+            sector[entry_offset + 1],
+            sector[entry_offset + 2],
+            sector[entry_offset + 3],
+        ]);
+        match crate::fat::chain_step(&fat, raw, &visited[..visited_len]) {
+            Ok(crate::fat::ChainStep::End) => break,
+            Ok(crate::fat::ChainStep::Next(next)) => cluster = next,
+            Err(error) => return invalid(error),
+        }
+    }
+    EspOutcome::Valid {
+        partition_index: esp.index,
+        cluster_sectors: fat.cluster_sectors,
+        report: scanner.report,
+    }
+}
+
 #[cfg(zyros_runtime)]
 #[inline(never)]
 fn mount_store(
     dev: &mut VirtioBlk,
     queue: &mut crate::storage::RequestQueue,
-) -> (crate::storage::StoreState, u64, u64, GptOutcome) {
+) -> (crate::storage::StoreState, u64, u64, GptOutcome, EspOutcome) {
     let mut scan = crate::storage::MountScan::new();
     let mut sector = [0u8; crate::storage::SECTOR_BYTES];
     let mut first = [0u8; crate::storage::SECTOR_BYTES];
@@ -102,13 +229,24 @@ fn mount_store(
                 }
             }
         };
-        return (crate::storage::StoreState::partitioned(), 0, 0, outcome);
+        let esp_outcome = match &outcome {
+            GptOutcome::Valid(gpt) => inspect_esp(dev, queue, gpt, &mut sector),
+            _ => EspOutcome::None,
+        };
+        return (
+            crate::storage::StoreState::partitioned(),
+            0,
+            0,
+            outcome,
+            esp_outcome,
+        );
     }
     (
         crate::storage::StoreState::mount(&scan),
         scan.valid_slots,
         scan.corrupt_slots,
         GptOutcome::NotGpt,
+        EspOutcome::None,
     )
 }
 
@@ -484,6 +622,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         store_dma_frames,
         store_buddy_after,
         gpt_outcome,
+        esp_outcome,
     ) = match pci_find_virtio_blk() {
         Err(detail) if detail == 0 || detail == 0x1042 => (
             None,
@@ -495,6 +634,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             0,
             store_buddy_before,
             GptOutcome::NotGpt,
+            EspOutcome::None,
         ),
         Err(detail) => fail("store-absent", detail),
         Ok(found) => {
@@ -536,7 +676,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                 Err(detail) => fail("store-init", detail),
             };
             let mut store_queue = crate::storage::RequestQueue::new();
-            let (store_state, store_valid_slots, store_corrupt_slots, gpt_outcome) =
+            let (store_state, store_valid_slots, store_corrupt_slots, gpt_outcome, esp_outcome) =
                 mount_store(&mut store_dev, &mut store_queue);
             (
                 Some(storage_dma),
@@ -548,6 +688,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                 store_dma_frames,
                 store_buddy_after,
                 gpt_outcome,
+                esp_outcome,
             )
         }
     };
@@ -573,6 +714,48 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         }
         GptOutcome::Invalid(error) => {
             serial::write_str("[INFO] GPT invalid class=");
+            serial::write_str(error.as_str());
+            serial::write_str(" store=refused\r\n");
+        }
+    }
+    // STO-03: bounded ESP/FAT inspection record. The
+    // names are sanitised 8.3 forms from the model; LFN
+    // entries are counted, never decoded.
+    match esp_outcome {
+        EspOutcome::None => {}
+        EspOutcome::Valid {
+            partition_index,
+            cluster_sectors,
+            report,
+        } => {
+            serial::write_str("[INFO] ESP p");
+            serial::write_dec_u64(u64::from(partition_index));
+            serial::write_str(" fat32 cluster_sectors=");
+            serial::write_dec_u64(u64::from(cluster_sectors));
+            serial::write_str(" root_entries=");
+            serial::write_dec_u64(u64::from(report.entries));
+            serial::write_str(" dirs=");
+            serial::write_dec_u64(u64::from(report.dirs));
+            serial::write_str(" lfn=");
+            serial::write_dec_u64(u64::from(report.lfn_entries));
+            if report.truncated {
+                serial::write_str(" truncated=1");
+            }
+            for entry in &report.reported[..report.reported_len] {
+                serial::write_str(" ");
+                serial::write_bytes(&entry.name[..entry.name_len as usize]);
+                serial::write_str(if entry.is_dir { ":dir:" } else { ":file:" });
+                serial::write_dec_u64(u64::from(entry.size));
+            }
+            serial::write_str(" store=refused\r\n");
+        }
+        EspOutcome::Invalid {
+            partition_index,
+            error,
+        } => {
+            serial::write_str("[INFO] ESP p");
+            serial::write_dec_u64(u64::from(partition_index));
+            serial::write_str(" invalid class=");
             serial::write_str(error.as_str());
             serial::write_str(" store=refused\r\n");
         }

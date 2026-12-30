@@ -1,3 +1,17 @@
+## ESP/FAT inspection (STO-03, ADR-136, candidate)
+
+Read-only FAT32 inspection of the first reported ESP inside the
+STO-02 partitioned mount: BPB validated against the GPT partition
+size (geometry, FAT/data layout with checked arithmetic, active-FAT
+selection), root directory listed through a bounded, loop-checked
+FAT chain (64 clusters), LFN entries counted not decoded, first four
+sanitised 8.3 entries reported in one bounded `[INFO] ESP ...`
+record. Invalid FAT is a classed record; writes stay refused and
+the disk stays byte-identical either way. No mount, file read API,
+subdirectory descent, AHCI/NVMe data path or physical-hardware
+claim. Acceptance after exact-commit CI; guest proof CI wiring
+rides the pending manual workflow package.
+
 ## GPT partition discovery (STO-02, ADR-135, candidate)
 
 Read-only GPT discovery during the store mount scan: a legacy store

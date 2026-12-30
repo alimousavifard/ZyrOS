@@ -135,3 +135,4 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [133](ADR-133-kernel-clippy-quality.md) | Kernel Clippy quality: reversed-empty-range error fixed, mechanical warning classes fixed (436 -> 286 diagnostics, build warnings 285 -> 252 all dead_code), warning ratchet gate + baseline, manual CI wiring package | proposed |
 | [134](ADR-134-uefi-disk-boot.md) | File-only GPT/ESP build, direct ACPI handoff, bounded zone plans and masked firmware timer takeover | Candidate |
 | [135](ADR-135-gpt-partition-discovery.md) | Read-only GPT partition discovery before store mount; protective-MBR disks refuse the raw store, valid or invalid | Candidate |
+| [136](ADR-136-esp-fat-inspection.md) | Read-only ESP/FAT32 inspection inside the partitioned mount; bounded root listing, writes stay refused | Candidate |
