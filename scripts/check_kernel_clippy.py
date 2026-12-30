@@ -92,10 +92,15 @@ def run_clippy():
         CLIPPY_CMD,
         cwd=ROOT,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
         text=True,
         check=False,
     )
+    if proc.returncode != 0 and proc.stderr.strip():
+        # Keep diagnostics parseable from stdout, but do not hide
+        # environment failures (missing target/toolchain) from the
+        # operator running the gate.
+        print(proc.stderr.rstrip(), file=sys.stderr)
     return proc.stdout.splitlines(), proc.returncode
 
 
