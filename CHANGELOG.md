@@ -12,6 +12,12 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- ESP/FAT inspection candidate (STO-03, ADR-136):
+  read-only FAT32 BPB validation and bounded root
+  listing on the ESP discovered by STO-02, inside the
+  partitioned mount with writes still refused and media
+  byte-identical. Candidate until exact-commit CI.
+
 - GPT partition discovery candidate (STO-02, ADR-135):
   read-only primary-GPT validation during store mount
   (protective MBR, header/entry CRC32, bounded entry

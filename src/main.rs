@@ -18,6 +18,9 @@ mod drivers;
     zyros_runtime
 ))]
 mod execution;
+/// STO-03 (ADR-136): bounded read-only FAT32 inspection model.
+#[cfg(zyros_unified)]
+mod fat;
 #[cfg(not(feature = "qemu-cr3-rollback-test"))]
 mod gate;
 /// STO-02 (ADR-135): bounded read-only GPT discovery model.
