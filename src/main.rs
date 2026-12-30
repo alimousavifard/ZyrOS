@@ -20,6 +20,9 @@ mod drivers;
 mod execution;
 #[cfg(not(feature = "qemu-cr3-rollback-test"))]
 mod gate;
+/// STO-02 (ADR-135): bounded read-only GPT discovery model.
+#[cfg(zyros_unified)]
+mod gpt;
 mod memory;
 /// NW-02 (ADR-095): net protocol model declared in the
 /// production guest for the kernel virtio-net adapter's

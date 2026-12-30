@@ -1,3 +1,17 @@
+## GPT partition discovery (STO-02, ADR-135, candidate)
+
+Read-only GPT discovery during the store mount scan: a legacy store
+disk (record magic) or fresh disk takes the unchanged path with no
+extra reads; any other protective-MBR disk has its primary GPT
+validated (header/entry CRC32, bounded 128-entry/16 KiB array
+streamed sector by sector, range and overlap checks) and reported
+in one bounded `[INFO] GPT ...` record. Valid or invalid, the store
+mounts `mount=partitioned`: appends, format and identity minting
+refuse classed and the disk stays byte-identical. No partition
+filesystem mount, backup-GPT recovery, AHCI/NVMe data path or
+physical-hardware claim. Acceptance after exact-commit CI; guest
+proof CI wiring rides the pending manual workflow package.
+
 ## QUAL-01 — Kernel Clippy quality (ADR-133, proposed)
 
 Kernel Clippy measured for the first time on

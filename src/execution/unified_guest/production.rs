@@ -26,14 +26,28 @@ use super::*;
 /// alive across the whole dispatch loop, permanently cost
 /// 8 KiB of bootstrap-stack headroom and broke the IRQ
 /// replay gate (>= 32 KiB headroom in the normal control).
+/// STO-02 (ADR-135): GPT discovery outcome for the
+/// boot record. `NotGpt` keeps the legacy store path
+/// byte-identical (no extra reads: sectors 0/1 are the
+/// mount scan's first two slots).
+#[cfg(zyros_runtime)]
+#[derive(Clone, Copy)]
+enum GptOutcome {
+    NotGpt,
+    Valid(crate::gpt::Gpt),
+    Invalid(crate::gpt::GptError),
+}
+
 #[cfg(zyros_runtime)]
 #[inline(never)]
 fn mount_store(
     dev: &mut VirtioBlk,
     queue: &mut crate::storage::RequestQueue,
-) -> (crate::storage::StoreState, u64, u64) {
+) -> (crate::storage::StoreState, u64, u64, GptOutcome) {
     let mut scan = crate::storage::MountScan::new();
     let mut sector = [0u8; crate::storage::SECTOR_BYTES];
+    let mut first = [0u8; crate::storage::SECTOR_BYTES];
+    let mut second = [0u8; crate::storage::SECTOR_BYTES];
     for index in 0..crate::storage::SLOT_COUNT {
         if !store_execute(
             dev,
@@ -45,12 +59,56 @@ fn mount_store(
         ) {
             fail("store-read", index as u64);
         }
+        if index == 0 {
+            first = sector;
+        } else if index == 1 {
+            second = sector;
+        }
         scan.observe(index, &sector);
+    }
+    // STO-02: a legacy store disk announces itself with
+    // the record magic in sector 0 and is never treated
+    // as GPT. Any other disk with a protective MBR is
+    // partitioned (or claims to be): validate the GPT
+    // read-only and refuse the raw store either way, so
+    // boot appends can never overwrite GPT structures.
+    if &first[0..8] != crate::storage::RECORD_MAGIC && crate::gpt::protective_mbr(&first) {
+        let outcome = match crate::gpt::parse_header(&second, dev.capacity_sectors) {
+            Err(error) => GptOutcome::Invalid(error),
+            Ok(header) => {
+                let mut validator = crate::gpt::EntriesValidator::new(header, dev.capacity_sectors);
+                let mut read_ok = true;
+                for offset in 0..header.entry_array_sectors() {
+                    if !store_execute(
+                        dev,
+                        queue,
+                        crate::storage::BlockOp::Read,
+                        header.entries_lba + offset,
+                        None,
+                        Some(&mut sector),
+                    ) {
+                        read_ok = false;
+                        break;
+                    }
+                    validator.feed(&sector);
+                }
+                if read_ok {
+                    match validator.finish() {
+                        Ok(gpt) => GptOutcome::Valid(gpt),
+                        Err(error) => GptOutcome::Invalid(error),
+                    }
+                } else {
+                    GptOutcome::Invalid(crate::gpt::GptError::Truncated)
+                }
+            }
+        };
+        return (crate::storage::StoreState::partitioned(), 0, 0, outcome);
     }
     (
         crate::storage::StoreState::mount(&scan),
         scan.valid_slots,
         scan.corrupt_slots,
+        GptOutcome::NotGpt,
     )
 }
 
@@ -425,6 +483,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         store_corrupt_slots,
         store_dma_frames,
         store_buddy_after,
+        gpt_outcome,
     ) = match pci_find_virtio_blk() {
         Err(detail) if detail == 0 || detail == 0x1042 => (
             None,
@@ -435,6 +494,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             0,
             0,
             store_buddy_before,
+            GptOutcome::NotGpt,
         ),
         Err(detail) => fail("store-absent", detail),
         Ok(found) => {
@@ -476,7 +536,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                 Err(detail) => fail("store-init", detail),
             };
             let mut store_queue = crate::storage::RequestQueue::new();
-            let (store_state, store_valid_slots, store_corrupt_slots) =
+            let (store_state, store_valid_slots, store_corrupt_slots, gpt_outcome) =
                 mount_store(&mut store_dev, &mut store_queue);
             (
                 Some(storage_dma),
@@ -487,9 +547,36 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                 store_corrupt_slots,
                 store_dma_frames,
                 store_buddy_after,
+                gpt_outcome,
             )
         }
     };
+    // STO-02: bounded GPT discovery record before the
+    // store base record. Read-only evidence only; the
+    // partitioned mount refuses every append/format.
+    match gpt_outcome {
+        GptOutcome::NotGpt => {}
+        GptOutcome::Valid(gpt) => {
+            serial::write_str("[INFO] GPT partitions=");
+            serial::write_dec_u64(u64::from(gpt.count));
+            for partition in gpt.reported[..gpt.reported_len].iter().flatten() {
+                serial::write_str(" p");
+                serial::write_dec_u64(u64::from(partition.index));
+                serial::write_str("=");
+                serial::write_str(partition.class.as_str());
+                serial::write_str(":");
+                serial::write_dec_u64(partition.first_lba);
+                serial::write_str("-");
+                serial::write_dec_u64(partition.last_lba);
+            }
+            serial::write_str(" store=refused\r\n");
+        }
+        GptOutcome::Invalid(error) => {
+            serial::write_str("[INFO] GPT invalid class=");
+            serial::write_str(error.as_str());
+            serial::write_str(" store=refused\r\n");
+        }
+    }
     // NV-08 node identity: generated at first boot (or
     // on an NV-07 v1 disk) from the TSC mixed with
     // discovered device/root facts, persisted in the

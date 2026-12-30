@@ -134,3 +134,4 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [132](ADR-132-fabric-network-security.md) | Fabric/network security: wire v2 recipient+session, challenge-response establishment, reflection/replay/reboot fixes, operator key provisioning (no compiled-in key), DRBG-randomized TCP ISN/DNS id+port/DHCP xid | accepted on main `5b51be8` |
 | [133](ADR-133-kernel-clippy-quality.md) | Kernel Clippy quality: reversed-empty-range error fixed, mechanical warning classes fixed (436 -> 286 diagnostics, build warnings 285 -> 252 all dead_code), warning ratchet gate + baseline, manual CI wiring package | proposed |
 | [134](ADR-134-uefi-disk-boot.md) | File-only GPT/ESP build, direct ACPI handoff, bounded zone plans and masked firmware timer takeover | Candidate |
+| [135](ADR-135-gpt-partition-discovery.md) | Read-only GPT partition discovery before store mount; protective-MBR disks refuse the raw store, valid or invalid | Candidate |
