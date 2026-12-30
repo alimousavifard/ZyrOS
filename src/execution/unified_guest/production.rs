@@ -956,10 +956,10 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             )
         }
     };
-    // STO-05/06 (ADR-138/139): dry-run install plan
-    // from the builder streamed during mount plus the
-    // STO-03/04 boot facts. Evaluation only: no consent
-    // command exists and no step is executed.
+    // STO-05/06 (ADR-138/139): install plan from the
+    // builder streamed during mount plus the STO-03/04
+    // boot facts. STO-07: execution exists only behind
+    // the explicit operator consent command.
     let install_plan = match (&gpt_outcome, plan_builder) {
         (GptOutcome::Valid(gpt), Some(builder)) => {
             let boot = match &esp_outcome {
@@ -981,6 +981,42 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             Some(builder.finish(Some(gpt.count), &boot))
         }
         _ => None,
+    };
+    // STO-07 (ADR-140): read-only journal classification
+    // for a ready plan. Boot never writes: intent and
+    // corrupt states are reported, and only the exact
+    // operator consent command may complete a format.
+    let install_state = match install_plan {
+        Some(plan) if plan.ready => {
+            let data = plan.data.expect("ready plan has data");
+            let mut slot_a = [0u8; crate::storage::SECTOR_BYTES];
+            let mut slot_b = [0u8; crate::storage::SECTOR_BYTES];
+            let read_a = store_execute(
+                &mut store_dev,
+                &mut store_queue,
+                crate::storage::BlockOp::Read,
+                data.first_lba,
+                None,
+                Some(&mut slot_a),
+            );
+            let read_b = read_a
+                && store_execute(
+                    &mut store_dev,
+                    &mut store_queue,
+                    crate::storage::BlockOp::Read,
+                    data.first_lba + 1,
+                    None,
+                    Some(&mut slot_b),
+                );
+            if read_b {
+                crate::install::classify_format(&plan, &slot_a, &slot_b)
+            } else {
+                crate::install::FormatState::Corrupt {
+                    reason: "header-read",
+                }
+            }
+        }
+        _ => crate::install::FormatState::Blocked,
     };
     // STO-02: bounded GPT discovery record before the
     // store base record. Read-only evidence only; the
@@ -1069,9 +1105,9 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             serial::write_str(" store=refused\r\n");
         }
     }
-    // STO-05/06: bounded dry-run plan record. The
+    // STO-05/06/07: bounded plan record. The
     // confirmation suffix is printed only for a ready
-    // plan, and even then no command accepts it yet.
+    // plan; execution requires the exact consent line.
     if let Some(plan) = install_plan {
         serial::write_str("[INFO] install-plan identity=");
         serial::write_hex_u64(plan.identity);
@@ -1123,7 +1159,27 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             }
             serial::write_str(" confirm=none");
         }
-        serial::write_str(" execution=dry-run store=refused\r\n");
+        serial::write_str(" execution=consent-gated store=refused\r\n");
+        // STO-07: bounded journal state record.
+        serial::write_str("[INFO] install-state state=");
+        serial::write_str(install_state.as_str());
+        serial::write_str(" generation=");
+        serial::write_dec_u64(install_state.generation());
+        serial::write_str(" identity=");
+        serial::write_str(match install_state {
+            crate::install::FormatState::None
+            | crate::install::FormatState::Intent { .. }
+            | crate::install::FormatState::Formatted { .. } => "match",
+            crate::install::FormatState::Corrupt {
+                reason: "identity-mismatch",
+            } => "mismatch",
+            _ => "unknown",
+        });
+        if let crate::install::FormatState::Corrupt { reason } = install_state {
+            serial::write_str(" class=");
+            serial::write_str(reason);
+        }
+        serial::write_str(" store=refused\r\n");
     }
     // NV-08 node identity: generated at first boot (or
     // on an NV-07 v1 disk) from the TSC mixed with
@@ -1449,6 +1505,9 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             io_tracker: crate::unified::IoTracker::new(),
             phase: crate::unified::PhaseTracker::new(),
             store: store_state,
+            install_plan,
+            install_state,
+            install_attempts: 0,
             io: None,
             store_dev,
             store_queue,

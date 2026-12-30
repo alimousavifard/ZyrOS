@@ -266,6 +266,12 @@ struct UnifiedContext {
     /// legacy virtio-blk device and the bounded request
     /// queue. Absent in the isolated profile.
     store: crate::storage::StoreState,
+    /// STO-07: boot-time install plan + journal state.
+    /// Execution only via the consent command; the
+    /// general store stays refused on partitioned disks.
+    install_plan: Option<crate::install::Plan>,
+    install_state: crate::install::FormatState,
+    install_attempts: u64,
     io: Option<io::Operation>,
     store_dev: VirtioBlk,
     store_queue: crate::storage::RequestQueue,

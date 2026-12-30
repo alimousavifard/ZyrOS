@@ -12,6 +12,16 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- Consent-gated journaled install format candidate
+  (STO-07, ADR-140): boot-time read-only journal
+  classification (none/intent/formatted/corrupt) and the
+  exact `install INSTALL ZYROS <suffix>` operator command
+  (ABI v0.21 `STORE_INSTALL_FORMAT`) writing only the two
+  header sectors inside a ready plan's data partition
+  (intent/flush/committed/readback journal, power-loss
+  states, zero-write refusals). Candidate until
+  exact-commit CI.
+
 - Streamed install-plan inputs candidate (STO-06,
   ADR-139): plan builder fed every validated GPT entry
   during the mount scan (up to 128, bounded state, no

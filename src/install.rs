@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! STO-05 (ADR-138) + STO-06 (ADR-139): target-disk
-//! identity and dry-run install plan model, streamed
-//! over up to all 128 GPT entries.
+//! STO-05 (ADR-138) + STO-06 (ADR-139) + STO-07
+//! (ADR-140): target-disk identity, install plan
+//! model streamed over up to all 128 GPT entries, and
+//! the journaled data-partition format header model.
 //!
 //! Pure, allocation-free and standalone via
 //! `rustc --edition 2021 --test src/install.rs`, like
@@ -10,13 +11,12 @@
 //! GUID, the reported GPT partitions with type/unique
 //! GUIDs, and whether the ESP FAT volume and its
 //! `EFI/BOOT/BOOTX64.EFI` verified. The output is a
-//! plan evaluation only: identity digest, classed
-//! blockers, and the enumerated steps a future
-//! installer would take. Nothing here authorises or
-//! performs a write; there is deliberately no execution
-//! path in this increment, and even a correct operator
-//! consent token only yields
-//! `consent=accepted execution=unavailable-dry-run`.
+//! plan evaluation: identity digest, classed blockers,
+//! and the enumerated installer steps. STO-07 adds the
+//! format header/journal model; execution exists only
+//! behind the explicit operator consent command in the
+//! guest, never at boot, and writes stay strictly
+//! inside the data partition header sectors.
 //!
 //! The identity digest is FNV-1a 64-bit over canonical
 //! fields. It binds the confirmation token to the exact
@@ -35,13 +35,13 @@ pub const MAX_BLOCKERS: usize = 6;
 /// storing of whole partition records beyond the ESP
 /// and data candidates.
 pub const MAX_STREAMED: usize = 128;
-/// Exact phrase a future destructive execution would
-/// require alongside the identity confirmation suffix.
-// Host-model surface until an execution command exists.
-#[allow(dead_code)]
+/// Exact phrase destructive execution requires
+/// alongside the identity confirmation suffix.
 pub const CONSENT_PHRASE: &[u8] = b"INSTALL ZYROS";
-/// Enumerated future steps; the last three are NOT
-/// executed by this increment.
+/// Enumerated installer steps. STO-07 executes
+/// verify-identity, preserve-esp, format-data and
+/// verify-readback for the header journal only;
+/// write-store-identity remains future work.
 pub const PLAN_STEPS: [&str; 5] = [
     "verify-identity",
     "preserve-esp",
@@ -176,6 +176,10 @@ pub struct Plan {
     pub partition_count: u16,
     pub reserved_count: u16,
     pub unknown_count: u16,
+    /// STO-07: verified bootloader facts bound into
+    /// the format header.
+    pub boot_size: u32,
+    pub boot_digest: u64,
     pub blockers: [Option<Blocker>; MAX_BLOCKERS],
     pub blockers_len: usize,
 }
@@ -386,6 +390,8 @@ impl PlanBuilder {
             partition_count: self.seen,
             reserved_count: self.reserved_count,
             unknown_count: self.unknown_count,
+            boot_size: boot.size,
+            boot_digest: boot.digest,
             blockers,
             blockers_len,
         }
@@ -417,21 +423,20 @@ pub fn confirmation_suffix(identity: u64) -> [u8; 8] {
     suffix
 }
 
-/// Consent outcome. Acceptance still cannot execute:
-/// this increment has no destructive path at all.
-// Host-model surface until an execution command exists.
-#[allow(dead_code)]
+/// Consent outcome for the operator command. Only
+/// `Accepted` may start the journaled format; every
+/// refusal is zero-write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Consent {
-    AcceptedDryRun,
+    Accepted,
     Refused,
 }
 
 impl Consent {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::AcceptedDryRun => "consent=accepted execution=unavailable-dry-run",
-            Self::Refused => "consent=refused execution=unavailable-dry-run",
+            Self::Accepted => "consent=accepted",
+            Self::Refused => "consent=refused",
         }
     }
 }
@@ -440,8 +445,6 @@ impl Consent {
 /// plan: exact phrase plus the identity suffix. The
 /// suffix comparison does not early-exit on mismatch.
 /// A blocked plan refuses every token.
-// Host-model surface until an execution command exists.
-#[allow(dead_code)]
 pub fn check_consent(plan: &Plan, phrase: &[u8], suffix: &[u8]) -> Consent {
     let expected = confirmation_suffix(plan.identity);
     let mut difference = u8::from(suffix.len() != expected.len());
@@ -450,9 +453,235 @@ pub fn check_consent(plan: &Plan, phrase: &[u8], suffix: &[u8]) -> Consent {
         difference |= got ^ want;
     }
     if plan.ready && phrase == CONSENT_PHRASE && difference == 0 {
-        Consent::AcceptedDryRun
+        Consent::Accepted
     } else {
         Consent::Refused
+    }
+}
+
+/// STO-07 format header magic (data partition sectors
+/// 0 and 1, slots A and B).
+pub const FORMAT_MAGIC: &[u8; 8] = b"ZYROSDAT";
+pub const FORMAT_VERSION: u16 = 1;
+pub const FORMAT_SECTOR_BYTES: usize = 512;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormatSlotState {
+    Intent,
+    Committed,
+}
+
+impl FormatSlotState {
+    const fn code(self) -> u8 {
+        match self {
+            Self::Intent => 1,
+            Self::Committed => 2,
+        }
+    }
+}
+
+/// One journal header slot, decoded and validated
+/// against the ready plan it claims to belong to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FormatHeader {
+    pub state: FormatSlotState,
+    pub slot: u8,
+    pub generation: u64,
+}
+
+/// Power-loss classification of the two header slots.
+/// `Intent` is an interrupted format that consent may
+/// complete at the same generation; `Formatted` is a
+/// completed journal; `Corrupt` blocks every write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormatState {
+    None,
+    Intent {
+        generation: u64,
+    },
+    Formatted {
+        generation: u64,
+    },
+    Corrupt {
+        reason: &'static str,
+    },
+    /// No ready plan: headers were not inspected.
+    Blocked,
+}
+
+impl FormatState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Intent { .. } => "intent",
+            Self::Formatted { .. } => "formatted",
+            Self::Corrupt { .. } => "corrupt",
+            Self::Blocked => "blocked",
+        }
+    }
+    pub const fn generation(self) -> u64 {
+        match self {
+            Self::Intent { generation } | Self::Formatted { generation } => generation,
+            _ => 0,
+        }
+    }
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    // CRC-32 IEEE reflected, same polynomial as GPT.
+    let mut crc = 0xffff_ffffu32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+        }
+    }
+    !crc
+}
+
+/// Encode one 512-byte journal header sector for a
+/// ready plan. Layout: magic, version, state, slot,
+/// generation, identity, data first/last LBA, ESP
+/// index, bootloader size/digest, zero padding, CRC32
+/// over the first 508 bytes in the last four.
+pub fn encode_format_header(
+    plan: &Plan,
+    state: FormatSlotState,
+    slot: u8,
+    generation: u64,
+) -> [u8; FORMAT_SECTOR_BYTES] {
+    let mut sector = [0u8; FORMAT_SECTOR_BYTES];
+    let (Some(esp), Some(data)) = (plan.esp, plan.data) else {
+        return sector;
+    };
+    sector[0..8].copy_from_slice(FORMAT_MAGIC);
+    sector[8..10].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
+    sector[10] = state.code();
+    sector[11] = slot;
+    sector[12..20].copy_from_slice(&generation.to_le_bytes());
+    sector[20..28].copy_from_slice(&plan.identity.to_le_bytes());
+    sector[28..36].copy_from_slice(&data.first_lba.to_le_bytes());
+    sector[36..44].copy_from_slice(&data.last_lba.to_le_bytes());
+    sector[44..46].copy_from_slice(&esp.index.to_le_bytes());
+    sector[46..50].copy_from_slice(&plan.boot_size.to_le_bytes());
+    sector[50..58].copy_from_slice(&plan.boot_digest.to_le_bytes());
+    let crc = crc32(&sector[..508]);
+    sector[508..512].copy_from_slice(&crc.to_le_bytes());
+    sector
+}
+
+enum SlotParse {
+    Absent,
+    Header(FormatHeader),
+    Corrupt(&'static str),
+}
+
+fn parse_format_slot(plan: &Plan, sector: &[u8; FORMAT_SECTOR_BYTES], slot: u8) -> SlotParse {
+    if &sector[0..8] != FORMAT_MAGIC {
+        // No journal claim: old data-partition contents
+        // a consented format may overwrite.
+        return SlotParse::Absent;
+    }
+    let stored_crc = u32::from_le_bytes([sector[508], sector[509], sector[510], sector[511]]);
+    if crc32(&sector[..508]) != stored_crc {
+        return SlotParse::Corrupt("header-crc");
+    }
+    let version = u16::from_le_bytes([sector[8], sector[9]]);
+    let state = match sector[10] {
+        1 => FormatSlotState::Intent,
+        2 => FormatSlotState::Committed,
+        _ => return SlotParse::Corrupt("header-fields"),
+    };
+    let generation = u64::from_le_bytes(sector[12..20].try_into().unwrap());
+    let identity = u64::from_le_bytes(sector[20..28].try_into().unwrap());
+    let data_first = u64::from_le_bytes(sector[28..36].try_into().unwrap());
+    let data_last = u64::from_le_bytes(sector[36..44].try_into().unwrap());
+    let esp_index = u16::from_le_bytes([sector[44], sector[45]]);
+    let boot_size = u32::from_le_bytes(sector[46..50].try_into().unwrap());
+    let boot_digest = u64::from_le_bytes(sector[50..58].try_into().unwrap());
+    let (Some(esp), Some(data)) = (plan.esp, plan.data) else {
+        return SlotParse::Corrupt("header-fields");
+    };
+    if version != FORMAT_VERSION
+        || sector[11] != slot
+        || generation == 0
+        || sector[58..508].iter().any(|&byte| byte != 0)
+    {
+        return SlotParse::Corrupt("header-fields");
+    }
+    if identity != plan.identity
+        || data_first != data.first_lba
+        || data_last != data.last_lba
+        || esp_index != esp.index
+        || boot_size != plan.boot_size
+        || boot_digest != plan.boot_digest
+    {
+        return SlotParse::Corrupt("identity-mismatch");
+    }
+    SlotParse::Header(FormatHeader {
+        state,
+        slot,
+        generation,
+    })
+}
+
+/// Classify both header slots against a ready plan.
+/// Sequence written by the guest: intent A, flush,
+/// committed B, flush, readback, committed A, flush,
+/// readback. Any power-loss point therefore leaves
+/// none, intent-only, or a committed slot; anything
+/// else is corrupt and blocks writes.
+pub fn classify_format(
+    plan: &Plan,
+    slot_a: &[u8; FORMAT_SECTOR_BYTES],
+    slot_b: &[u8; FORMAT_SECTOR_BYTES],
+) -> FormatState {
+    if !plan.ready {
+        return FormatState::Blocked;
+    }
+    let a = parse_format_slot(plan, slot_a, 0);
+    let b = parse_format_slot(plan, slot_b, 1);
+    match (a, b) {
+        (SlotParse::Corrupt(reason), _) | (_, SlotParse::Corrupt(reason)) => {
+            FormatState::Corrupt { reason }
+        }
+        (SlotParse::Absent, SlotParse::Absent) => FormatState::None,
+        (SlotParse::Header(header), SlotParse::Absent)
+        | (SlotParse::Absent, SlotParse::Header(header)) => match header.state {
+            FormatSlotState::Intent => FormatState::Intent {
+                generation: header.generation,
+            },
+            FormatSlotState::Committed => FormatState::Formatted {
+                generation: header.generation,
+            },
+        },
+        (SlotParse::Header(first), SlotParse::Header(second)) => {
+            if first.generation != second.generation {
+                return FormatState::Corrupt {
+                    reason: "generation-mismatch",
+                };
+            }
+            match (first.state, second.state) {
+                (FormatSlotState::Intent, FormatSlotState::Intent) => FormatState::Intent {
+                    generation: first.generation,
+                },
+                _ => FormatState::Formatted {
+                    generation: first.generation,
+                },
+            }
+        }
+    }
+}
+
+/// Generation a consented format would write, or
+/// `None` when the state refuses (already formatted,
+/// corrupt, or blocked plan). Intent completes at its
+/// own generation; none starts generation 1.
+pub fn format_generation(state: FormatState) -> Option<u64> {
+    match state {
+        FormatState::None => Some(1),
+        FormatState::Intent { generation } => Some(generation),
+        _ => None,
     }
 }
 
@@ -527,12 +756,9 @@ mod tests {
         let suffix = confirmation_suffix(plan.identity);
         assert_eq!(
             check_consent(&plan, CONSENT_PHRASE, &suffix),
-            Consent::AcceptedDryRun
+            Consent::Accepted
         );
-        assert_eq!(
-            Consent::AcceptedDryRun.as_str(),
-            "consent=accepted execution=unavailable-dry-run"
-        );
+        assert_eq!(Consent::Accepted.as_str(), "consent=accepted");
         assert_eq!(
             check_consent(&plan, b"install zyros", &suffix),
             Consent::Refused
@@ -701,5 +927,92 @@ mod tests {
             ]
         );
         assert_eq!(MIN_DATA_SECTORS, 131_072);
+    }
+
+    #[test]
+    fn format_journal_power_loss_states() {
+        let plan = evaluate(&disk(2), &[esp(), data()], &boot());
+        let zero = [0u8; FORMAT_SECTOR_BYTES];
+        assert_eq!(classify_format(&plan, &zero, &zero), FormatState::None);
+        assert_eq!(format_generation(FormatState::None), Some(1));
+        // Old filesystem contents without the magic are
+        // still none: consent may overwrite the headers.
+        let mut old = [0x5au8; FORMAT_SECTOR_BYTES];
+        old[0..8].copy_from_slice(b"OLDDATA!");
+        assert_eq!(classify_format(&plan, &old, &old), FormatState::None);
+        let intent_a = encode_format_header(&plan, FormatSlotState::Intent, 0, 1);
+        assert_eq!(
+            classify_format(&plan, &intent_a, &zero),
+            FormatState::Intent { generation: 1 }
+        );
+        assert_eq!(
+            format_generation(FormatState::Intent { generation: 7 }),
+            Some(7)
+        );
+        let committed_b = encode_format_header(&plan, FormatSlotState::Committed, 1, 1);
+        assert_eq!(
+            classify_format(&plan, &intent_a, &committed_b),
+            FormatState::Formatted { generation: 1 }
+        );
+        let committed_a = encode_format_header(&plan, FormatSlotState::Committed, 0, 1);
+        assert_eq!(
+            classify_format(&plan, &committed_a, &committed_b),
+            FormatState::Formatted { generation: 1 }
+        );
+        assert_eq!(
+            format_generation(FormatState::Formatted { generation: 1 }),
+            None
+        );
+    }
+
+    #[test]
+    fn format_journal_corruption_blocks() {
+        let plan = evaluate(&disk(2), &[esp(), data()], &boot());
+        let zero = [0u8; FORMAT_SECTOR_BYTES];
+        let mut torn = encode_format_header(&plan, FormatSlotState::Committed, 1, 1);
+        torn[20] ^= 1;
+        assert_eq!(
+            classify_format(&plan, &zero, &torn),
+            FormatState::Corrupt {
+                reason: "header-crc"
+            }
+        );
+        // A header for another identity (valid CRC) is a
+        // mismatch, never a format target.
+        let mut other_boot = boot();
+        other_boot.digest ^= 1;
+        let other = evaluate(&disk(2), &[esp(), data()], &other_boot);
+        let foreign = encode_format_header(&other, FormatSlotState::Intent, 0, 1);
+        assert_eq!(
+            classify_format(&plan, &foreign, &zero),
+            FormatState::Corrupt {
+                reason: "identity-mismatch"
+            }
+        );
+        let intent_a = encode_format_header(&plan, FormatSlotState::Intent, 0, 1);
+        let committed_b2 = encode_format_header(&plan, FormatSlotState::Committed, 1, 2);
+        assert_eq!(
+            classify_format(&plan, &intent_a, &committed_b2),
+            FormatState::Corrupt {
+                reason: "generation-mismatch"
+            }
+        );
+        // Wrong slot byte with repaired CRC.
+        let mut wrong_slot = intent_a;
+        wrong_slot[11] = 1;
+        let crc = crc32(&wrong_slot[..508]);
+        wrong_slot[508..512].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(
+            classify_format(&plan, &wrong_slot, &zero),
+            FormatState::Corrupt {
+                reason: "header-fields"
+            }
+        );
+        let blocked = evaluate(&disk(1), &[esp()], &boot());
+        assert_eq!(
+            classify_format(&blocked, &intent_a, &zero),
+            FormatState::Blocked
+        );
+        assert_eq!(format_generation(FormatState::Blocked), None);
     }
 }

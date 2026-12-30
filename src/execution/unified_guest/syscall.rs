@@ -946,6 +946,69 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                         frame.rax = (-EPERM) as u64;
                     }
                 }
+            } else if op == STORE_INSTALL_FORMAT {
+                // STO-07 (ADR-140): consent-gated journaled
+                // data-partition format. Init-only (checked
+                // above). Every refusal is zero-write:
+                // blocked/absent plan or wrong suffix is
+                // -EPERM, already-formatted or corrupt
+                // journal is -EBUSY. Only a ready plan, the
+                // exact consent suffix and a none/intent
+                // journal start the io journal sequence,
+                // whose writes stay inside the data
+                // partition header sectors.
+                if frame.rdx != 8 {
+                    frame.rax = (-EINVAL) as u64;
+                    resume(context, id, slot, frame);
+                    return;
+                }
+                let Some(buffer) = copyin128(context, root, frame.rsi, 8) else {
+                    frame.rax = (-EFAULT) as u64;
+                    resume(context, id, slot, frame);
+                    return;
+                };
+                let suffix = &buffer[..8];
+                let plan = context.install_plan;
+                let consent_ok = plan.is_some_and(|plan| {
+                    crate::install::check_consent(&plan, crate::install::CONSENT_PHRASE, suffix)
+                        == crate::install::Consent::Accepted
+                });
+                if !consent_ok {
+                    serial::write_str(
+                        "[INFO] install-format result=refused class=consent writes=0\r\n",
+                    );
+                    frame.rax = (-EPERM) as u64;
+                    resume(context, id, slot, frame);
+                    return;
+                }
+                let plan = plan.expect("consent implies plan");
+                let Some(generation) = crate::install::format_generation(context.install_state)
+                else {
+                    serial::write_str("[INFO] install-format result=refused class=");
+                    serial::write_str(match context.install_state {
+                        crate::install::FormatState::Formatted { .. } => "already-formatted",
+                        crate::install::FormatState::Corrupt { reason } => reason,
+                        _ => "blocked",
+                    });
+                    serial::write_str(" writes=0\r\n");
+                    frame.rax = (-EBUSY) as u64;
+                    resume(context, id, slot, frame);
+                    return;
+                };
+                context.install_attempts += 1;
+                serial::write_str("[INFO] install-format result=start generation=");
+                serial::write_dec_u64(generation);
+                serial::write_str(" attempt=");
+                serial::write_dec_u64(context.install_attempts);
+                serial::write_str(" identity=");
+                serial::write_hex_u64(plan.identity);
+                serial::write_str("\r\n");
+                if let Some(errno) = io::start_install_format(context, id, frame, plan, generation)
+                {
+                    frame.rax = (-errno) as u64;
+                    resume(context, id, slot, frame);
+                }
+                return;
             } else if matches!(
                 op,
                 STORE_FS_PUT | STORE_FS_GET | STORE_FS_LIST | STORE_FS_DELETE

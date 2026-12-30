@@ -212,6 +212,10 @@ pub const STORE_FS_DELETE: u64 = abi::STORE_FS_DELETE;
 /// format/repair store op; see the ABI numbers module.
 #[allow(dead_code)]
 pub const STORE_FORMAT: u64 = abi::STORE_FORMAT;
+/// STO-07 (ADR-140, ABI v0.21 append): consent-gated
+/// journaled data-partition format store op.
+#[allow(dead_code)]
+pub const STORE_INSTALL_FORMAT: u64 = abi::STORE_INSTALL_FORMAT;
 #[allow(dead_code)]
 pub const FS_BUFFER_BYTES: usize = abi::FS_BUFFER_BYTES;
 #[allow(dead_code)]
@@ -2403,6 +2407,27 @@ mod tests {
             (2, 3, 4, 5)
         );
         assert_eq!(STORE_FORMAT, 6);
+        assert_eq!(STORE_INSTALL_FORMAT, 7);
+        // STO-07: exact consent line shape only.
+        assert_eq!(
+            parse_operator_command(b"install INSTALL ZYROS 0123abcd"),
+            OperatorCommand::InstallFormat
+        );
+        assert_eq!(OperatorCommand::InstallFormat.code(), 44);
+        assert_eq!(
+            install_suffix(b"install INSTALL ZYROS 0123abcd"),
+            Some(b"0123abcd".as_slice())
+        );
+        for line in [
+            b"install".as_slice(),
+            b"install INSTALL ZYROS".as_slice(),
+            b"install INSTALL ZYROS 0123ABCd".as_slice(),
+            b"install INSTALL ZYROS 0123abc".as_slice(),
+            b"install INSTALL ZYROS 0123abcde".as_slice(),
+            b"INSTALL ZYROS 0123abcd".as_slice(),
+        ] {
+            assert_eq!(parse_operator_command(line), OperatorCommand::Unknown);
+        }
         // STO-01: bare format prompts, exact confirm runs.
         assert_eq!(parse_operator_command(b"format"), OperatorCommand::Format);
         assert_eq!(

@@ -40,7 +40,7 @@ use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 
 use zyros_abi::sdk::{self, Error};
 use zyros_abi::{
-    DATA_VA, EAGAIN, ECHILD, EINVAL, ENOENT, ENOMEM, ENOSPC, EPERM, EPIPE, INIT_BOOT_FLAG_DEMO,
+    DATA_VA, EAGAIN, EBUSY, ECHILD, EINVAL, ENOENT, ENOMEM, ENOSPC, EPERM, EPIPE, INIT_BOOT_FLAG_DEMO,
     NODE_OP_AGENT, NODE_OP_DEVICE, NODE_OP_HEALTH, NODE_OP_STATUS, POWER_REBOOT, POWER_SHUTDOWN,
     SVC_CONTROL_RESTART, SVC_CONTROL_START, SVC_CONTROL_STOP,
 };
@@ -52,7 +52,7 @@ use zyros_abi::{
 /// supervisor/operator model.
 const REPLY_UNKNOWN: &[u8] = b"unknown command\n";
 const REPLY_HELP: &[u8] =
-    b"commands: help health status device agent fabric spawn kill svc net ping udp tcp dhcp dns read write fs format reboot shutdown\n";
+    b"commands: help health status device agent fabric spawn kill svc net ping udp tcp dhcp dns read write fs format install reboot shutdown\n";
 const REPLY_SPAWN_ERROR: &[u8] = b"spawn: error\n";
 const REPLY_SPAWN_EXIT: &[u8] = b"spawn: exit=42\n";
 const REPLY_KILL: &[u8] = b"kill: status=265 restarted=1\n";
@@ -92,6 +92,11 @@ const REPLY_FORMAT_CONFIRM: &[u8] = b"format: type 'format confirm' to erase dis
 const REPLY_FORMAT_DONE: &[u8] = b"format: done\n";
 const REPLY_FORMAT_REFUSED: &[u8] = b"format: refused\n";
 const REPLY_FORMAT_ERROR: &[u8] = b"format: error\n";
+/// STO-07 consent-gated install format replies.
+const REPLY_INSTALL_FORMATTED: &[u8] = b"install: formatted\n";
+const REPLY_INSTALL_REFUSED: &[u8] = b"install: refused\n";
+const REPLY_INSTALL_BUSY: &[u8] = b"install: busy\n";
+const REPLY_INSTALL_ERROR: &[u8] = b"install: error\n";
 const BANNER: &[u8] = b"ZYROS-INIT\n";
 const CONSOLE_OK: &[u8] = b"ZYROS-CONSOLE-OK\n";
 /// Net/ping/udp reply templates; digits and the arp
@@ -619,6 +624,10 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
             // SEC-01 fabric key provisioning (43);
             // works while netsvc is stopped.
             43 => fabric_key_command(),
+            // STO-07 consent-gated install format (44):
+            // exact `install INSTALL ZYROS <suffix>`
+            // line; kernel checks suffix/state zero-write.
+            44 => install_format_command(),
             _ => bad(),
         }
     }
@@ -1220,6 +1229,24 @@ fn format_command() {
         Ok(_) => bad(),
         Err(Error(EPERM)) => reply(REPLY_FORMAT_REFUSED),
         Err(_) => reply(REPLY_FORMAT_ERROR),
+    }
+}
+
+/// STO-07: pass the consent suffix (last 8 bytes of
+/// the exact line) to the kernel journal format.
+fn install_format_command() {
+    let total = line_len();
+    if total < 8 {
+        bad();
+    }
+    let mut suffix = [0u8; 8];
+    suffix.copy_from_slice(&line()[total - 8..total]);
+    match sdk::store_install_format(&suffix) {
+        Ok(0) => reply(REPLY_INSTALL_FORMATTED),
+        Ok(_) => bad(),
+        Err(Error(EPERM)) => reply(REPLY_INSTALL_REFUSED),
+        Err(Error(EBUSY)) => reply(REPLY_INSTALL_BUSY),
+        Err(_) => reply(REPLY_INSTALL_ERROR),
     }
 }
 

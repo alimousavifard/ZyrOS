@@ -101,6 +101,14 @@ pub enum OperatorCommand {
     /// in; `fabric` without a provisioned key is
     /// refused by init. Code appends after Dns.
     FabricKey,
+    /// STO-07 (ADR-140): `install INSTALL ZYROS
+    /// <8 lower-hex suffix>` is the only execution
+    /// surface for the journaled data-partition
+    /// format. Parsing only checks shape; the kernel
+    /// checks the suffix against the ready plan
+    /// identity and refuses every mismatch zero-write.
+    /// Code appends after FabricKey.
+    InstallFormat,
     Unknown,
     Empty,
 }
@@ -160,6 +168,7 @@ impl OperatorCommand {
             Self::Dhcp => 41,
             Self::Dns => 42,
             Self::FabricKey => 43,
+            Self::InstallFormat => 44,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -212,6 +221,7 @@ impl OperatorCommand {
             Self::Dhcp => "dhcp",
             Self::Dns => "dns",
             Self::FabricKey => "fabric-key",
+            Self::InstallFormat => "install-format",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -406,6 +416,20 @@ const fn svc_command(op: ServiceControlOp, service: u64) -> OperatorCommand {
     OperatorCommand::SvcControl { op, service }
 }
 
+/// STO-07: the 8 lowercase hex suffix of an exact
+/// `install INSTALL ZYROS <suffix>` consent line.
+pub fn install_suffix(line: &[u8]) -> Option<&[u8]> {
+    let suffix = line.strip_prefix(b"install INSTALL ZYROS ".as_slice())?;
+    if suffix.len() != 8
+        || !suffix
+            .iter()
+            .all(|&byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return None;
+    }
+    Some(suffix)
+}
+
 pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
     let trimmed = operator_line(line);
     match trimmed {
@@ -448,6 +472,7 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         _ if tcp_target(trimmed).is_some() => OperatorCommand::TcpClient,
         _ if dns_name(trimmed).is_some() => OperatorCommand::Dns,
         _ if fabric_key_hex(trimmed).is_some() => OperatorCommand::FabricKey,
+        _ if install_suffix(trimmed).is_some() => OperatorCommand::InstallFormat,
         _ if note_text(trimmed).is_some() => OperatorCommand::WriteNote,
         _ if fs_put_parts(trimmed).is_some() => OperatorCommand::FsPut,
         _ if fs_name_arg(trimmed, b"fs get ").is_some() => OperatorCommand::FsGet,

@@ -1,9 +1,9 @@
-# Target identity and dry-run install plan (STO-05, streamed STO-06)
+# Target identity and install plan (STO-05, streamed STO-06)
 
 Candidate for WBS 02.01 / delivery-plan phase 3 (persistent
 storage, fifth increment; STO-06 streams the inputs over
-all GPT entries). Dry-run only: no format, no write,
-no installer execution, and no command accepts consent yet.
+all GPT entries). STO-07 (ADR-140) executes the format-data
+step behind the exact consent line; see INSTALL_FORMAT.md.
 The identity digest is FNV-1a, **not** cryptographic; it binds
 a future confirmation token to the exact layout the operator
 saw, nothing more.
@@ -55,25 +55,23 @@ gets one bounded plan record, still inside the
   `[INFO] install-plan identity=0x... partitions=2
   reserved=0 esp=p0:16384 data=p1:131072 ready=1
   steps=verify-identity,preserve-esp,format-data,write-store-identity,verify-readback
-  confirm=xxxxxxxx execution=dry-run store=refused`
+  confirm=xxxxxxxx execution=consent-gated store=refused`
   (sizes in sectors). Blocked plans print classed blockers and
   `confirm=none`; the suffix is never issued for a blocked
   plan.
-- Consent model (host-tested, no guest command): a future
-  destructive execution would require the exact phrase
-  `INSTALL ZYROS` plus the identity suffix, compared without
-  early exit, against a ready plan. Even then the model only
-  yields `consent=accepted execution=unavailable-dry-run` in
-  this increment.
+- Consent model: destructive execution requires the exact
+  operator line `install INSTALL ZYROS <suffix>`, compared
+  without early exit, against a ready plan (STO-07 executes
+  the journaled header format; see INSTALL_FORMAT.md).
 - Legacy store, fresh and non-GPT disks are untouched and get
   no plan record; demo counters are unchanged.
 
 ## Limits
 
-- Dry-run only: `format-data`, `write-store-identity` and
-  `verify-readback` are enumerated, never executed. There is
-  no consent command, no partition editor and no filesystem
-  creation.
+- `write-store-identity` is enumerated, not executed; there
+  is no partition editor and no filesystem creation yet.
+  `format-data`/`verify-readback` execute only as the STO-07
+  two-sector journal.
 - Boot/data separation is partition-level on the single
   virtio-blk disk; separate boot and data devices, AHCI/NVMe
   data paths and physical-hardware claims are future work.
@@ -97,6 +95,6 @@ with three reserved (ready), five with an unknown fifth
 (`unknown-partition`), and ESP as the fifth entry after
 four reserved partitions (ready, ESP inspected beyond the
 bounded report). Each boot must answer
-health/device, refuse writes, shut down cleanly and leave the
-disk byte-identical. Guest-proof CI wiring rides the pending
+health/device, refuse general writes, shut down cleanly and
+leave the disk byte-identical (no consent line is sent). Guest-proof CI wiring rides the pending
 manual workflow package; acceptance after exact-commit CI.

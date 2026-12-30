@@ -132,6 +132,8 @@ const PREFIX_RULES: &[(&str, ErrorDomain)] = &[
     // I/O deadline classes (`store-write-timeout`, ...).
     ("store-", ErrorDomain::Storage),
     ("storage-", ErrorDomain::Storage),
+    // STO-07 journal format invariant sites.
+    ("install-format-", ErrorDomain::Storage),
     // Devices: the NIC, the interrupt controller and
     // generic device/virtio bring-up. `net-dma-claim`
     // stays Device (the device cannot be degraded

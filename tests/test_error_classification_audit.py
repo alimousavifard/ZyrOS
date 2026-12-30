@@ -20,7 +20,9 @@ same class count; FIX-AGT-03/ADR-125 adds one
 agent-status invariant site in confirmation
 resolution, +1 site, same class count; ADR-134 adds
 two apic-firmware-timer refusal sites, +1 device
-class), so adding a failure site forces a deliberate classification review instead of
+class; STO-07/ADR-140 adds io-owner/io-block/io-wake
+plus install-format-step/bounds sites, +5 sites,
++2 storage classes), so adding a failure site forces a deliberate classification review instead of
 silently growing an unclassified halt. The Rust host
 tests pin the same representative classes against the
 real implementation.
@@ -35,6 +37,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # Mirror of PREFIX_RULES in src/errors.rs, same order.
 PREFIX_RULES = [
     ("store-", "storage"), ("storage-", "storage"),
+    ("install-format-", "storage"),
     ("net-", "device"), ("apic-", "device"),
     ("device-", "device"), ("virtio-", "device"),
     ("svc-", "service"), ("service-", "service"),
@@ -72,15 +75,15 @@ def literal_fail_sites():
 class AuditTests(unittest.TestCase):
     def test_audit_table_counts(self):
         sites = literal_fail_sites()
-        self.assertEqual(len(sites), 736)
-        self.assertEqual(len({cls for _, cls in sites}), 144)
+        self.assertEqual(len(sites), 741)
+        self.assertEqual(len({cls for _, cls in sites}), 146)
         self.assertEqual(
             Counter(domain_of(cls) for _, cls in sites),
             Counter({
-                "kernel-invariant": 548,
+                "kernel-invariant": 551,
                 "resource": 104,
                 "device": 57,
-                "storage": 11,
+                "storage": 13,
                 "process": 12,
                 "service": 4,
             }))
@@ -90,7 +93,7 @@ class AuditTests(unittest.TestCase):
                 "kernel-invariant": 105,
                 "resource": 11,
                 "device": 11,
-                "storage": 7,
+                "storage": 9,
                 "process": 7,
                 "service": 3,
             }))
@@ -107,6 +110,7 @@ class AuditTests(unittest.TestCase):
             "apic-firmware-timer": "device",
             "store-write-failed": "storage",
             "store-flush-uncertain": "storage",
+            "install-format-bounds": "storage",
             "state": "kernel-invariant",
             "accounting": "kernel-invariant",
             "ipc-deliver": "kernel-invariant",

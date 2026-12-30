@@ -1,3 +1,19 @@
+## Consent-gated journaled install format (STO-07, ADR-140, candidate)
+
+First destructive installer step, bounded to the two header
+sectors inside a ready plan's data partition. Boot classifies
+the journal read-only (`none`/`intent`/`formatted`/`corrupt`);
+only the exact `install INSTALL ZYROS <suffix>` operator line
+(code 44, ABI v0.21 `STORE_INSTALL_FORMAT`) executes:
+intent A, flush, committed B, flush, readback, committed A,
+flush, readback, with write LBAs bounds-checked at the sink.
+Wrong suffix/blocked plan and formatted/corrupt journal refuse
+zero-write; intent completes at its generation after power
+loss; re-format is refused. GPT/ESP/reserved never written,
+general store stays refused, no filesystem or mount yet.
+Acceptance after exact-commit CI; guest proof CI wiring rides
+the pending manual workflow package.
+
 ## Streamed install-plan inputs (STO-06, ADR-139, candidate)
 
 Install-plan inputs now stream over all 128 GPT entries
