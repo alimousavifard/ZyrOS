@@ -1,3 +1,16 @@
+## UEFI disk boot (ADR-134, candidate)
+
+File-only GPT/ESP disk image with the normal serial kernel, Limine
+configuration and x64 fallback loader; no raw disk writes and no
+installer. Direct ACPI RSDP handoff without the legacy 16-byte scan
+alignment assumption (checked spans and checksums retained), zone plans
+128 -> 256, and an exact-signature, fail-closed takeover of a masked
+firmware LAPIC timer. Local q35 + OVMF evidence at 256/512 MiB (and
+1/4 GiB) reaches production init, answers health/device, reports absent
+data storage and exits cleanly. Acceptance requires the UEFI gate
+(`scripts/check-uefi.sh`) in exact-commit CI; not a physical-hardware
+compatibility claim.
+
 ## SEC-01 — Fabric/network security (ADR-132, proposed)
 
 External-review fixes: Fabric wire v2 signs

@@ -12,6 +12,13 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- UEFI disk boot candidate (ADR-134): verified file-only
+    GPT/ESP image builder (no-clobber publish, per-file
+    readback), direct ACPI RSDP handoff, 256 zone plans and
+    bounded masked firmware-timer takeover, with OVMF guest
+    proof at 256/512 MiB. Candidate until the UEFI gate runs
+    in exact-commit CI.
+
 - SEC-01 Fabric/network security (ADR-132):
   Fabric wire v2 (recipient+session in the signed
   header), challenge-response session
