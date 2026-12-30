@@ -281,11 +281,11 @@ mod tests {
     use super::super::pm_clock::tests::clock;
     use super::*;
     const IDLE: [u32; 12] = [0x10000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    const CAL_PM: [u32; 6] = [0, 2, 14322, 14324, 28644, 28646];
+    const CAL_PM: [u32; 7] = [0, 57282, 57284, 114564, 114566, 171846, 171848];
     const CAL_COUNTS: [u32; 3] = [
         calibration::LOAD,
-        calibration::LOAD - 4_001_000,
-        calibration::LOAD - 8_002_000,
+        calibration::LOAD - 16_002_000,
+        calibration::LOAD - 32_004_000,
     ];
     // SVR enabled with spurious vector 0xff, TPR zero, every LVT
     // masked. Recorded values, not required ones.

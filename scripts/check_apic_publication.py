@@ -131,7 +131,7 @@ def check_calibration(serial, records):
         require(match, "missing or reordered LAPIC sample")
         before, count, after, polls = map(int, match.groups())
         require(0 < count <= 0x7fffffff and max(before, after) <= mask and
-                (polls == 0 if i == 0 else 1 <= polls <= 131072), "invalid calibration sample")
+                (polls == 0 if i == 0 else 1 <= polls <= 524288), "invalid calibration sample")
         samples.append((before, count, after))
     low, high = 0, 1 << 64
     for (a, first, b), (c, last, d) in zip(samples, samples[1:]):
@@ -159,7 +159,7 @@ def check_prediction(serial, records):
         require(match, "missing or reordered LAPIC prediction sample")
         before, count, after, polls = map(int, match.groups())
         require(0 < count <= 0x7fffffff and max(before, after) <= mask and
-                (polls == 0 if i == 0 else 1 <= polls <= 131072),
+                (polls == 0 if i == 0 else 1 <= polls <= 524288),
                 "invalid prediction sample")
         samples.append((before, count, after))
     (a, first, b), (c, last, d) = samples

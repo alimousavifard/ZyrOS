@@ -13,7 +13,11 @@ loss; re-format is refused. GPT/ESP/reserved never written,
 general store stays refused, no filesystem or mount yet.
 Dispatcher context 10856 -> 11176 bytes (registered).
 Acceptance after exact-commit CI; guest proof CI wiring rides
-the pending manual workflow package.
+the pending manual workflow package. The isolated LAPIC
+calibration profile failed three consecutive hosted runs at
+this head while the normal-boot probe passed; ADR-069 was
+amended to a discarded 16 ms warmup plus two 16 ms measured
+gaps at the unchanged 3%/5% requirements.
 
 ## Streamed install-plan inputs (STO-06, ADR-139, candidate)
 

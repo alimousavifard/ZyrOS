@@ -10,6 +10,17 @@ accepted only after exact-commit CI passes; see
 
 ## [Unreleased]
 
+### Fixed
+
+- LAPIC calibration robustness (ADR-069 amendment): the
+  isolated calibration profile failed three consecutive
+  hosted CI runs at the STO-07 head while the normal-boot
+  probe passed. Capture now discards a 16 ms warmup window
+  after the load and measures two 16 ms gaps instead of
+  4 ms, at the unchanged 3% rate-interval and 5% bracket
+  requirements; host checkers pin the new minimum gap and
+  poll bound. No retry and no wider bound.
+
 ### Added
 
 - Consent-gated journaled install format candidate

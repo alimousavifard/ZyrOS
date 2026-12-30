@@ -307,16 +307,16 @@ mod tests {
     use super::super::pm_clock::tests::clock;
     use super::*;
     const IDLE: [u32; 12] = [0x10000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    const CAL_PM: [u32; 6] = [0, 2, 14322, 14324, 28644, 28646];
+    const CAL_PM: [u32; 7] = [0, 57282, 57284, 114564, 114566, 171846, 171848];
     const CAL_COUNTS: [u32; 3] = [
         calibration::LOAD,
-        calibration::LOAD - 4_001_000,
-        calibration::LOAD - 8_002_000,
+        calibration::LOAD - 16_002_000,
+        calibration::LOAD - 32_004_000,
     ];
     // Synthetic calibration rate is about 1e9 counts/s, so the plan
-    // load is 999,900 and the predicted expiry is 3,578..=3,580 PM
+    // load is 1,000,037 and the predicted expiry is 3,579..=3,580 PM
     // ticks after the load write.
-    const INITIAL: u32 = 999_900;
+    const INITIAL: u32 = 1_000_037;
     const EXP_PM: [u32; 11] = [
         28648, 28650, // load bracket
         28652, 28654, // positive poll
@@ -440,7 +440,7 @@ mod tests {
             for offset in [0, 1, 2, 28646, 32234, 35816] {
                 let e = good(width, offset).unwrap();
                 assert_eq!(e.initial, INITIAL);
-                assert_eq!((e.pred_min, e.pred_max), (3578, 3580));
+                assert_eq!((e.pred_min, e.pred_max), (3579, 3580));
                 assert_eq!((e.elapsed_min, e.elapsed_max), (3577, 3587));
                 assert_eq!(e.polls, 3);
                 assert_eq!(e.samples[2].count, 0);
@@ -451,8 +451,8 @@ mod tests {
     #[test]
     fn plan_and_assessment_round_outward() {
         assert_eq!(
-            calibration::plan_one_ms(999_773_540, 1_000_192_970),
-            Some((INITIAL, 3578, 3580))
+            calibration::plan_one_ms(999_910_543, 1_000_015_411),
+            Some((INITIAL, 3579, 3580))
         );
         assert_eq!(calibration::plan_one_ms(0, 1), None);
         assert_eq!(calibration::plan_one_ms(1_000_000_000, 1_100_000_000), None);

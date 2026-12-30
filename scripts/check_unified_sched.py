@@ -155,7 +155,7 @@ def check_calibration(serial):
         require(match, "missing or reordered LAPIC sample")
         before, count, after, polls = map(int, match.groups())
         require(0 < count <= 0x7fffffff and max(before, after) <= mask
-                and (polls == 0 if i == 0 else 1 <= polls <= 131072),
+                and (polls == 0 if i == 0 else 1 <= polls <= 524288),
                 "invalid calibration sample")
         samples.append((before, count, after))
     low, high = 0, 1 << 64

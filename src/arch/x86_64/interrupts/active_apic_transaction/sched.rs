@@ -738,14 +738,14 @@ mod tests {
     use super::super::pm_clock::tests::clock;
     use super::*;
     const IDLE: [u32; 12] = [0x10000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    const CAL_PM: [u32; 6] = [0, 2, 14322, 14324, 28644, 28646];
+    const CAL_PM: [u32; 7] = [0, 57282, 57284, 114564, 114566, 171846, 171848];
     const CAL_COUNTS: [u32; 3] = [
         calibration::LOAD,
-        calibration::LOAD - 4_001_000,
-        calibration::LOAD - 8_002_000,
+        calibration::LOAD - 16_002_000,
+        calibration::LOAD - 32_004_000,
     ];
     const AUDIT: [u32; 7] = [0x1ff, 0, 0x10000, 0x10000, 0x10000, 0x10000, 0x10000];
-    const INITIAL: u32 = 999_900;
+    const INITIAL: u32 = 1_000_037;
     // Load bracket at 28648..28650, as in the periodic tests.
     const LOAD_PM: u32 = 28648;
 
@@ -904,7 +904,7 @@ mod tests {
         let (value, mock, writes) = exercise(AUDIT, good_mock(), good_end());
         let sched = value.unwrap();
         assert_eq!(sched.initial, INITIAL);
-        assert_eq!((sched.pred_min, sched.pred_max), (3578, 3580));
+        assert_eq!((sched.pred_min, sched.pred_max), (3579, 3580));
         assert_eq!(sched.closure_latched, 0);
         assert!(mock.closed && !mock.retained);
         // Calibration load/stop, stage periodic masked, load,

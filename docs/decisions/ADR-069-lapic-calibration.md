@@ -14,10 +14,10 @@ clock, heap, IRQ delivery, CR3 transition, EOI or extra frame is needed.
    masked LVTT. Recheck LVTT before loading the initial count.
 2. Write 0x7fffffff and read it back. Bracket three current-count reads
    with PM reads. Between brackets accumulate consecutive modular PM
-   deltas. A window ends at the first observation of 14,320 ticks or
-   more. Reject over 357,954 ticks or more than 131,072 polls per gap.
+   deltas. A window ends at the first observation of 57,280 ticks or
+   more. Reject over 357,954 ticks or more than 524,288 polls per gap.
    The terminal poll doubles as the next leading PM sample. The upper
-   bound is 262,148 PM reads including the four single reads.
+   bound is 1,572,869 PM reads including the single reads.
 3. Write zero on every normal control-flow path after the load, including
    a bad load, PM timeout or counter expiry. Compare all 12 timer/IRR
    and eight ISR words before calculating a rate or logging. On any
@@ -42,8 +42,16 @@ outward using u64 arithmetic.
 Intersect the two intervals. Require a positive lower endpoint and a
 nonempty intersection spanning at most 3% of that endpoint. The
 initial one-millisecond pilot exceeded this budget under TCG tracing.
-Use four milliseconds per gap to reduce relative sampling overhead.
-Keep the precision requirement unchanged. Report the observed count
+Four milliseconds per gap passed until the isolated calibration
+profile began failing consistently on hosted runners (PR #91,
+three consecutive runs) while the same probe in the normal boot
+image passed: the short window is sensitive to the emulated
+timer's settling transient and to host scheduling pauses inside
+a bracket. Amendment (2026-12-30): discard one 16 ms warmup
+window after the load, then measure two 16 ms gaps. The 3%
+interval and 5% bracket requirements are unchanged, so the
+evidence is strictly longer observation at the same precision,
+not a wider bound and not a retry. Report the observed count
 rate at the unchanged divider. Do not infer a CPU or bus frequency.
 
 This bounds quantization and sampling delay under a common stable
