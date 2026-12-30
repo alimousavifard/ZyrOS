@@ -1043,6 +1043,34 @@ impl StoreState {
         self.unsupported_slots = scan.unsupported_slots;
     }
 
+    /// STO-09 (ADR-142): apply the store-identity
+    /// classification to the mounted state, in place.
+    /// Kept out of the guest production frame: the
+    /// bootstrap-stack headroom gate has failed twice
+    /// (PR #91/#92) when mount logic grew that frame.
+    #[inline(never)]
+    pub fn apply_store_identity(&mut self, identity: StoreIdentity, plan_identity: u64) {
+        match identity {
+            StoreIdentity::Provision => {
+                // A corrupt-only scan is the torn provision
+                // append, not a legacy corrupt disk: the
+                // format erased the slots and the journal
+                // identity already matched.
+                if self.mount_state == MountState::Corrupt {
+                    self.mount_state = MountState::Degraded;
+                }
+                self.record.node_id = plan_identity;
+            }
+            StoreIdentity::Reuse | StoreIdentity::Unsupported => {}
+            StoreIdentity::Mismatch | StoreIdentity::Duplicate => {
+                // Fail closed: last-good serves reads,
+                // every append refuses, identity is never
+                // overwritten.
+                self.mount_state = MountState::ReadOnly;
+            }
+        }
+    }
+
     /// Absolute LBA for `slot`, checked against the
     /// mounted region. Every write sink uses this.
     pub fn slot_lba(base_lba: u64, end_lba: u64, slot: usize) -> Option<u64> {

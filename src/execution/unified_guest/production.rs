@@ -1063,31 +1063,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         if store_state.mount_state != crate::storage::MountState::Partitioned {
             let identity = install_workspace().scan.store_identity(plan.identity);
             store_identity = Some(identity);
-            match identity {
-                crate::storage::StoreIdentity::Provision => {
-                    // First boot on the formatted store (or
-                    // a torn provision append): the boot
-                    // append below persists the plan
-                    // identity as the node identity. A
-                    // corrupt-only scan is the torn case,
-                    // not a legacy corrupt disk: the format
-                    // erased the slots and the journal
-                    // identity already matched.
-                    if store_state.mount_state == crate::storage::MountState::Corrupt {
-                        store_state.mount_state = crate::storage::MountState::Degraded;
-                    }
-                    store_state.record.node_id = plan.identity;
-                }
-                crate::storage::StoreIdentity::Reuse => {}
-                crate::storage::StoreIdentity::Mismatch
-                | crate::storage::StoreIdentity::Duplicate => {
-                    // Fail closed: last-good serves reads,
-                    // every append refuses, identity is
-                    // never overwritten.
-                    store_state.mount_state = crate::storage::MountState::ReadOnly;
-                }
-                crate::storage::StoreIdentity::Unsupported => {}
-            }
+            store_state.apply_store_identity(identity, plan.identity);
             install_workspace().store_base_lba = base;
             install_workspace().store_end_lba = data.last_lba + 1;
         }
