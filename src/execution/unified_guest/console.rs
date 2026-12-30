@@ -84,11 +84,20 @@ pub(super) fn poll_console_input(context: &mut UnifiedContext) {
     if console_pid != 0 && context.ipc.blocked_receiver(CHAN_CONSOLE_OUT) != console_pid {
         return;
     }
+    #[cfg(zyros_keyboard)]
+    if !context.keyboard.armed {
+        if context.keyboard.arm(crate::arch::x86_64::port_io::port_in8) {
+            serial::write_str("[INFO] Keyboard ready: PS/2 set 1, US layout\r\n");
+        }
+        return;
+    }
     // PERF-06: consume the whole available burst,
     // coalescing echo into one bounded batch flushed
     // at safe points only (line completion, full
     // batch, burst bound, or input exhausted -- a lone
     // typed byte still echoes immediately).
+    #[cfg(zyros_keyboard)]
+    let mut scans = crate::drivers::ps2::SCAN_BUDGET;
     let mut consumed = 0usize;
     loop {
         let byte = match script() {
@@ -101,6 +110,27 @@ pub(super) fn poll_console_input(context: &mut UnifiedContext) {
                 context.injected_bytes += 1;
                 byte
             }
+            #[cfg(zyros_keyboard)]
+            None => {
+                use crate::drivers::ps2::Event;
+                match context
+                    .keyboard
+                    .poll(&mut scans, crate::arch::x86_64::port_io::port_in8)
+                {
+                    Event::Byte(byte) => byte,
+                    Event::Pending => {
+                        flush_echo(context);
+                        return;
+                    }
+                    Event::Cancel => {
+                        context.line.reset();
+                        flush_echo(context);
+                        serial::write_str("\r\n[WARN] Keyboard line cancelled\r\n");
+                        return;
+                    }
+                }
+            }
+            #[cfg(not(zyros_keyboard))]
             None => {
                 let Some(byte) = serial::read_byte_nonblocking() else {
                     flush_echo(context);
@@ -137,7 +167,9 @@ pub(super) fn poll_console_input(context: &mut UnifiedContext) {
                 serial::write_str(" checksum=");
                 serial::write_hex_u64(checksum_fnv1a64(&line_bytes[..line_len]));
                 serial::write_str(" source=");
-                serial::write_str(if context.serial_bytes == 0 {
+                serial::write_str(if cfg!(zyros_keyboard) {
+                    "ps2"
+                } else if context.serial_bytes == 0 {
                     "injected"
                 } else if context.injected_bytes == 0 {
                     "serial"
@@ -148,6 +180,11 @@ pub(super) fn poll_console_input(context: &mut UnifiedContext) {
                 serial::write_dec_u64(context.injected_bytes);
                 serial::write_str(" serial_bytes=");
                 serial::write_dec_u64(context.serial_bytes);
+                #[cfg(zyros_keyboard)]
+                {
+                    serial::write_str(" keyboard_bytes=");
+                    serial::write_dec_u64(context.keyboard.bytes);
+                }
                 serial::write_str("\r\n");
                 if cfg!(zyros_demo) && context.console_lines == 1 {
                     // NV-03 first line: IPC to init on

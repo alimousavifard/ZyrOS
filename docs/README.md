@@ -18,6 +18,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [ARCHITECTURE_DEBT.md](ARCHITECTURE_DEBT.md) | Kernel debt register, migration order and regression gates |
 | [EARLY_BOOT_PANEL.md](EARLY_BOOT_PANEL.md) | Early framebuffer memory-map/ACPI diagnostic panel |
 | [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) | Cross-cutting resource-budget contracts, pressure/recovery, fairness, adaptive control, measurement and security guardrails |
+| [LOCAL_KEYBOARD.md](LOCAL_KEYBOARD.md) | Opt-in q35 PS/2 operator keyboard contract and test |
 | [RESOURCE_WORKSPACE_INVENTORY.md](RESOURCE_WORKSPACE_INVENTORY.md) | Static Kernel workspace inventory, capacity accounting and optimization review candidates |
 | [RESOURCE_CROSS_PROFILE_WORKSPACES.md](RESOURCE_CROSS_PROFILE_WORKSPACES.md) | Cross-profile runtime workspace observations with explicit snapshot/requirement semantics |
 | [RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md](RESOURCE_PHYSICAL_MEMORY_ACCOUNTING.md) | Physical memory-map, reservation, PMM, HHDM, page-table and Buddy accounting baseline |

@@ -792,6 +792,8 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             injected_index: 0,
             injected_bytes: 0,
             serial_bytes: 0,
+            #[cfg(zyros_keyboard)]
+            keyboard: crate::drivers::ps2::Keyboard::default(),
             console_polls: 0,
             console_line_len: 0,
             console_lines: 0,

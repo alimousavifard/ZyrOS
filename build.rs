@@ -6,7 +6,7 @@
 //! `demo` is the bounded validation scenario (`zyros_validation`:
 //! four kernel test workers, exact counters, 1024-tick watchdog);
 //! `serial` (default, production), `shutdown` and `reboot`
-//! (diagnostic power controls) are operational
+//! (diagnostic power controls) and `keyboard` (q35 local input) are operational
 //! (`zyros_operational`: no kernel test workers, no tick or
 //! dispatch cap, progress-based watchdog, indefinite idle).
 //!
@@ -116,6 +116,7 @@ fn main() {
         "zyros_runtime",
         "zyros_unified",
         "zyros_demo",
+        "zyros_keyboard",
         "zyros_reboot",
         "zyros_shutdown",
         "zyros_validation",
@@ -144,11 +145,11 @@ fn main() {
             println!("cargo:rustc-cfg=zyros_demo");
             println!("cargo:rustc-cfg=zyros_validation");
         }
-        "shutdown" | "reboot" => {
+        "shutdown" | "reboot" | "keyboard" => {
             println!("cargo:rustc-cfg=zyros_{selection}");
             println!("cargo:rustc-cfg=zyros_operational");
         }
-        _ => panic!("ZYROS_SCENARIO must be serial, demo, shutdown or reboot"),
+        _ => panic!("ZYROS_SCENARIO must be serial, keyboard, demo, shutdown or reboot"),
     }
     build_userspace();
 }
