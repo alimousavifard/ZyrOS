@@ -12,6 +12,12 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- Local PS/2 keyboard candidate: opt-in q35 operator input
+  (`ZYROS_SCENARIO=keyboard`) with bounded read-only port
+  polling, fail-closed line editing and provenance counters;
+  serial stays the default. Candidate until the keyboard
+  guest proof runs in exact-commit CI.
+
 - SEC-01 Fabric/network security (ADR-132):
   Fabric wire v2 (recipient+session in the signed
   header), challenge-response session
