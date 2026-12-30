@@ -12,6 +12,12 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- PCI controller inventory candidate: bounded bus-zero
+  AHCI/NVMe/xHCI enumeration before virtio setup (counts and
+  first device per class, no BAR/DMA/config writes), with
+  q35 guest proof. Candidate until the focused proof runs
+  in exact-commit CI.
+
 - SEC-01 Fabric/network security (ADR-132):
   Fabric wire v2 (recipient+session in the signed
   header), challenge-response session
