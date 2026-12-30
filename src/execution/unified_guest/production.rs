@@ -1050,8 +1050,9 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             ) {
                 fail("store-read", base + index as u64);
             }
-            let sector = install_workspace().sector;
-            install_workspace().scan.observe(index, &sector);
+            // Disjoint fields: no sector copy on stack.
+            let workspace = install_workspace();
+            workspace.scan.observe(index, &workspace.sector);
         }
         store_valid_slots = install_workspace().scan.valid_slots;
         store_corrupt_slots = install_workspace().scan.corrupt_slots;
