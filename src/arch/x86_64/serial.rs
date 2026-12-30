@@ -27,7 +27,8 @@ use core::arch::asm;
 use core::cell::UnsafeCell;
 mod uart;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use uart::{Fault, Uart};
+pub(crate) use uart::Fault;
+use uart::Uart;
 
 /// PERF-01 (ADR-100): bytes admitted to the COM1 ring this boot.
 /// This measures log volume even if the transmitter goes offline.
@@ -180,6 +181,11 @@ const MODEM_CONTROL: u16 = COM1 + 4;
 const LINE_STATUS: u16 = COM1 + 5;
 
 static UART: Uart = Uart::new();
+
+/// Read the boot-latched result without probing hardware again.
+pub(crate) fn fault() -> Option<Fault> {
+    UART.fault()
+}
 
 fn line_status() -> u8 {
     // SAFETY: read the legacy COM1 line status register on the BSP.

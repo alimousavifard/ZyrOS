@@ -249,6 +249,11 @@ pub(super) fn native_inventory_of(context: &UnifiedContext) -> Inventory {
         boot_count: context.store.record.boot_count,
         uptime_ticks: exceptions::userpreempt::tick_cell(),
         ram_frames: context.ram_frames,
+        console_health: match serial::fault() {
+            None => HealthState::Healthy,
+            Some(serial::Fault::FloatingBus) => HealthState::Absent,
+            Some(serial::Fault::TxTimeout) => HealthState::Failed,
+        },
         storage_present: context.store_dev.present(),
         storage_health: match context.store.mount_state {
             crate::storage::MountState::Fresh | crate::storage::MountState::Healthy => {

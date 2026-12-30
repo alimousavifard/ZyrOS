@@ -2431,6 +2431,7 @@ mod tests {
             ],
             64899,
             true,
+            true,
         );
         assert_eq!(
             &line[..len],
@@ -2440,6 +2441,9 @@ dev=blk,com1,lapic,net1\n"
                 .as_slice()
         );
         assert_eq!(len, 127);
+        let (offline, used) =
+            format_health_line(1, 1, 1, [(ServiceState::Idle, 0); 5], 1, false, false);
+        assert!(offline[..used].ends_with(b"dev=blk,lapic,net0\n"));
         // FIX-04: no modulo wrap past the field widths:
         // 30 minutes of 1 ms ticks, boot 10000, ram past
         // six digits all print in full.
@@ -2456,6 +2460,7 @@ dev=blk,com1,lapic,net1\n"
             ],
             1_048_576,
             true,
+            true,
         );
         let text = core::str::from_utf8(&line[..len]).expect("health utf8");
         assert!(text.contains("boot=10000 up=1800000 "), "{text}");
@@ -2468,6 +2473,7 @@ dev=blk,com1,lapic,net1\n"
             [(ServiceState::Idle, 0); SERVICE_TABLE.len()],
             1,
             false,
+            true,
         );
         let text = core::str::from_utf8(&line[..len]).expect("health utf8");
         assert!(text.contains("up=18446744073709551615 "), "{text}");
@@ -2490,6 +2496,7 @@ dev=blk,com1,lapic,net1\n"
                 ],
                 1_048_576,
                 true,
+                true,
             );
             let text = core::str::from_utf8(&line[..len]).expect("health utf8");
             assert!(text.ends_with("dev=blk,com1,lapic,net1\n"), "{text}");
@@ -2505,6 +2512,7 @@ dev=blk,com1,lapic,net1\n"
             u64::MAX,
             [(ServiceState::Stopping, 3); SERVICE_TABLE.len()],
             u64::MAX,
+            true,
             true,
         );
         assert!(len < NODE_LINE_BYTES, "health len {len}");

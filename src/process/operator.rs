@@ -536,6 +536,7 @@ pub fn format_health_line(
     services: [(ServiceState, u64); SERVICE_TABLE.len()],
     ram_frames: u64,
     net_present: bool,
+    serial_online: bool,
 ) -> ([u8; NODE_LINE_BYTES], usize) {
     let mut line = NodeLine::new();
     line.push(b"health: id=");
@@ -562,10 +563,14 @@ pub fn format_health_line(
     }
     line.push(b" cpu=1 ram=");
     line.push_padded(ram_frames, 6);
+    line.push(b" dev=blk,");
+    if serial_online {
+        line.push(b"com1,");
+    }
     line.push(if net_present {
-        b" dev=blk,com1,lapic,net1\n".as_slice()
+        b"lapic,net1\n"
     } else {
-        b" dev=blk,com1,lapic,net0\n".as_slice()
+        b"lapic,net0\n"
     });
     line.finish()
 }

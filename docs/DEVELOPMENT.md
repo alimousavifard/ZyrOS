@@ -135,7 +135,13 @@ Either fault disables both directions until reboot. The ring still drains
 and counts admitted bytes, but undeliverable output is discarded. The UART
 reports a fixed marker. If the runtime orchestrator subsequently halts,
 debugcon also records its kernel failure class without the numeric detail
-or serial payload. This adds one atomic flag and no heap storage.
+or serial payload. The UART latches a single
+fault byte with no heap allocation. The native inventory reads that
+byte without I/O. A floating bus reports `com1:absent/0`, a timeout
+reports `com1:failed/0`, and neither advertises console capabilities.
+The compact health summary omits offline COM1. The healthy case keeps
+its existing output. Callers constructing `NativeFacts` must supply
+`console_health`.
 
 These checks use scripted shutdown input. A production boot without COM1
 has no interactive fallback yet. Restore the UART and reboot for console

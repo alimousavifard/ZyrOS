@@ -1306,6 +1306,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                         .unwrap_or_else(|| fail("node-health", index as u64));
                     *svc = (state, restarts);
                 }
+                let serial_online = serial::fault().is_none();
                 let (line, len) = format_health_line(
                     context.store.record.node_id,
                     context.store.record.boot_count,
@@ -1313,6 +1314,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     services,
                     context.ram_frames,
                     context.net_dev.present(),
+                    serial_online,
                 );
                 copyout(context, root, frame.rdi, &line[..len]);
                 context.node_health_queries += 1;
@@ -1335,10 +1337,14 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 }
                 serial::write_str(" cpu=1 ram_frames=");
                 serial::write_dec_u64(context.ram_frames);
+                serial::write_str(" dev=blk,");
+                if serial_online {
+                    serial::write_str("com1,");
+                }
                 serial::write_str(if context.net_dev.present() {
-                    " dev=blk,com1,lapic,net1\r\n"
+                    "lapic,net1\r\n"
                 } else {
-                    " dev=blk,com1,lapic,net0\r\n"
+                    "lapic,net0\r\n"
                 });
                 frame.rax = len as u64;
             }

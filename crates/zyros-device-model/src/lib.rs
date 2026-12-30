@@ -486,6 +486,7 @@ pub struct NativeFacts {
     pub boot_count: u64,
     pub uptime_ticks: u64,
     pub ram_frames: u64,
+    pub console_health: HealthState,
     pub storage_present: bool,
     /// FIX-02 mount health, mapped by the kernel:
     /// healthy/fresh -> Healthy, degraded/read-only ->
@@ -560,9 +561,13 @@ pub fn native_inventory(facts: &NativeFacts) -> Inventory {
             id: 4,
             kind: DeviceKind::Console,
             name: "com1",
-            health: HealthState::Healthy,
-            detail: 1,
-            capabilities: CapabilitySet::of(&[Capability::Console, Capability::Observe]),
+            health: facts.console_health,
+            detail: u64::from(facts.console_health == HealthState::Healthy),
+            capabilities: if facts.console_health == HealthState::Healthy {
+                CapabilitySet::of(&[Capability::Console, Capability::Observe])
+            } else {
+                CapabilitySet::EMPTY
+            },
         },
         Device {
             id: 5,
@@ -1579,6 +1584,7 @@ mod tests {
             boot_count: 2,
             uptime_ticks: 3600,
             ram_frames: 65536,
+            console_health: HealthState::Healthy,
             storage_present: true,
             storage_health: HealthState::Healthy,
             storage_writable: true,
@@ -1598,6 +1604,21 @@ mod tests {
         let mut out = [0u8; DEVICE_LINE_BYTES];
         let len = format_device_line(inventory, &mut out);
         String::from_utf8(out[..len].to_vec()).unwrap()
+    }
+
+    #[test]
+    fn unavailable_serial_has_no_console_authority() {
+        for state in [HealthState::Absent, HealthState::Failed] {
+            let mut data = facts();
+            data.console_health = state;
+            let inventory = native_inventory(&data);
+            assert_eq!(inventory.validate(), Ok(()));
+            let console = inventory.devices[3].unwrap();
+            assert_eq!(console.health, state);
+            assert_eq!(console.detail, 0);
+            assert_eq!(console.capabilities, CapabilitySet::EMPTY);
+            assert!(!line(&inventory).contains("com1:healthy"));
+        }
     }
 
     #[test]

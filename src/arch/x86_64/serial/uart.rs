@@ -1,33 +1,41 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Single-BSP COM1 polling policy. No clock is available during early boot.
 use core::hint::spin_loop;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicU8, Ordering};
 
 const TX_POLLS: usize = 65_536;
 const TX_EMPTY: u8 = 0x20;
 const RX_READY: u8 = 0x01;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Fault {
-    FloatingBus,
-    TxTimeout,
+    FloatingBus = 1,
+    TxTimeout = 2,
 }
 
 pub(crate) struct Uart {
-    disabled: AtomicBool,
+    disabled: AtomicU8,
 }
 
 impl Uart {
     pub(crate) const fn new() -> Self {
         Self {
-            disabled: AtomicBool::new(false),
+            disabled: AtomicU8::new(0),
+        }
+    }
+
+    pub(crate) fn fault(&self) -> Option<Fault> {
+        match self.disabled.load(Ordering::Relaxed) {
+            0 => None,
+            1 => Some(Fault::FloatingBus),
+            _ => Some(Fault::TxTimeout),
         }
     }
 
     // Err reports the transition once. Later calls do no port I/O,
     // including when draining thousands of bytes after a single timeout.
     fn status(&self, read: impl FnOnce() -> u8) -> Result<Option<u8>, Fault> {
-        if self.disabled.load(Ordering::Relaxed) {
+        if self.fault().is_some() {
             return Ok(None);
         }
         match read() {
@@ -37,7 +45,7 @@ impl Uart {
     }
 
     fn disable<T>(&self, fault: Fault) -> Result<T, Fault> {
-        self.disabled.store(true, Ordering::Relaxed);
+        self.disabled.store(fault as u8, Ordering::Relaxed);
         Err(fault)
     }
 
@@ -73,6 +81,7 @@ mod tests {
         let rx = Uart::new();
         assert_eq!(rx.data_ready(|| 0xff), Err(Fault::FloatingBus));
         assert_offline(&rx);
+        assert_eq!(rx.fault(), Some(Fault::FloatingBus));
         let tx = Uart::new();
         assert_eq!(tx.wait_tx(|| 0xff), Err(Fault::FloatingBus));
         assert_offline(&tx);
@@ -91,6 +100,7 @@ mod tests {
         );
         assert_eq!(polls, TX_POLLS);
         assert_offline(&port);
+        assert_eq!(port.fault(), Some(Fault::TxTimeout));
     }
 
     #[test]
