@@ -30,6 +30,12 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- Store identity provisioning candidate (STO-09, ADR-142):
+  first boot on the formatted data store provisions the
+  install-plan identity as the store identity; reuse is
+  idempotent and mismatch/duplicate identities fail closed
+  read-only. Candidate until exact-commit CI.
+
 - Data-partition store mount candidate (STO-08, ADR-141):
   a formatted, identity-matching data partition mounts the
   named-object store after the journal headers with checked

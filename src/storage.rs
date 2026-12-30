@@ -499,6 +499,14 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
 pub struct MountScan {
     /// Highest-sequence valid record and its slot, if any.
     pub best: Option<(usize, Record)>,
+    /// STO-09: first nonzero node identity seen among
+    /// valid records (0 = none yet).
+    pub first_node_id: u64,
+    /// STO-09: two valid records carry different nonzero
+    /// node identities. On a formatted data store this
+    /// is a duplicate-identity refusal, never a silent
+    /// highest-sequence win.
+    pub identity_conflict: bool,
     pub valid_slots: u64,
     pub empty_slots: u64,
     pub corrupt_slots: u64,
@@ -512,6 +520,8 @@ impl MountScan {
     pub const fn new() -> Self {
         Self {
             best: None,
+            first_node_id: 0,
+            identity_conflict: false,
             valid_slots: 0,
             empty_slots: 0,
             corrupt_slots: 0,
@@ -524,6 +534,8 @@ impl MountScan {
     /// dispatcher call chain (32 KiB headroom gate).
     pub fn reset(&mut self) {
         self.best = None;
+        self.first_node_id = 0;
+        self.identity_conflict = false;
         self.valid_slots = 0;
         self.empty_slots = 0;
         self.corrupt_slots = 0;
@@ -540,6 +552,13 @@ impl MountScan {
             (SlotClass::Unsupported, _) => self.unsupported_slots += 1,
             (SlotClass::Valid, Some(record)) => {
                 self.valid_slots += 1;
+                if record.node_id != 0 {
+                    if self.first_node_id == 0 {
+                        self.first_node_id = record.node_id;
+                    } else if self.first_node_id != record.node_id {
+                        self.identity_conflict = true;
+                    }
+                }
                 let better = match self.best {
                     None => true,
                     Some((_, best)) => record.seq > best.seq,
@@ -567,6 +586,68 @@ impl MountScan {
             (false, _, unsupported) if unsupported > 0 => MountState::UnsupportedVersion,
             (false, corrupt, _) if corrupt > 0 => MountState::Corrupt,
             (false, _, _) => MountState::Fresh,
+        }
+    }
+}
+
+/// STO-09 (ADR-142): store-identity classification on a
+/// formatted, identity-matching data partition. The
+/// provisioned store identity is the install-plan target
+/// identity itself (which already binds capacity, GPT
+/// GUIDs/ranges and bootloader facts), persisted as the
+/// record node identity by the first boot append.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreIdentity {
+    /// No valid identity yet (empty store, or only torn
+    /// slots from a power-lost provision append): the
+    /// boot append provisions the plan identity. Only
+    /// legal because the consent format erased the slots
+    /// and the journal identity already matched.
+    Provision,
+    /// Last-good identity equals the plan identity:
+    /// reuse verbatim, never rewrite.
+    Reuse,
+    /// Last-good identity differs from the plan identity:
+    /// fail closed, read-only, no append.
+    Mismatch,
+    /// Valid records disagree on identity: fail closed.
+    Duplicate,
+    /// An intact unknown-version record exists: the
+    /// FIX-02 read-only rule, never overwritten.
+    Unsupported,
+}
+
+impl StoreIdentity {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Provision => "provisioned",
+            Self::Reuse => "reused",
+            Self::Mismatch => "mismatch",
+            Self::Duplicate => "duplicate",
+            Self::Unsupported => "unsupported",
+        }
+    }
+
+    /// Whether the store may append under this identity.
+    pub const fn writable(self) -> bool {
+        matches!(self, Self::Provision | Self::Reuse)
+    }
+}
+
+impl MountScan {
+    /// Classify against the install-plan identity.
+    pub fn store_identity(&self, plan_identity: u64) -> StoreIdentity {
+        if self.unsupported_slots > 0 {
+            return StoreIdentity::Unsupported;
+        }
+        if self.identity_conflict {
+            return StoreIdentity::Duplicate;
+        }
+        match self.best {
+            None => StoreIdentity::Provision,
+            Some((_, record)) if record.node_id == plan_identity => StoreIdentity::Reuse,
+            Some((_, record)) if record.node_id == 0 => StoreIdentity::Provision,
+            Some(_) => StoreIdentity::Mismatch,
         }
     }
 }
@@ -1919,5 +2000,48 @@ mod tests {
         state.mount_at_into(&scan, 1002, 1010);
         assert_eq!(state.mount_state, MountState::Partitioned);
         assert!(!state.writable());
+    }
+
+    #[test]
+    fn sto09_store_identity_provision_reuse_and_refusals() {
+        const PLAN: u64 = 0x5a59_524f_5330_3031;
+        // Empty store: provision.
+        let empty = scan_slots(&[[0; SECTOR_BYTES]; SLOT_COUNT]);
+        assert_eq!(empty.store_identity(PLAN), StoreIdentity::Provision);
+        // Torn provision append (corrupt only, no valid
+        // identity): provision again, never a second one.
+        let mut torn = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        torn[0] = encode_record(&record(1, 1, b""));
+        torn[0][40] ^= 0xff;
+        let scan = scan_slots(&torn);
+        assert_eq!(scan.mount_state(), MountState::Corrupt);
+        assert_eq!(scan.store_identity(PLAN), StoreIdentity::Provision);
+        // Matching identity: reuse verbatim.
+        let mut slots = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        slots[0] = encode_record(&record(1, 1, b""));
+        slots[1] = encode_record(&record(2, 2, b"n"));
+        let scan = scan_slots(&slots);
+        assert_eq!(scan.store_identity(PLAN), StoreIdentity::Reuse);
+        assert!(!scan.identity_conflict);
+        // Different identity: mismatch, fail closed.
+        assert_eq!(scan.store_identity(PLAN ^ 1), StoreIdentity::Mismatch);
+        assert!(!StoreIdentity::Mismatch.writable());
+        // Two valid identities: duplicate, even when the
+        // newest matches the plan.
+        let mut other = record(3, 3, b"");
+        other.node_id = PLAN ^ 1;
+        slots[2] = encode_record(&other);
+        let scan = scan_slots(&slots);
+        assert!(scan.identity_conflict);
+        assert_eq!(scan.store_identity(PLAN), StoreIdentity::Duplicate);
+        assert!(!StoreIdentity::Duplicate.writable());
+        // Unknown-version intact record: unsupported.
+        let mut future = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        future[0] = encode_record(&record(1, 1, b""));
+        future[0][8..12].copy_from_slice(&99u32.to_le_bytes());
+        let crc = sector_crc(&future[0]);
+        future[0][CRC_OFFSET..CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
+        let scan = scan_slots(&future);
+        assert_eq!(scan.store_identity(PLAN), StoreIdentity::Unsupported);
     }
 }

@@ -20,6 +20,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [ESP_FAT_INSPECTION.md](ESP_FAT_INSPECTION.md) | Read-only FAT32 ESP inspection and bounded root listing |
 | [ESP_BOOT_FILE.md](ESP_BOOT_FILE.md) | Read-only EFI/BOOT/BOOTX64.EFI verification: bounded stream, FNV-1a digest, PE check |
 | [INSTALL_PLAN.md](INSTALL_PLAN.md) | Target-disk identity and install plan: classed blockers, consent suffix |
+| [STORE_IDENTITY.md](STORE_IDENTITY.md) | Store identity provisioning on the formatted data partition; reuse, mismatch and duplicate classes |
 | [DATA_STORE_MOUNT.md](DATA_STORE_MOUNT.md) | Named-object store mounted on the formatted data partition at a checked offset |
 | [INSTALL_FORMAT.md](INSTALL_FORMAT.md) | Consent-gated journaled data-partition format: two header sectors, power-loss states |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Product planes, subsystem boundaries, RHELMA relationship |

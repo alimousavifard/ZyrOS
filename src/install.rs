@@ -40,8 +40,9 @@ pub const MAX_STREAMED: usize = 128;
 pub const CONSENT_PHRASE: &[u8] = b"INSTALL ZYROS";
 /// Enumerated installer steps. STO-07 executes
 /// verify-identity, preserve-esp, format-data and
-/// verify-readback for the header journal only;
-/// write-store-identity remains future work.
+/// verify-readback for the header journal; STO-09
+/// executes write-store-identity as first-boot
+/// provisioning on the mounted data store.
 pub const PLAN_STEPS: [&str; 5] = [
     "verify-identity",
     "preserve-esp",

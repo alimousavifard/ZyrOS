@@ -1033,6 +1033,9 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     // the legacy slot scan; every other journal state
     // keeps the partitioned refusal. The scan buffer
     // is the static install workspace sector.
+    // STO-09 (ADR-142): classify the store identity
+    // against the plan identity in the same scan.
+    let mut store_identity: Option<crate::storage::StoreIdentity> = None;
     if let (Some(plan), crate::install::FormatState::Formatted { .. }) =
         (install_plan, install_state)
     {
@@ -1058,6 +1061,33 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         store_corrupt_slots = install_workspace().scan.corrupt_slots;
         store_state.mount_at_into(&install_workspace().scan, base, data.last_lba + 1);
         if store_state.mount_state != crate::storage::MountState::Partitioned {
+            let identity = install_workspace().scan.store_identity(plan.identity);
+            store_identity = Some(identity);
+            match identity {
+                crate::storage::StoreIdentity::Provision => {
+                    // First boot on the formatted store (or
+                    // a torn provision append): the boot
+                    // append below persists the plan
+                    // identity as the node identity. A
+                    // corrupt-only scan is the torn case,
+                    // not a legacy corrupt disk: the format
+                    // erased the slots and the journal
+                    // identity already matched.
+                    if store_state.mount_state == crate::storage::MountState::Corrupt {
+                        store_state.mount_state = crate::storage::MountState::Degraded;
+                    }
+                    store_state.record.node_id = plan.identity;
+                }
+                crate::storage::StoreIdentity::Reuse => {}
+                crate::storage::StoreIdentity::Mismatch
+                | crate::storage::StoreIdentity::Duplicate => {
+                    // Fail closed: last-good serves reads,
+                    // every append refuses, identity is
+                    // never overwritten.
+                    store_state.mount_state = crate::storage::MountState::ReadOnly;
+                }
+                crate::storage::StoreIdentity::Unsupported => {}
+            }
             install_workspace().store_base_lba = base;
             install_workspace().store_end_lba = data.last_lba + 1;
         }
@@ -1224,12 +1254,24 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             serial::write_str(reason);
         }
         serial::write_str(
-            if matches!(install_state, crate::install::FormatState::Formatted { .. }) {
+            if matches!(install_state, crate::install::FormatState::Formatted { .. })
+                && store_identity.is_none_or(|identity| identity.writable())
+            {
                 " store=mounted-data\r\n"
             } else {
                 " store=refused\r\n"
             },
         );
+        // STO-09: bounded store-identity record.
+        if let Some(identity) = store_identity {
+            serial::write_str("[INFO] store-identity state=");
+            serial::write_str(identity.as_str());
+            serial::write_str(" identity=");
+            serial::write_hex_u64(plan.identity);
+            serial::write_str(" generation=");
+            serial::write_dec_u64(install_state.generation());
+            serial::write_str("\r\n");
+        }
     }
     // NV-08 node identity: generated at first boot (or
     // on an NV-07 v1 disk) from the TSC mixed with
