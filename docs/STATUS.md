@@ -11,6 +11,7 @@ Wrong suffix/blocked plan and formatted/corrupt journal refuse
 zero-write; intent completes at its generation after power
 loss; re-format is refused. GPT/ESP/reserved never written,
 general store stays refused, no filesystem or mount yet.
+Dispatcher context 10856 -> 11176 bytes (registered).
 Acceptance after exact-commit CI; guest proof CI wiring rides
 the pending manual workflow package.
 
