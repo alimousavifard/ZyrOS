@@ -78,12 +78,13 @@ def with_headers(image, slot_a=None, slot_b=None):
     return bytes(disk)
 
 
-def run(build, name, image, commands, markers):
+def run(build, name, image, commands, markers, mounted=False):
     disk_path = build / f"install-format-{name}.img"
     disk_path.write_bytes(image)
     guest = boot(build / "zyros.iso", disk_path, build, f"install-{name}")
     try:
-        guest.command("health", b"health: id=0000000000000000")
+        if not mounted:
+            guest.command("health", b"health: id=0000000000000000")
         for line, reply in commands:
             guest.command(line, reply)
         log = shutdown(guest, build, f"install-{name}")
@@ -94,7 +95,7 @@ def run(build, name, image, commands, markers):
     for marker in markers:
         if marker not in log:
             raise SystemExit(f"{name}: missing {marker!r} in guest log")
-    if b" mount=partitioned " not in log:
+    if not mounted and b" mount=partitioned " not in log:
         raise SystemExit(f"{name}: store not mounted partitioned")
     return disk_path.read_bytes(), log
 
@@ -114,7 +115,7 @@ def main():
         [b"[INFO] install-state state=none generation=0 identity=match",
          b"[INFO] install-format result=refused class=consent writes=0",
          b"[INFO] install-format result=formatted generation=1",
-         b"readback=ok store=refused",
+         b"readback=ok store=mounted-data",
          b"[INFO] install-format result=refused "
          b"class=already-formatted writes=0"],
     )
@@ -134,11 +135,18 @@ def main():
     again, _ = run(
         build, "reboot", formatted,
         [(consent, b"install: busy")],
-        [b"[INFO] install-state state=formatted generation=1 identity=match"],
+        [b"[INFO] install-state state=formatted generation=1 identity=match",
+         b"store=mounted-data"],
+        mounted=True,
     )
-    if hashlib.sha256(again).hexdigest() != hashlib.sha256(formatted).hexdigest():
-        raise SystemExit("reboot changed the formatted disk")
-    print("reboot: formatted recognised, disk unchanged")
+    # STO-08: reboot mounts the store and appends the
+    # boot record in slot 0; headers and GPT/ESP and
+    # every other sector stay byte-identical.
+    slot0 = (DATA_FIRST + 2) * SECTOR
+    if again[:slot0] != formatted[:slot0] \
+            or again[slot0 + SECTOR:] != formatted[slot0 + SECTOR:]:
+        raise SystemExit("reboot changed bytes outside store slot 0")
+    print("reboot: formatted recognised, store mounted, boot append in slot 0")
 
     # Simulated power loss after intent A.
     intent = with_headers(original, slot_a=header(1, 0))

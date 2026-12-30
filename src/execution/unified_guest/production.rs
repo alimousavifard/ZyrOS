@@ -880,8 +880,8 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         mut store_dev,
         mut store_queue,
         mut store_state,
-        store_valid_slots,
-        store_corrupt_slots,
+        mut store_valid_slots,
+        mut store_corrupt_slots,
         store_dma_frames,
         store_buddy_after,
         gpt_outcome,
@@ -1026,6 +1026,36 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         }
         _ => crate::install::FormatState::Blocked,
     };
+    // STO-08 (ADR-141): a formatted journal with a
+    // ready plan mounts the named-object store at
+    // data.first+2 (after the two journal headers),
+    // bounded by the partition end. Scan/recovery is
+    // the legacy slot scan; every other journal state
+    // keeps the partitioned refusal. The scan buffer
+    // is the static install workspace sector.
+    if let (Some(plan), crate::install::FormatState::Formatted { .. }) =
+        (install_plan, install_state)
+    {
+        let data = plan.data.expect("ready plan has data");
+        let base = data.first_lba + 2;
+        let mut scan = crate::storage::MountScan::new();
+        for index in 0..crate::storage::SLOT_COUNT {
+            if !store_execute(
+                &mut store_dev,
+                &mut store_queue,
+                crate::storage::BlockOp::Read,
+                base + index as u64,
+                None,
+                Some(&mut install_workspace().sector),
+            ) {
+                fail("store-read", base + index as u64);
+            }
+            scan.observe(index, &install_workspace().sector);
+        }
+        store_valid_slots = scan.valid_slots;
+        store_corrupt_slots = scan.corrupt_slots;
+        store_state = crate::storage::StoreState::mount_at(&scan, base, data.last_lba + 1);
+    }
     // STO-02: bounded GPT discovery record before the
     // store base record. Read-only evidence only; the
     // partitioned mount refuses every append/format.
@@ -1187,7 +1217,13 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             serial::write_str(" class=");
             serial::write_str(reason);
         }
-        serial::write_str(" store=refused\r\n");
+        serial::write_str(
+            if matches!(install_state, crate::install::FormatState::Formatted { .. }) {
+                " store=mounted-data\r\n"
+            } else {
+                " store=refused\r\n"
+            },
+        );
     }
     // NV-08 node identity: generated at first boot (or
     // on an NV-07 v1 disk) from the TSC mixed with

@@ -351,7 +351,9 @@ pub(crate) fn store_append(
     record: crate::storage::Record,
 ) -> bool {
     let sector = crate::storage::encode_record(&record);
-    let slot = state.next_slot as u64;
+    let Some(slot) = state.slot_lba(state.next_slot) else {
+        return false;
+    };
     if !store_execute(
         dev,
         queue,

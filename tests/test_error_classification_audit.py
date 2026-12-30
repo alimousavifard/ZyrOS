@@ -22,7 +22,9 @@ resolution, +1 site, same class count; ADR-134 adds
 two apic-firmware-timer refusal sites, +1 device
 class; STO-07/ADR-140 adds io-owner/io-block/io-wake
 plus install-format-step/bounds sites, +5 sites,
-+2 storage classes), so adding a failure site forces a deliberate classification review instead of
++2 storage classes; STO-08/ADR-141 adds one store-read
+site on the data-partition mount scan, +1 site, same
+class count), so adding a failure site forces a deliberate classification review instead of
 silently growing an unclassified halt. The Rust host
 tests pin the same representative classes against the
 real implementation.
@@ -75,7 +77,7 @@ def literal_fail_sites():
 class AuditTests(unittest.TestCase):
     def test_audit_table_counts(self):
         sites = literal_fail_sites()
-        self.assertEqual(len(sites), 741)
+        self.assertEqual(len(sites), 742)
         self.assertEqual(len({cls for _, cls in sites}), 146)
         self.assertEqual(
             Counter(domain_of(cls) for _, cls in sites),
@@ -83,7 +85,7 @@ class AuditTests(unittest.TestCase):
                 "kernel-invariant": 551,
                 "resource": 104,
                 "device": 57,
-                "storage": 13,
+                "storage": 14,
                 "process": 12,
                 "service": 4,
             }))

@@ -30,6 +30,13 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- Data-partition store mount candidate (STO-08, ADR-141):
+  a formatted, identity-matching data partition mounts the
+  named-object store after the journal headers with checked
+  slot-to-LBA bounds; the consent format erases the store
+  slots inside the journal sequence and mounts fresh in the
+  same boot. Candidate until exact-commit CI.
+
 - Consent-gated journaled install format candidate
   (STO-07, ADR-140): boot-time read-only journal
   classification (none/intent/formatted/corrupt) and the

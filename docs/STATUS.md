@@ -1,3 +1,21 @@
+## Data-partition store mount (STO-08, ADR-141, candidate)
+
+A ready plan with a formatted, identity-matching journal
+mounts the append-slot named-object store at
+`data.first_lba + 2`, bounded by the partition end; every
+write sink translates through checked `slot_lba`, legacy
+disks keep `0..16`, and unformatted/intent/corrupt journals
+stay refused. Recovery is the legacy scan at the offset and
+boot_count increments across reboots. The consent format now
+erases the 16 store slots between durable intent and the
+first committed header (stale records cannot resurrect;
+interruption stays intent) and mounts fresh in the same
+boot. Dispatcher context 11048 -> 11064 bytes, registered;
+scan buffer is the static install-workspace sector.
+Acceptance after exact-commit CI; guest proof
+`scripts/test_data_store.py` CI wiring rides the pending
+manual workflow package.
+
 ## Consent-gated journaled install format (STO-07, ADR-140, candidate)
 
 First destructive installer step, bounded to the two header

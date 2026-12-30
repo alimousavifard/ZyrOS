@@ -204,13 +204,19 @@ pub(super) enum Operation {
 
 pub(super) const INSTALL_WRITE_INTENT_A: u8 = 0;
 pub(super) const INSTALL_FLUSH_INTENT: u8 = 1;
-pub(super) const INSTALL_WRITE_COMMITTED_B: u8 = 2;
-pub(super) const INSTALL_FLUSH_COMMITTED_B: u8 = 3;
-pub(super) const INSTALL_READ_A: u8 = 4;
-pub(super) const INSTALL_READ_B: u8 = 5;
-pub(super) const INSTALL_WRITE_COMMITTED_A: u8 = 6;
-pub(super) const INSTALL_FLUSH_COMMITTED_A: u8 = 7;
-pub(super) const INSTALL_READBACK_A: u8 = 8;
+// STO-08: steps 2..18 erase the 16 store slots after
+// the intent is durable and before any committed
+// header, so stale records can never resurrect at
+// mount; power loss here stays intent-classifiable.
+pub(super) const INSTALL_ERASE_FIRST: u8 = 2;
+pub(super) const INSTALL_FLUSH_ERASE: u8 = 18;
+pub(super) const INSTALL_WRITE_COMMITTED_B: u8 = 19;
+pub(super) const INSTALL_FLUSH_COMMITTED_B: u8 = 20;
+pub(super) const INSTALL_READ_A: u8 = 21;
+pub(super) const INSTALL_READ_B: u8 = 22;
+pub(super) const INSTALL_WRITE_COMMITTED_A: u8 = 23;
+pub(super) const INSTALL_FLUSH_COMMITTED_A: u8 = 24;
+pub(super) const INSTALL_READBACK_A: u8 = 25;
 
 /// STO-07: start a consent-gated journaled format.
 /// The syscall layer has already checked the ready
@@ -311,7 +317,7 @@ pub(super) fn start_format(
         &mut context.store_dev,
         &mut context.store_queue,
         BlockOp::Write,
-        0,
+        context.store.slot_lba(0).unwrap_or(u64::MAX),
         Some(&[0u8; crate::storage::SECTOR_BYTES]),
     ) {
         let mount = context.store.note_io_failure();
@@ -363,7 +369,10 @@ pub(super) fn start(
             &mut context.store_dev,
             &mut context.store_queue,
             BlockOp::Write,
-            context.store.next_slot as u64,
+            context
+                .store
+                .slot_lba(context.store.next_slot)
+                .unwrap_or(u64::MAX),
             Some(&encode_record(&record)),
         ) {
             // REC-01: submit refusal (absent/dead device
@@ -508,7 +517,10 @@ pub(super) fn service(context: &mut UnifiedContext) {
                     &mut context.store_dev,
                     &mut context.store_queue,
                     BlockOp::Write,
-                    slot + 1,
+                    context
+                        .store
+                        .slot_lba((slot + 1) as usize)
+                        .unwrap_or(u64::MAX),
                     Some(&[0u8; crate::storage::SECTOR_BYTES]),
                 ) {
                     context.io = Some(Operation::Erasing { record, slot });
@@ -546,7 +558,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
                 &mut context.store_dev,
                 &mut context.store_queue,
                 BlockOp::Write,
-                0,
+                context.store.slot_lba(0).unwrap_or(u64::MAX),
                 Some(&encode_record(&record)),
             ) {
                 context.io = Some(Operation::Writing(append));
@@ -679,34 +691,64 @@ pub(super) fn service(context: &mut UnifiedContext) {
             }
             if step == INSTALL_READBACK_A {
                 context.install_state = crate::install::FormatState::Formatted { generation };
-                context.store.formats += 1;
+                // STO-08: mount the freshly erased store
+                // region in this boot too; counters carry
+                // over, identity is the plan identity.
+                let (reads, writes, flushes, io_failures, formats) = (
+                    context.store.reads,
+                    context.store.writes,
+                    context.store.flushes,
+                    context.store.io_failures,
+                    context.store.formats + 1,
+                );
+                context.store = crate::storage::StoreState::mount_at(
+                    &crate::storage::MountScan::new(),
+                    data.first_lba + 2,
+                    data.last_lba + 1,
+                );
+                context.store.reads = reads;
+                context.store.writes = writes;
+                context.store.flushes = flushes;
+                context.store.io_failures = io_failures;
+                context.store.formats = formats;
+                context.store.record.node_id = plan.identity;
                 serial::write_str("[INFO] install-format result=formatted generation=");
                 serial::write_dec_u64(generation);
                 serial::write_str(" identity=");
                 serial::write_hex_u64(plan.identity);
                 serial::write_str(" data=p");
                 serial::write_dec_u64(u64::from(data.index));
-                serial::write_str(" readback=ok store=refused\r\n");
+                serial::write_str(" readback=ok store=mounted-data\r\n");
                 count_flush = false;
                 0
             } else {
                 if matches!(
                     step,
-                    INSTALL_FLUSH_INTENT | INSTALL_FLUSH_COMMITTED_B | INSTALL_FLUSH_COMMITTED_A
+                    INSTALL_FLUSH_INTENT
+                        | INSTALL_FLUSH_ERASE
+                        | INSTALL_FLUSH_COMMITTED_B
+                        | INSTALL_FLUSH_COMMITTED_A
                 ) {
                     context.store.flushes += 1;
                 }
                 if matches!(
                     step,
                     INSTALL_WRITE_INTENT_A | INSTALL_WRITE_COMMITTED_B | INSTALL_WRITE_COMMITTED_A
-                ) {
+                ) || (INSTALL_ERASE_FIRST..INSTALL_FLUSH_ERASE).contains(&step)
+                {
                     context.store.writes += 1;
                 }
                 let next = step + 1;
                 let (op, lba, write_sector) = match next {
                     INSTALL_FLUSH_INTENT
+                    | INSTALL_FLUSH_ERASE
                     | INSTALL_FLUSH_COMMITTED_B
                     | INSTALL_FLUSH_COMMITTED_A => (BlockOp::Flush, 0, None),
+                    INSTALL_ERASE_FIRST..INSTALL_FLUSH_ERASE => (
+                        BlockOp::Write,
+                        data.first_lba + 2 + u64::from(next - INSTALL_ERASE_FIRST),
+                        Some([0u8; crate::storage::SECTOR_BYTES]),
+                    ),
                     INSTALL_WRITE_COMMITTED_B => (
                         BlockOp::Write,
                         data.first_lba + 1,
@@ -732,9 +774,12 @@ pub(super) fn service(context: &mut UnifiedContext) {
                     _ => fail("install-format-step", u64::from(next)),
                 };
                 // Bounds proof at the sink: every write
-                // lands on a header sector strictly
-                // inside the data partition.
-                if op == BlockOp::Write && !(data.first_lba..=data.first_lba + 1).contains(&lba) {
+                // lands on a header or store-slot sector
+                // strictly inside the data partition.
+                if op == BlockOp::Write
+                    && !(data.first_lba..data.first_lba + 2 + crate::storage::SLOT_COUNT as u64)
+                        .contains(&lba)
+                {
                     fail("install-format-bounds", lba);
                 }
                 if !submit(
