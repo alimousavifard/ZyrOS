@@ -12,12 +12,6 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
-- Early boot panel candidate: validated, fail-closed
-  480x144 framebuffer diagnostic showing memory-map and
-  ACPI status during Limine handoff, with screendump pixel
-  and no-VGA guest proofs. Candidate until the proof runs
-  in exact-commit CI.
-
 - SEC-01 Fabric/network security (ADR-132):
   Fabric wire v2 (recipient+session in the signed
   header), challenge-response session
@@ -40,6 +34,18 @@ accepted only after exact-commit CI passes; see
   ineffective restart, operator `agent` line
   `plan=/mem=/tools=` visibility. No ABI change,
   no new agent authority, no language model yet.
+
+nges to ZyrOS are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
+[Semantic Versioning](https://semver.org/) as defined in
+[docs/RELEASE_POLICY.md](docs/RELEASE_POLICY.md). A milestone is recorded as
+accepted only after exact-commit CI passes; see
+[docs/STATUS.md](docs/STATUS.md) for the full evidence record and
+[docs/decisions/](docs/decisions/README.md) for architecture decisions.
+
+## [Unreleased]
+
+### Added
 
 - NET-03 DHCP + DNS (ADR-130, accepted `dec5443`): operator `dhcp`
   DORA exchange applying the lease (address/mask/
