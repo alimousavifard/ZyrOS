@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! STO-05 (ADR-138): target-disk identity and dry-run
-//! install plan model.
+//! STO-05 (ADR-138) + STO-06 (ADR-139): target-disk
+//! identity and dry-run install plan model, streamed
+//! over up to all 128 GPT entries.
 //!
 //! Pure, allocation-free and standalone via
 //! `rustc --edition 2021 --test src/install.rs`, like
@@ -28,6 +29,12 @@
 pub const MIN_DATA_SECTORS: u64 = 64 * 1024 * 1024 / 512;
 /// Blockers carried in the bounded plan report.
 pub const MAX_BLOCKERS: usize = 6;
+/// STO-06: partitions the streaming builder accepts
+/// (the GPT entry bound). Ranges are kept in a fixed
+/// array for the overlap check; no allocation and no
+/// storing of whole partition records beyond the ESP
+/// and data candidates.
+pub const MAX_STREAMED: usize = 128;
 /// Exact phrase a future destructive execution would
 /// require alongside the identity confirmation suffix.
 // Host-model surface until an execution command exists.
@@ -47,6 +54,10 @@ pub const PLAN_STEPS: [&str; 5] = [
 pub enum Class {
     Esp,
     Data,
+    /// STO-06: recognised non-target (MSR, BIOS boot):
+    /// counted in identity, never blocks, never a
+    /// format candidate.
+    Reserved,
     Other,
 }
 
@@ -55,6 +66,7 @@ impl Class {
         match self {
             Self::Esp => 1,
             Self::Data => 2,
+            Self::Reserved => 4,
             Self::Other => 3,
         }
     }
@@ -81,14 +93,17 @@ impl Partition {
 }
 
 /// Read-only disk facts from STO-02.
+// Host-model surface: the guest streams via PlanBuilder.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Disk {
     pub capacity_sectors: u64,
     pub disk_guid: [u8; 16],
     /// Total used GPT entries. When this differs from
-    /// the reported partition slice length the plan is
-    /// blocked: exact ESP/data counts cannot be proven
-    /// from a truncated list.
+    /// the number streamed into the builder the plan is
+    /// blocked (`partition-list-truncated`): exact
+    /// ESP/data counts cannot be proven from an
+    /// incomplete scan.
     pub partition_count: u16,
 }
 
@@ -157,10 +172,15 @@ pub struct Plan {
     pub esp_count: u16,
     pub data_count: u16,
     pub eligible_data_count: u16,
+    /// STO-06: partitions streamed into the builder.
+    pub partition_count: u16,
+    pub reserved_count: u16,
+    pub unknown_count: u16,
     pub blockers: [Option<Blocker>; MAX_BLOCKERS],
     pub blockers_len: usize,
 }
 
+#[derive(Clone, Copy)]
 struct Fnv1a64(u64);
 
 impl Fnv1a64 {
@@ -184,128 +204,205 @@ impl Fnv1a64 {
     }
 }
 
-/// Canonical target identity: domain separator, capacity,
-/// disk GUID, declared partition count, each reported
-/// partition tuple in order, and the bootloader facts.
-/// Any layout change the operator would care about
-/// changes the digest and therefore the consent suffix.
+/// Canonical target identity, v2 (STO-06): domain
+/// separator, capacity, disk GUID, each partition tuple
+/// (index, class, first/last LBA, type GUID, unique
+/// GUID) in entry order, the streamed partition count,
+/// and the bootloader facts. The count moved after the
+/// tuples (v1 had it before) so the digest can be
+/// updated while streaming entries before the used
+/// count is known; identity values therefore differ
+/// from STO-05 for the same layout. Any layout change
+/// the operator would care about changes the digest and
+/// therefore the consent suffix.
+#[allow(dead_code)]
 pub fn identity(disk: &Disk, partitions: &[Partition], boot: &Boot) -> u64 {
-    let mut digest = Fnv1a64::new();
-    digest.update(b"zyros-install-plan-v1\0");
-    digest.u64(disk.capacity_sectors);
-    digest.update(&disk.disk_guid);
-    digest.u16(disk.partition_count);
+    let mut builder = PlanBuilder::new(disk.capacity_sectors, disk.disk_guid);
     for partition in partitions {
-        digest.u16(partition.index);
-        digest.update(&[partition.class.code()]);
-        digest.u64(partition.first_lba);
-        digest.u64(partition.last_lba);
-        digest.update(&partition.type_guid);
-        digest.update(&partition.unique_guid);
+        builder.observe(*partition);
     }
-    digest.update(&[u8::from(boot.fat_ok), u8::from(boot.verified)]);
-    digest.u32(boot.size);
-    digest.u64(boot.digest);
-    digest.0
+    builder.finish(None, boot).identity
 }
 
-/// Evaluate the dry-run plan. Ready requires: the full
-/// partition list, sane non-overlapping ranges inside
-/// the disk, exactly one ESP with a verified FAT32
-/// volume and bootloader, exactly one data partition
-/// meeting the minimum size, and no unknown partitions
-/// a future format step might endanger.
-pub fn evaluate(disk: &Disk, partitions: &[Partition], boot: &Boot) -> Plan {
-    let mut blockers = [None; MAX_BLOCKERS];
-    let mut blockers_len = 0usize;
-    let mut push = |blocker: Blocker| {
-        if blockers_len < MAX_BLOCKERS {
-            blockers[blockers_len] = Some(blocker);
-            blockers_len += 1;
+/// STO-06 streaming accumulator: feed each validated
+/// GPT entry in index order, then `finish` with the
+/// bootloader facts. Bounded state only: class counts,
+/// the first ESP, the first eligible data candidate,
+/// a fixed 128-entry range array for the overlap
+/// check, and the running identity digest. Whole
+/// partition records are not stored.
+#[derive(Clone, Copy)]
+pub struct PlanBuilder {
+    capacity_sectors: u64,
+    digest: Fnv1a64,
+    seen: u16,
+    ranges: [(u64, u64); MAX_STREAMED],
+    range_bad: bool,
+    overlap: bool,
+    truncated: bool,
+    esp: Option<Partition>,
+    esp_count: u16,
+    data: Option<Partition>,
+    data_count: u16,
+    eligible_data_count: u16,
+    reserved_count: u16,
+    unknown_count: u16,
+}
+
+impl PlanBuilder {
+    pub fn new(capacity_sectors: u64, disk_guid: [u8; 16]) -> Self {
+        let mut digest = Fnv1a64::new();
+        digest.update(b"zyros-install-plan-v2\0");
+        digest.u64(capacity_sectors);
+        digest.update(&disk_guid);
+        Self {
+            capacity_sectors,
+            digest,
+            seen: 0,
+            ranges: [(0, 0); MAX_STREAMED],
+            range_bad: false,
+            overlap: false,
+            truncated: false,
+            esp: None,
+            esp_count: 0,
+            data: None,
+            data_count: 0,
+            eligible_data_count: 0,
+            reserved_count: 0,
+            unknown_count: 0,
         }
-    };
-    if usize::from(disk.partition_count) != partitions.len() {
-        push(Blocker::PartitionListTruncated);
     }
-    let mut range_bad = false;
-    let mut overlap = false;
-    for (position, partition) in partitions.iter().enumerate() {
+
+    /// Observe one validated partition in entry order.
+    pub fn observe(&mut self, partition: Partition) {
+        if usize::from(self.seen) >= MAX_STREAMED {
+            // Beyond the GPT bound: the scan cannot be
+            // proven complete, so the plan blocks.
+            self.truncated = true;
+            return;
+        }
+        self.digest.u16(partition.index);
+        self.digest.update(&[partition.class.code()]);
+        self.digest.u64(partition.first_lba);
+        self.digest.u64(partition.last_lba);
+        self.digest.update(&partition.type_guid);
+        self.digest.update(&partition.unique_guid);
         if partition.first_lba > partition.last_lba
-            || partition.last_lba >= disk.capacity_sectors
+            || partition.last_lba >= self.capacity_sectors
             || partition.unique_guid == [0; 16]
         {
-            range_bad = true;
+            self.range_bad = true;
         }
-        for other in &partitions[..position] {
-            if partition.first_lba <= other.last_lba && other.first_lba <= partition.last_lba {
-                overlap = true;
+        for &(other_first, other_last) in &self.ranges[..usize::from(self.seen)] {
+            if partition.first_lba <= other_last && other_first <= partition.last_lba {
+                self.overlap = true;
             }
         }
-    }
-    if range_bad {
-        push(Blocker::PartitionRange);
-    }
-    if overlap {
-        push(Blocker::PartitionOverlap);
-    }
-    let mut esp = None;
-    let mut esp_count = 0u16;
-    let mut data = None;
-    let mut data_count = 0u16;
-    let mut eligible_data_count = 0u16;
-    let mut unknown = false;
-    for partition in partitions {
+        self.ranges[usize::from(self.seen)] = (partition.first_lba, partition.last_lba);
+        self.seen += 1;
         match partition.class {
             Class::Esp => {
-                esp_count += 1;
-                if esp.is_none() {
-                    esp = Some(*partition);
+                self.esp_count += 1;
+                if self.esp.is_none() {
+                    self.esp = Some(partition);
                 }
             }
             Class::Data => {
-                data_count += 1;
+                self.data_count += 1;
                 if partition.size_sectors() >= MIN_DATA_SECTORS {
-                    eligible_data_count += 1;
-                    if data.is_none() {
-                        data = Some(*partition);
+                    self.eligible_data_count += 1;
+                    if self.data.is_none() {
+                        self.data = Some(partition);
                     }
                 }
             }
-            Class::Other => unknown = true,
+            Class::Reserved => self.reserved_count += 1,
+            Class::Other => self.unknown_count += 1,
         }
     }
-    match esp_count {
-        0 => push(Blocker::NoEsp),
-        1 => {}
-        _ => push(Blocker::MultipleEsp),
+
+    /// Finish the plan. `expected_count` is the GPT used
+    /// entry count when known; a mismatch with the
+    /// streamed count blocks as truncated. Ready
+    /// requires: a complete scan, sane non-overlapping
+    /// ranges inside the disk, exactly one ESP with a
+    /// verified FAT32 volume and bootloader, exactly
+    /// one data partition meeting the minimum size, and
+    /// no unknown partitions a future format step might
+    /// endanger. Reserved partitions never block.
+    pub fn finish(mut self, expected_count: Option<u16>, boot: &Boot) -> Plan {
+        self.digest.u16(self.seen);
+        self.digest
+            .update(&[u8::from(boot.fat_ok), u8::from(boot.verified)]);
+        self.digest.u32(boot.size);
+        self.digest.u64(boot.digest);
+        let mut blockers = [None; MAX_BLOCKERS];
+        let mut blockers_len = 0usize;
+        let mut push = |blocker: Blocker| {
+            if blockers_len < MAX_BLOCKERS {
+                blockers[blockers_len] = Some(blocker);
+                blockers_len += 1;
+            }
+        };
+        if self.truncated || expected_count.is_some_and(|count| count != self.seen) {
+            push(Blocker::PartitionListTruncated);
+        }
+        if self.range_bad {
+            push(Blocker::PartitionRange);
+        }
+        if self.overlap {
+            push(Blocker::PartitionOverlap);
+        }
+        match self.esp_count {
+            0 => push(Blocker::NoEsp),
+            1 => {}
+            _ => push(Blocker::MultipleEsp),
+        }
+        if self.esp_count >= 1 && !(boot.fat_ok && boot.verified && boot.size > 0) {
+            push(Blocker::BootUnverified);
+        }
+        if self.data_count == 0 {
+            push(Blocker::NoDataPartition);
+        } else if self.eligible_data_count == 0 {
+            push(Blocker::DataTooSmall);
+        } else if self.eligible_data_count > 1 {
+            push(Blocker::MultipleDataCandidates);
+        }
+        if self.unknown_count > 0 {
+            push(Blocker::UnknownPartition);
+        }
+        Plan {
+            identity: self.digest.0,
+            ready: blockers_len == 0,
+            esp: self.esp,
+            data: if self.eligible_data_count == 1 {
+                self.data
+            } else {
+                None
+            },
+            esp_count: self.esp_count,
+            data_count: self.data_count,
+            eligible_data_count: self.eligible_data_count,
+            partition_count: self.seen,
+            reserved_count: self.reserved_count,
+            unknown_count: self.unknown_count,
+            blockers,
+            blockers_len,
+        }
     }
-    if esp_count >= 1 && !(boot.fat_ok && boot.verified && boot.size > 0) {
-        push(Blocker::BootUnverified);
+}
+
+/// Evaluate the dry-run plan from a partition slice
+/// (host tests and small layouts). Equivalent to
+/// streaming the slice through `PlanBuilder` and
+/// checking the declared disk partition count.
+#[allow(dead_code)]
+pub fn evaluate(disk: &Disk, partitions: &[Partition], boot: &Boot) -> Plan {
+    let mut builder = PlanBuilder::new(disk.capacity_sectors, disk.disk_guid);
+    for partition in partitions {
+        builder.observe(*partition);
     }
-    if data_count == 0 {
-        push(Blocker::NoDataPartition);
-    } else if eligible_data_count == 0 {
-        push(Blocker::DataTooSmall);
-    } else if eligible_data_count > 1 {
-        push(Blocker::MultipleDataCandidates);
-    }
-    if unknown {
-        push(Blocker::UnknownPartition);
-    }
-    if eligible_data_count != 1 {
-        data = None;
-    }
-    Plan {
-        identity: identity(disk, partitions, boot),
-        ready: blockers_len == 0,
-        esp,
-        data,
-        esp_count,
-        data_count,
-        eligible_data_count,
-        blockers,
-        blockers_len,
-    }
+    builder.finish(Some(disk.partition_count), boot)
 }
 
 /// Confirmation suffix: last eight lowercase hex digits
@@ -547,6 +644,48 @@ mod tests {
         );
         let with_unknown = evaluate(&disk(3), &[esp(), data(), unknown], &boot());
         assert_eq!(blockers(&with_unknown), ["unknown-partition"]);
+    }
+
+    #[test]
+    fn streaming_beyond_four_with_reserved_ready() {
+        // STO-06: ESP + data + three reserved = five
+        // partitions, ready; streamed and slice
+        // evaluation agree, identity included.
+        let base = DATA_FIRST + MIN_DATA_SECTORS;
+        let layout = [
+            esp(),
+            data(),
+            partition(2, Class::Reserved, base, base + 2047, 3),
+            partition(3, Class::Reserved, base + 2048, base + 4095, 4),
+            partition(4, Class::Reserved, base + 4096, base + 6143, 5),
+        ];
+        let mut big_disk = disk(5);
+        big_disk.capacity_sectors = base + 8192;
+        let sliced = evaluate(&big_disk, &layout, &boot());
+        assert!(sliced.ready);
+        assert_eq!(sliced.partition_count, 5);
+        assert_eq!(sliced.reserved_count, 3);
+        let mut builder = PlanBuilder::new(big_disk.capacity_sectors, big_disk.disk_guid);
+        for partition in layout {
+            builder.observe(partition);
+        }
+        let streamed = builder.finish(Some(5), &boot());
+        assert_eq!(streamed, sliced);
+        // An unknown fifth partition still blocks.
+        let mut unknown_layout = layout;
+        unknown_layout[4].class = Class::Other;
+        let blocked = evaluate(&big_disk, &unknown_layout, &boot());
+        assert_eq!(blockers(&blocked), ["unknown-partition"]);
+        assert_eq!(blocked.unknown_count, 1);
+        assert_ne!(blocked.identity, sliced.identity);
+        // Incomplete scan blocks as truncated.
+        let mut builder = PlanBuilder::new(big_disk.capacity_sectors, big_disk.disk_guid);
+        for partition in &layout[..4] {
+            builder.observe(*partition);
+        }
+        let incomplete = builder.finish(Some(5), &boot());
+        assert!(blockers(&incomplete).contains(&"partition-list-truncated"));
+        assert!(!incomplete.ready);
     }
 
     #[test]

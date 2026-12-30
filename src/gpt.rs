@@ -41,6 +41,18 @@ const LINUX_DATA_GUID: [u8; 16] = [
 const MS_BASIC_DATA_GUID: [u8; 16] = [
     0xa2, 0xa0, 0xd0, 0xeb, 0xe5, 0xb9, 0x33, 0x44, 0x87, 0xc0, 0x68, 0xb6, 0xb7, 0x26, 0x99, 0xc7,
 ];
+/// Microsoft Reserved type GUID (STO-06), stored
+/// little-endian. Recognised non-target: counted in
+/// the install identity, never a format candidate and
+/// never a blocker.
+const MS_RESERVED_GUID: [u8; 16] = [
+    0x16, 0xe3, 0xc9, 0xe3, 0x5c, 0x0b, 0xb8, 0x4d, 0x81, 0x7d, 0xf9, 0x2d, 0xf0, 0x02, 0x15, 0xae,
+];
+/// BIOS boot type GUID (STO-06), stored little-endian.
+/// Same recognised non-target treatment as MSR.
+const BIOS_BOOT_GUID: [u8; 16] = [
+    0x48, 0x61, 0x68, 0x21, 0x49, 0x64, 0x6e, 0x6f, 0x74, 0x4e, 0x65, 0x65, 0x64, 0x45, 0x46, 0x49,
+];
 
 /// CRC-32 (IEEE 802.3, reflected), GPT's checksum.
 pub fn crc32(bytes: &[u8]) -> u32 {
@@ -110,6 +122,8 @@ impl GptError {
 pub enum PartitionClass {
     Esp,
     Data,
+    /// STO-06: recognised non-target (MSR, BIOS boot).
+    Reserved,
     Other,
 }
 
@@ -118,6 +132,7 @@ impl PartitionClass {
         match self {
             Self::Esp => "esp",
             Self::Data => "data",
+            Self::Reserved => "reserved",
             Self::Other => "other",
         }
     }
@@ -143,6 +158,10 @@ pub struct Gpt {
     /// Raw stored disk GUID from the header (STO-05).
     pub disk_guid: [u8; 16],
     pub count: u16,
+    /// First ESP in entry order, wherever it sits
+    /// (STO-06): ESP inspection must not depend on the
+    /// bounded four-partition report.
+    pub esp: Option<Partition>,
     pub reported: [Option<Partition>; MAX_REPORTED],
     pub reported_len: usize,
 }
@@ -151,6 +170,7 @@ impl Gpt {
     pub const EMPTY: Self = Self {
         disk_guid: [0; 16],
         count: 0,
+        esp: None,
         reported: [None; MAX_REPORTED],
         reported_len: 0,
     };
@@ -333,6 +353,17 @@ impl EntriesValidator {
     /// `entry_size` divides 512 or is a multiple of it
     /// within the 128..=512 bound.
     pub fn feed(&mut self, chunk: &[u8]) {
+        self.feed_observed(chunk, &mut |_| {});
+    }
+
+    /// STO-06: like `feed`, but every validated used
+    /// entry is handed to `observe` in entry order as it
+    /// completes, so callers can stream all 128 entries
+    /// into a bounded accumulator instead of storing
+    /// them. Entries are only observed after range and
+    /// overlap validation; a later CRC failure still
+    /// invalidates the whole table via `finish`.
+    pub fn feed_observed<F: FnMut(Partition)>(&mut self, chunk: &[u8], observe: &mut F) {
         if self.error.is_some() {
             return;
         }
@@ -357,7 +388,9 @@ impl EntriesValidator {
             return;
         }
         for (offset, entry) in bytes.chunks_exact(entry_size).enumerate() {
-            self.observe_entry(first_index + offset, entry);
+            if let Some(partition) = self.observe_entry(first_index + offset, entry) {
+                observe(partition);
+            }
             if self.error.is_some() {
                 break;
             }
@@ -365,10 +398,10 @@ impl EntriesValidator {
         self.fed_bytes += take as u64;
     }
 
-    fn observe_entry(&mut self, index: usize, entry: &[u8]) {
+    fn observe_entry(&mut self, index: usize, entry: &[u8]) -> Option<Partition> {
         let type_guid: [u8; 16] = entry[0..16].try_into().unwrap_or([0; 16]);
         if type_guid == [0; 16] {
-            return;
+            return None;
         }
         let unique_guid: [u8; 16] = entry[16..32].try_into().unwrap_or([0; 16]);
         let first_lba = read_u64(entry, 32);
@@ -380,36 +413,43 @@ impl EntriesValidator {
             || last_lba >= self.capacity_sectors
         {
             self.error = Some(GptError::EntryRange);
-            return;
+            return None;
         }
         for &(other_first, other_last) in &self.ranges[..self.result.count as usize] {
             if first_lba <= other_last && other_first <= last_lba {
                 self.error = Some(GptError::EntryOverlap);
-                return;
+                return None;
             }
         }
         let slot = self.result.count as usize;
         self.ranges[slot] = (first_lba, last_lba);
         self.result.count += 1;
+        let class = if type_guid == ESP_GUID {
+            PartitionClass::Esp
+        } else if type_guid == LINUX_DATA_GUID || type_guid == MS_BASIC_DATA_GUID {
+            PartitionClass::Data
+        } else if type_guid == MS_RESERVED_GUID || type_guid == BIOS_BOOT_GUID {
+            PartitionClass::Reserved
+        } else {
+            PartitionClass::Other
+        };
+        let partition = Partition {
+            index: index as u16,
+            class,
+            first_lba,
+            last_lba,
+            type_guid,
+            unique_guid,
+        };
+        if class == PartitionClass::Esp && self.result.esp.is_none() {
+            self.result.esp = Some(partition);
+        }
         if self.result.reported_len < MAX_REPORTED {
-            let class = if type_guid == ESP_GUID {
-                PartitionClass::Esp
-            } else if type_guid == LINUX_DATA_GUID || type_guid == MS_BASIC_DATA_GUID {
-                PartitionClass::Data
-            } else {
-                PartitionClass::Other
-            };
             let at = self.result.reported_len;
-            self.result.reported[at] = Some(Partition {
-                index: index as u16,
-                class,
-                first_lba,
-                last_lba,
-                type_guid,
-                unique_guid,
-            });
+            self.result.reported[at] = Some(partition);
             self.result.reported_len += 1;
         }
+        Some(partition)
     }
 
     pub fn finish(self) -> Result<Gpt, GptError> {
@@ -630,6 +670,40 @@ mod tests {
             parse(&protective(), &header, &array, CAPACITY),
             Err(GptError::EntrySize)
         );
+    }
+
+    #[test]
+    fn reserved_classes_and_late_esp_stream() {
+        // STO-06: ESP beyond the four-partition report is
+        // still found, reserved GUIDs classify as such,
+        // and every used entry streams to the observer.
+        let entries = [
+            entry(MS_RESERVED_GUID, 2048, 4095, 1),
+            entry(BIOS_BOOT_GUID, 4096, 6143, 2),
+            entry(MS_RESERVED_GUID, 6144, 8191, 3),
+            entry(BIOS_BOOT_GUID, 8192, 10239, 4),
+            entry(ESP_GUID, 10240, 18431, 5),
+            entry(LINUX_DATA_GUID, 18432, 30719, 6),
+        ];
+        let (header_sector, array) = table(&entries);
+        let header = parse_header(&header_sector, CAPACITY).unwrap();
+        let mut validator = EntriesValidator::new(header, CAPACITY);
+        let mut seen = [None; 8];
+        let mut seen_len = 0usize;
+        for sector in array.chunks_exact(SECTOR_BYTES) {
+            validator.feed_observed(sector, &mut |partition| {
+                seen[seen_len] = Some(partition);
+                seen_len += 1;
+            });
+        }
+        let gpt = validator.finish().unwrap();
+        assert_eq!(gpt.count, 6);
+        assert_eq!(gpt.reported_len, MAX_REPORTED);
+        assert_eq!(seen_len, 6);
+        assert_eq!(seen[0].unwrap().class, PartitionClass::Reserved);
+        assert_eq!(seen[1].unwrap().class, PartitionClass::Reserved);
+        assert_eq!(gpt.esp.unwrap().index, 4);
+        assert_eq!(seen[5].unwrap().class, PartitionClass::Data);
     }
 
     #[test]

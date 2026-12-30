@@ -1,3 +1,20 @@
+## Streamed install-plan inputs (STO-06, ADR-139, candidate)
+
+Install-plan inputs now stream over all 128 GPT entries
+during the mount scan into a bounded builder (class counts,
+ESP/data candidates, fixed range array, running digest; no
+stored records), so >4-partition layouts can be ready.
+Microsoft Reserved / BIOS boot classify as `reserved`
+(counted in identity, never block, never targeted);
+unknown types still block and `partition-list-truncated`
+means only an incomplete scan. Identity canonical form is
+v2 (count after tuples; values differ from STO-05). The
+first ESP is tracked wherever it sits, so ESP inspection
+works beyond the four-partition report. Still dry-run
+only, writes refused, media byte-identical. Acceptance
+after exact-commit CI; guest proof CI wiring rides the
+pending manual workflow package.
+
 ## Target identity and dry-run install plan (STO-05, ADR-138, candidate)
 
 Read-only install-plan evaluation after STO-04: GPT disk GUID

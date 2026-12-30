@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""STO-05 (ADR-138): target identity + dry-run install plan proof.
+"""STO-05/06 (ADR-138/139): target identity + dry-run install plan proof.
 
 Boots the production (serial) guest with GPT disks whose ESP
 carries the verified STO-04 bootloader, retargeted here to
 three layouts: ESP + one 64 MiB data partition (ready
 dry-run plan with the identity digest and confirmation
-suffix computed below), ESP only (`no-data-partition`), and
-ESP + two eligible data partitions
-(`multiple-data-candidates`). Every boot must keep the store
+suffix computed below), ESP only (`no-data-partition`), ESP + two eligible data
+partitions (`multiple-data-candidates`), ESP + data +
+three reserved partitions (five partitions, ready: the
+STO-06 streaming builder counts every entry and reserved
+MSR/BIOS-boot partitions neither block nor target), the
+same five with an unknown fifth partition
+(`unknown-partition`), and ESP as the fifth entry after
+four reserved partitions (ready, ESP found beyond the
+bounded report). Every boot must keep the store
 `partitioned`, answer health/device, refuse writes, shut
 down cleanly, and leave every disk byte unchanged: the plan
 is dry-run only and no consent command exists.
@@ -29,6 +35,9 @@ from test_esp_fat import exercise
 from test_gpt_discovery import ESP_GUID, LINUX_DATA_GUID, SECTOR, entry
 
 DISK_GUID = bytes(range(0xA0, 0xB0))
+MSR_GUID = bytes.fromhex("16e3c9e35c0bb84d817df92df00215ae")
+BIOS_BOOT_GUID = bytes.fromhex("4861682149646e6f744e656564454649")
+UNKNOWN_GUID = bytes([0x77]) * 16
 ESP = (ESP_GUID, 2048, 18431, 1)
 MIN_DATA = 131072  # 64 MiB in sectors
 
@@ -64,17 +73,27 @@ def retarget(partitions, capacity):
 
 def identity(capacity, partitions):
     """Mirror src/install.rs canonical FNV-1a identity."""
-    data = bytearray(b"zyros-install-plan-v1\0")
+    # Identity v2 (STO-06): count after the tuples so the
+    # kernel can stream entries before the used count is
+    # known.
+    data = bytearray(b"zyros-install-plan-v2\0")
     data += struct.pack("<Q", capacity)
     data += DISK_GUID
-    data += struct.pack("<H", len(partitions))
     for index, (type_guid, first, last, unique) in enumerate(partitions):
-        class_code = 1 if type_guid == ESP_GUID else 2
+        if type_guid == ESP_GUID:
+            class_code = 1
+        elif type_guid == LINUX_DATA_GUID:
+            class_code = 2
+        elif type_guid in (MSR_GUID, BIOS_BOOT_GUID):
+            class_code = 4
+        else:
+            class_code = 3
         data += struct.pack("<H", index)
         data += bytes([class_code])
         data += struct.pack("<QQ", first, last)
         data += type_guid
         data += bytes([unique]) + bytes(15)
+    data += struct.pack("<H", len(partitions))
     data += bytes([1, 1])  # fat_ok, verified
     data += struct.pack("<I", BOOT_SIZE)
     data += struct.pack("<Q", fnv1a64(pe_bytes()))
@@ -89,7 +108,7 @@ def main():
     exercise(
         build, "plan-ready", retarget([ESP, data], capacity),
         [f"[INFO] install-plan identity=0x{digest:016x} "
-         f"esp=p0:16384 data=p1:{MIN_DATA} ready=1 "
+         f"partitions=2 reserved=0 esp=p0:16384 data=p1:{MIN_DATA} ready=1 "
          "steps=verify-identity,preserve-esp,format-data,"
          "write-store-identity,verify-readback "
          f"confirm={digest & 0xFFFFFFFF:08x} "
@@ -106,6 +125,54 @@ def main():
         build, "plan-multiple", retarget([ESP, data, second], 282624),
         [b"ready=0 blockers=multiple-data-candidates confirm=none "
          b"execution=dry-run store=refused"],
+    )
+    # STO-06: five partitions, three of them reserved.
+    tail = 18432 + MIN_DATA
+    reserved = [
+        (MSR_GUID, tail, tail + 2047, 3),
+        (BIOS_BOOT_GUID, tail + 2048, tail + 4095, 4),
+        (MSR_GUID, tail + 4096, tail + 6143, 5),
+    ]
+    five = [ESP, data] + reserved
+    five_capacity = tail + 8192
+    digest5 = identity(five_capacity, five)
+    exercise(
+        build, "plan-five-reserved", retarget(five, five_capacity),
+        [f"[INFO] install-plan identity=0x{digest5:016x} "
+         f"partitions=5 reserved=3 esp=p0:16384 data=p1:{MIN_DATA} ready=1 "
+         "steps=verify-identity,preserve-esp,format-data,"
+         "write-store-identity,verify-readback "
+         f"confirm={digest5 & 0xFFFFFFFF:08x} "
+         "execution=dry-run store=refused".encode()],
+    )
+    unknown_five = five[:4] + [(UNKNOWN_GUID, tail + 4096, tail + 6143, 5)]
+    exercise(
+        build, "plan-five-unknown", retarget(unknown_five, five_capacity),
+        [b"partitions=5 reserved=2 esp=p0:16384",
+         b"ready=0 blockers=unknown-partition confirm=none "
+         b"execution=dry-run store=refused"],
+    )
+    # ESP as fifth entry: beyond the four-partition
+    # report, still inspected and verified.
+    late = [
+        (MSR_GUID, tail, tail + 2047, 1),
+        (BIOS_BOOT_GUID, tail + 2048, tail + 4095, 2),
+        (MSR_GUID, tail + 4096, tail + 6143, 3),
+        (BIOS_BOOT_GUID, tail + 6144, tail + 8191, 4),
+        (ESP_GUID, 2048, 18431, 5),
+        (LINUX_DATA_GUID, 18432, 18432 + MIN_DATA - 1, 6),
+    ]
+    late_capacity = tail + 12288
+    digest_late = identity(late_capacity, late)
+    exercise(
+        build, "plan-late-esp", retarget(late, late_capacity),
+        [b"[INFO] ESP p4 fat32",
+         f"[INFO] install-plan identity=0x{digest_late:016x} "
+         f"partitions=6 reserved=4 esp=p4:16384 data=p5:{MIN_DATA} ready=1 "
+         "steps=verify-identity,preserve-esp,format-data,"
+         "write-store-identity,verify-readback "
+         f"confirm={digest_late & 0xFFFFFFFF:08x} "
+         "execution=dry-run store=refused".encode()],
     )
 
 

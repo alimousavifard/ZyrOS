@@ -31,7 +31,12 @@ is never used as the raw store.
     the usable range and disk capacity, and no overlaps.
   - Valid GPT: one bounded boot record, for example
     `[INFO] GPT partitions=2 p0=esp:2048-18431 p1=data:18432-30719 store=refused`
-    (first four partitions, class `esp`/`data`/`other`).
+    (first four partitions, class
+    `esp`/`data`/`reserved`/`other`; `reserved` is
+    Microsoft Reserved / BIOS boot, recognised since
+    STO-06). The first ESP is tracked wherever it sits,
+    and every validated entry can stream to a bounded
+    accumulator (STO-06 install-plan builder).
   - Invalid GPT behind a protective MBR: fail closed with a classed
     record, for example `[INFO] GPT invalid class=header-crc store=refused`.
 - Either way the store mounts as `mount=partitioned`: boot append,
