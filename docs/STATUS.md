@@ -1,3 +1,25 @@
+## QUAL-01 — Kernel Clippy quality (ADR-133, proposed)
+
+Kernel Clippy measured for the first time on
+`5b51be8`: 436 diagnostics including one hard error
+(reversed empty range in the stack-window audit,
+WORKERS=0 operationally), which alone blocked wiring
+kernel Clippy into CI. Error fixed, every safely
+mechanical warning class fixed in kernel and
+memory-core, cfg-only bindings/re-exports gated or
+scoped-allowed with reasons, intentional forget/Store*
+names scoped-allowed. Diagnostics 436 -> 286; plain
+build warnings 285 -> 252, all dead_code (host-model
+and feature-profile code, not deletable without losing
+MODEL coverage). New ratchet gate
+`scripts/check_kernel_clippy.py` +
+`docs/kernel-clippy-baseline.json` fails on any error,
+new lint code, or count increase; CI step ships as a
+manual workflow package (App cannot push workflows),
+not claimed CI-enforced until applied. No behavior,
+ABI or console change. Acceptance after exact-commit
+CI.
+
 ## UEFI disk boot (ADR-134, candidate)
 
 File-only GPT/ESP disk image with the normal serial kernel, Limine
@@ -11,7 +33,40 @@ data storage and exits cleanly. Acceptance requires the UEFI gate
 (`scripts/check-uefi.sh`) in exact-commit CI; not a physical-hardware
 compatibility claim.
 
-## SEC-01 — Fabric/network security (ADR-132, proposed)
+## PCI controller inventory (candidate)
+
+Bus-zero PCI enumeration once before virtio setup, publishing AHCI,
+NVMe and xHCI counts plus the first slot/function/packed ID per class
+in at most four serial records. Bounded at 768 configuration reads; no
+BAR access, DMA or configuration-data writes, and no data drivers.
+Local q35 guests report the chipset AHCI and, with extra controllers,
+NVMe and xHCI, with absent data storage and clean shutdown. Acceptance
+requires the focused guest proof in exact-commit CI; secondary buses
+and physical hardware remain out of scope.
+
+## Early boot panel (candidate)
+
+Optional 480x144 framebuffer panel during Limine handoff showing
+memory-map and ACPI discovery status when no serial terminal is
+available. Metadata chain and the full pitched surface are validated
+fail-closed before any store; clipped volatile writes, no retained
+framebuffer pointer, unsupported displays skip. Local q35 evidence
+checks screendump pixels with standard VGA and the skip path without
+VGA. Acceptance requires the panel guest proof in exact-commit CI and
+hardware-access review; no runtime graphics claim.
+
+## Local PS/2 keyboard (candidate)
+
+Opt-in `ZYROS_SCENARIO=keyboard` build: single PS/2 operator input
+source on q35, COM1 output-only, serial remains the default. Read-only
+status/data port access with a bounded per-pass budget, fail-closed
+decode that invalidates damaged edits instead of submitting shortened
+commands, and recorded input provenance. Anyone controlling the local
+keyboard has full operator rights; no authentication, USB or physical
+hardware claim. Local guest proof covers present and absent i8042.
+Acceptance requires the keyboard guest proof in exact-commit CI.
+
+## SEC-01 — Fabric/network security (ADR-132, accepted `5b51be8`)
 
 External-review fixes: Fabric wire v2 signs
 sender+recipient+random session+sequence;
@@ -31,17 +86,6 @@ port, DHCP xid and fabric entropy. No ABI change,
 remote Observe only, still no encryption or
 enrollment. Acceptance after exact-commit CI.
 
-## PCI controller inventory (candidate)
-
-Bus-zero PCI enumeration once before virtio setup, publishing AHCI,
-NVMe and xHCI counts plus the first slot/function/packed ID per class
-in at most four serial records. Bounded at 768 configuration reads; no
-BAR access, DMA or configuration-data writes, and no data drivers.
-Local q35 guests report the chipset AHCI and, with extra controllers,
-NVMe and xHCI, with absent data storage and clean shutdown. Acceptance
-requires the focused guest proof in exact-commit CI; secondary buses
-and physical hardware remain out of scope.
-
 ## INT-01 — Intelligence Core foundation (ADR-131, accepted `0d513e3`)
 
 Deterministic planner over the AGT-01 diagnosis:
@@ -60,17 +104,6 @@ line gains `plan=/mem=/tools=6`; `[RT-AGENT]` gains
 plan/why/mem. No ABI change, no new authority, no
 language model yet. AGENT static 3256 -> 4664 bytes.
 Acceptance after exact-commit CI.
-
-## Early boot panel (candidate)
-
-Optional 480x144 framebuffer panel during Limine handoff showing
-memory-map and ACPI discovery status when no serial terminal is
-available. Metadata chain and the full pitched surface are validated
-fail-closed before any store; clipped volatile writes, no retained
-framebuffer pointer, unsupported displays skip. Local q35 evidence
-checks screendump pixels with standard VGA and the skip path without
-VGA. Acceptance requires the panel guest proof in exact-commit CI and
-hardware-access review; no runtime graphics claim.
 
 ## NET-03 — DHCP + DNS in netsvc (ADR-130, accepted `dec5443`)
 
@@ -96,17 +129,6 @@ DNS caching/CNAME/EDNS, no IPv6. Acceptance after
 exact-commit CI; CI wiring of the guest proof
 needs the manual workflow package.
 
-## Local PS/2 keyboard (candidate)
-
-Opt-in `ZYROS_SCENARIO=keyboard` build: single PS/2 operator input
-source on q35, COM1 output-only, serial remains the default. Read-only
-status/data port access with a bounded per-pass budget, fail-closed
-decode that invalidates damaged edits instead of submitting shortened
-commands, and recorded input provenance. Anyone controlling the local
-keyboard has full operator rights; no authentication, USB or physical
-hardware claim. Local guest proof covers present and absent i8042.
-Acceptance requires the keyboard guest proof in exact-commit CI.
-
 ## NET-02 — bounded TCP in netsvc (ADR-129, accepted `b496d6f`)
 
 First TCP: operator `tcp` echo listen window
@@ -128,28 +150,6 @@ TCP grew init text to 4 pages (INIT_FRAMES 14 -> 15,
 buddy delta +1) and netsvc to 8 segment pages
 (frame quota 16 -> 17); serial production proof
 passes with buddy_delta=89.
-
-## QUAL-01 — Kernel Clippy quality (ADR-133, proposed)
-
-Kernel Clippy measured for the first time on
-`5b51be8`: 436 diagnostics including one hard error
-(reversed empty range in the stack-window audit,
-WORKERS=0 operationally), which alone blocked wiring
-kernel Clippy into CI. Error fixed, every safely
-mechanical warning class fixed in kernel and
-memory-core, cfg-only bindings/re-exports gated or
-scoped-allowed with reasons, intentional forget/Store*
-names scoped-allowed. Diagnostics 436 -> 286; plain
-build warnings 285 -> 252, all dead_code (host-model
-and feature-profile code, not deletable without losing
-MODEL coverage). New ratchet gate
-`scripts/check_kernel_clippy.py` +
-`docs/kernel-clippy-baseline.json` fails on any error,
-new lint code, or count increase; CI step ships as a
-manual workflow package (App cannot push workflows),
-not claimed CI-enforced until applied. No behavior,
-ABI or console change. Acceptance after exact-commit
-CI.
 
 ## Reliability stage 3 — REF-01..06 (ADR-128, accepted `e41150c`)
 
@@ -4056,7 +4056,6 @@ The correction is to normalize ADR-056 to exactly one final newline. The
 retained-token marker and parser are present in this source snapshot, but
 their compilation and QEMU behavior remain unverified until a complete
 exact-commit CI run passes.
-
 
 ## WP05 02c-0b retained-token integrity rehearsal — local candidate
 

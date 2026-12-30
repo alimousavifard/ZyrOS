@@ -12,12 +12,41 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- QUAL-01 kernel Clippy quality (ADR-133): kernel
+  Clippy diagnostics 436 -> 286 (one hard
+  reversed-empty-range error fixed; mechanical
+  warning classes fixed in kernel and memory-core),
+  plain build warnings 285 -> 252 (all dead_code from
+  host-model/feature-profile code), and a warning
+  ratchet gate (`scripts/check_kernel_clippy.py`,
+  baseline in `docs/kernel-clippy-baseline.json`)
+  whose CI step ships as a manual workflow package.
+  No behavior or ABI change.
+
 - UEFI disk boot candidate (ADR-134): verified file-only
-    GPT/ESP image builder (no-clobber publish, per-file
-    readback), direct ACPI RSDP handoff, 256 zone plans and
-    bounded masked firmware-timer takeover, with OVMF guest
-    proof at 256/512 MiB. Candidate until the UEFI gate runs
-    in exact-commit CI.
+  GPT/ESP image builder (no-clobber publish, per-file
+  readback), direct ACPI RSDP handoff, 256 zone plans and
+  bounded masked firmware-timer takeover, with OVMF guest
+  proof at 256/512 MiB. Candidate until the UEFI gate runs
+  in exact-commit CI.
+
+- PCI controller inventory candidate: bounded bus-zero
+  AHCI/NVMe/xHCI enumeration before virtio setup (counts and
+  first device per class, no BAR/DMA/config writes), with
+  q35 guest proof. Candidate until the focused proof runs
+  in exact-commit CI.
+
+- Early boot panel candidate: validated, fail-closed
+  480x144 framebuffer diagnostic showing memory-map and
+  ACPI status during Limine handoff, with screendump pixel
+  and no-VGA guest proofs. Candidate until the proof runs
+  in exact-commit CI.
+
+- Local PS/2 keyboard candidate: opt-in q35 operator input
+  (`ZYROS_SCENARIO=keyboard`) with bounded read-only port
+  polling, fail-closed line editing and provenance counters;
+  serial stays the default. Candidate until the keyboard
+  guest proof runs in exact-commit CI.
 
 - SEC-01 Fabric/network security (ADR-132):
   Fabric wire v2 (recipient+session in the signed
@@ -29,18 +58,6 @@ accepted only after exact-commit CI passes; see
   one); netsvc DRBG (RDRAND/TSC) randomizing TCP
   ISNs, DNS id/source port and DHCP xid. No ABI
   change, still authentication only.
-
-nges to ZyrOS are recorded here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
-[Semantic Versioning](https://semver.org/) as defined in
-[docs/RELEASE_POLICY.md](docs/RELEASE_POLICY.md). A milestone is recorded as
-accepted only after exact-commit CI passes; see
-[docs/STATUS.md](docs/STATUS.md) for the full evidence record and
-[docs/decisions/](docs/decisions/README.md) for architecture decisions.
-
-## [Unreleased]
-
-### Added
 
 - INT-01 Intelligence Core foundation (ADR-131, accepted `0d513e3`):
   deterministic goal planner over the agent
@@ -54,18 +71,6 @@ accepted only after exact-commit CI passes; see
   `plan=/mem=/tools=` visibility. No ABI change,
   no new agent authority, no language model yet.
 
-nges to ZyrOS are recorded here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
-[Semantic Versioning](https://semver.org/) as defined in
-[docs/RELEASE_POLICY.md](docs/RELEASE_POLICY.md). A milestone is recorded as
-accepted only after exact-commit CI passes; see
-[docs/STATUS.md](docs/STATUS.md) for the full evidence record and
-[docs/decisions/](docs/decisions/README.md) for architecture decisions.
-
-## [Unreleased]
-
-### Added
-
 - NET-03 DHCP + DNS (ADR-130, accepted `dec5443`): operator `dhcp`
   DORA exchange applying the lease (address/mask/
   gateway/DNS) to the netsvc configuration with
@@ -77,18 +82,6 @@ accepted only after exact-commit CI passes; see
   as DHCP+DNS server. ELF memory quota raised
   32 -> 40 KiB for the grown netsvc image.
   No ABI change.
-nges to ZyrOS are recorded here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
-[Semantic Versioning](https://semver.org/) as defined in
-[docs/RELEASE_POLICY.md](docs/RELEASE_POLICY.md). A milestone is recorded as
-accepted only after exact-commit CI passes; see
-[docs/STATUS.md](docs/STATUS.md) for the full evidence record and
-[docs/decisions/](docs/decisions/README.md) for architecture decisions.
-
-## [Unreleased]
-
-### Added
-
 - NET-02 bounded TCP (ADR-129, accepted
   `b496d6f`): operator `tcp`
   echo listen window (port 7779, at most 1024
@@ -102,18 +95,6 @@ accepted only after exact-commit CI passes; see
   retransmit. No ABI change.
 
 ### Changed
-
-nges to ZyrOS are recorded here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
-[Semantic Versioning](https://semver.org/) as defined in
-[docs/RELEASE_POLICY.md](docs/RELEASE_POLICY.md). A milestone is recorded as
-accepted only after exact-commit CI passes; see
-[docs/STATUS.md](docs/STATUS.md) for the full evidence record and
-[docs/decisions/](docs/decisions/README.md) for architecture decisions.
-
-## [Unreleased]
-
-### Added
 
 - Reliability stage 3 refactors (ADR-128,
   REF-01..06), behavior-preserving: boot phases
