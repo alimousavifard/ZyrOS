@@ -12,6 +12,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [DEVICE_MODEL.md](DEVICE_MODEL.md) | Proposed Node/Device identity, inventory, capability and state contract |
 | [STATUS.md](STATUS.md) | Exact current implementation and validation status |
 | [PROJECT_COMPLETION.md](PROJECT_COMPLETION.md) | Workstream-based completion assessment and remaining release gates |
+| [INDEPENDENT_OS_DELIVERY_PLAN.md](INDEPENDENT_OS_DELIVERY_PLAN.md) | Product-delivery phases and definition of done for an independent x86-64 OS |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Product planes, subsystem boundaries, RHELMA relationship |
 | [ARCHITECTURE_DEBT.md](ARCHITECTURE_DEBT.md) | Kernel debt register, migration order and regression gates |
 | [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) | Cross-cutting resource-budget contracts, pressure/recovery, fairness, adaptive control, measurement and security guardrails |

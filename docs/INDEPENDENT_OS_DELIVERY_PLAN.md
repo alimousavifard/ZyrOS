@@ -61,8 +61,9 @@ candidate names work that already passed.
   commands and a small persistent store. Preserve these as regressions.
 - INT-01 provides a deterministic planner with bounded memory and policy
   checks. Keep its authority limited as optional model support evolves.
-- Treat PR #78 as separate quality work. Keep its review and acceptance
-  independent of the boot-media change.
+- Treat kernel Clippy quality work (QUAL-01, ADR-133) as separate from
+  boot-media changes; its warning ratchet must pass on the combined tree
+  before either is accepted.
 
 ## 5. First increments toward physical boot
 
