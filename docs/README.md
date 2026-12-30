@@ -14,6 +14,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [PROJECT_COMPLETION.md](PROJECT_COMPLETION.md) | Workstream-based completion assessment and remaining release gates |
 | [INDEPENDENT_OS_DELIVERY_PLAN.md](INDEPENDENT_OS_DELIVERY_PLAN.md) | Product-delivery phases and definition of done for an independent x86-64 OS |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Product planes, subsystem boundaries, RHELMA relationship |
+| [PCI_CONTROLLER_INVENTORY.md](PCI_CONTROLLER_INVENTORY.md) | Bus-zero AHCI/NVMe/xHCI inventory contract and limits |
 | [ARCHITECTURE_DEBT.md](ARCHITECTURE_DEBT.md) | Kernel debt register, migration order and regression gates |
 | [RESOURCE_EFFICIENCY.md](RESOURCE_EFFICIENCY.md) | Cross-cutting resource-budget contracts, pressure/recovery, fairness, adaptive control, measurement and security guardrails |
 | [RESOURCE_WORKSPACE_INVENTORY.md](RESOURCE_WORKSPACE_INVENTORY.md) | Static Kernel workspace inventory, capacity accounting and optimization review candidates |

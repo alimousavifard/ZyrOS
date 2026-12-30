@@ -393,6 +393,8 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         fail("init-descriptor", 2);
     }
 
+    report_controller_inventory();
+
     // NV-07 persistent storage (ADR-092): claim the DMA
     // frames from Buddy (sized virtqueue + bounce,
     // retained, exact accounting), discover the legacy

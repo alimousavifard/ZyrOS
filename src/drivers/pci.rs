@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+mod inventory;
+
 use crate::arch::x86_64::port_io::{port_in32, port_out32};
 /// PCI configuration mechanism #1 read (0xCF8/0xCFC),
 /// bus 0 only, dword-aligned offsets.
@@ -73,4 +75,36 @@ pub(crate) fn pci_find_virtio(wanted: u32, modern: u32) -> Result<(u64, u16), u6
 
 pub(crate) fn pci_find_virtio_blk() -> Result<(u64, u16), u64> {
     pci_find_virtio(0x1001, 0x1042)
+}
+
+/// One early single-BSP snapshot, before the virtio driver changes PCI
+/// command bits. An observed controller does not imply a usable data path.
+pub(crate) fn report_controller_inventory() {
+    use crate::arch::x86_64::serial;
+
+    let found = inventory::scan(pci_read);
+    serial::write_str("[INFO] PCI bus=0 ahci=");
+    serial::write_dec_u64(u64::from(found.ahci.count));
+    serial::write_str(" nvme=");
+    serial::write_dec_u64(u64::from(found.nvme.count));
+    serial::write_str(" xhci=");
+    serial::write_dec_u64(u64::from(found.xhci.count));
+    serial::write_str("\r\n");
+    for (name, group) in [
+        ("ahci", found.ahci),
+        ("nvme", found.nvme),
+        ("xhci", found.xhci),
+    ] {
+        if let Some((slot, function, id)) = group.first {
+            serial::write_str("[INFO] PCI first=");
+            serial::write_str(name);
+            serial::write_str(" bus=0 slot=");
+            serial::write_dec_u64(u64::from(slot));
+            serial::write_str(" function=");
+            serial::write_dec_u64(u64::from(function));
+            serial::write_str(" device_vendor=");
+            serial::write_hex_u64(u64::from(id));
+            serial::write_str("\r\n");
+        }
+    }
 }

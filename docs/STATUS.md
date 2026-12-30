@@ -31,6 +31,17 @@ port, DHCP xid and fabric entropy. No ABI change,
 remote Observe only, still no encryption or
 enrollment. Acceptance after exact-commit CI.
 
+## PCI controller inventory (candidate)
+
+Bus-zero PCI enumeration once before virtio setup, publishing AHCI,
+NVMe and xHCI counts plus the first slot/function/packed ID per class
+in at most four serial records. Bounded at 768 configuration reads; no
+BAR access, DMA or configuration-data writes, and no data drivers.
+Local q35 guests report the chipset AHCI and, with extra controllers,
+NVMe and xHCI, with absent data storage and clean shutdown. Acceptance
+requires the focused guest proof in exact-commit CI; secondary buses
+and physical hardware remain out of scope.
+
 ## INT-01 — Intelligence Core foundation (ADR-131, accepted `0d513e3`)
 
 Deterministic planner over the AGT-01 diagnosis:

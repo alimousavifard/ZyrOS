@@ -30,6 +30,18 @@ accepted only after exact-commit CI passes; see
   ISNs, DNS id/source port and DHCP xid. No ABI
   change, still authentication only.
 
+nges to ZyrOS are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and releases use
+[Semantic Versioning](https://semver.org/) as defined in
+[docs/RELEASE_POLICY.md](docs/RELEASE_POLICY.md). A milestone is recorded as
+accepted only after exact-commit CI passes; see
+[docs/STATUS.md](docs/STATUS.md) for the full evidence record and
+[docs/decisions/](docs/decisions/README.md) for architecture decisions.
+
+## [Unreleased]
+
+### Added
+
 - INT-01 Intelligence Core foundation (ADR-131, accepted `0d513e3`):
   deterministic goal planner over the agent
   diagnosis, six-tool registry (single
