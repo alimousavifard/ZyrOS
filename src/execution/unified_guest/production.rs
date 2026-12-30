@@ -43,9 +43,10 @@ enum GptOutcome {
 }
 
 /// STO-03 (ADR-136): ESP/FAT inspection outcome for the
-/// boot record. Only a valid GPT with a reported ESP
-/// partition is inspected, read-only, inside the
-/// partitioned mount; writes stay refused either way.
+/// boot record. Only a valid GPT with an ESP partition
+/// (STO-06: wherever it sits in the entry array) is
+/// inspected, read-only, inside the partitioned mount;
+/// writes stay refused either way.
 #[cfg(zyros_runtime)]
 #[derive(Clone, Copy)]
 enum EspOutcome {
@@ -292,12 +293,7 @@ fn inspect_esp(
     gpt: &crate::gpt::Gpt,
     sector: &mut [u8; crate::storage::SECTOR_BYTES],
 ) -> EspOutcome {
-    let Some(esp) = gpt.reported[..gpt.reported_len]
-        .iter()
-        .flatten()
-        .find(|partition| partition.class == crate::gpt::PartitionClass::Esp)
-        .copied()
-    else {
+    let Some(esp) = gpt.esp else {
         return EspOutcome::None;
     };
     let invalid = |error| EspOutcome::Invalid {
@@ -392,7 +388,14 @@ fn inspect_esp(
 fn mount_store(
     dev: &mut VirtioBlk,
     queue: &mut crate::storage::RequestQueue,
-) -> (crate::storage::StoreState, u64, u64, GptOutcome, EspOutcome) {
+) -> (
+    crate::storage::StoreState,
+    u64,
+    u64,
+    GptOutcome,
+    EspOutcome,
+    Option<crate::install::PlanBuilder>,
+) {
     let mut scan = crate::storage::MountScan::new();
     let mut sector = [0u8; crate::storage::SECTOR_BYTES];
     let mut first = [0u8; crate::storage::SECTOR_BYTES];
@@ -422,10 +425,19 @@ fn mount_store(
     // read-only and refuse the raw store either way, so
     // boot appends can never overwrite GPT structures.
     if &first[0..8] != crate::storage::RECORD_MAGIC && crate::gpt::protective_mbr(&first) {
+        let mut plan_builder = None;
         let outcome = match crate::gpt::parse_header(&second, dev.capacity_sectors) {
             Err(error) => GptOutcome::Invalid(error),
             Ok(header) => {
                 let mut validator = crate::gpt::EntriesValidator::new(header, dev.capacity_sectors);
+                // STO-06: stream every validated entry
+                // into the bounded install-plan builder
+                // as sectors are read; all 128 entries
+                // count, not just the reported four. The
+                // builder is discarded unless the whole
+                // table (entries CRC included) validates.
+                let mut builder =
+                    crate::install::PlanBuilder::new(dev.capacity_sectors, header.disk_guid);
                 let mut read_ok = true;
                 for offset in 0..header.entry_array_sectors() {
                     if !store_execute(
@@ -439,11 +451,30 @@ fn mount_store(
                         read_ok = false;
                         break;
                     }
-                    validator.feed(&sector);
+                    validator.feed_observed(&sector, &mut |partition| {
+                        builder.observe(crate::install::Partition {
+                            index: partition.index,
+                            class: match partition.class {
+                                crate::gpt::PartitionClass::Esp => crate::install::Class::Esp,
+                                crate::gpt::PartitionClass::Data => crate::install::Class::Data,
+                                crate::gpt::PartitionClass::Reserved => {
+                                    crate::install::Class::Reserved
+                                }
+                                crate::gpt::PartitionClass::Other => crate::install::Class::Other,
+                            },
+                            first_lba: partition.first_lba,
+                            last_lba: partition.last_lba,
+                            type_guid: partition.type_guid,
+                            unique_guid: partition.unique_guid,
+                        });
+                    });
                 }
                 if read_ok {
                     match validator.finish() {
-                        Ok(gpt) => GptOutcome::Valid(gpt),
+                        Ok(gpt) => {
+                            plan_builder = Some(builder);
+                            GptOutcome::Valid(gpt)
+                        }
                         Err(error) => GptOutcome::Invalid(error),
                     }
                 } else {
@@ -461,6 +492,7 @@ fn mount_store(
             0,
             outcome,
             esp_outcome,
+            plan_builder,
         );
     }
     (
@@ -469,6 +501,7 @@ fn mount_store(
         scan.corrupt_slots,
         GptOutcome::NotGpt,
         EspOutcome::None,
+        None,
     )
 }
 
@@ -845,6 +878,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         store_buddy_after,
         gpt_outcome,
         esp_outcome,
+        plan_builder,
     ) = match pci_find_virtio_blk() {
         Err(detail) if detail == 0 || detail == 0x1042 => (
             None,
@@ -857,6 +891,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             store_buddy_before,
             GptOutcome::NotGpt,
             EspOutcome::None,
+            None,
         ),
         Err(detail) => fail("store-absent", detail),
         Ok(found) => {
@@ -898,8 +933,14 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                 Err(detail) => fail("store-init", detail),
             };
             let mut store_queue = crate::storage::RequestQueue::new();
-            let (store_state, store_valid_slots, store_corrupt_slots, gpt_outcome, esp_outcome) =
-                mount_store(&mut store_dev, &mut store_queue);
+            let (
+                store_state,
+                store_valid_slots,
+                store_corrupt_slots,
+                gpt_outcome,
+                esp_outcome,
+                plan_builder,
+            ) = mount_store(&mut store_dev, &mut store_queue);
             (
                 Some(storage_dma),
                 store_dev,
@@ -911,14 +952,16 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                 store_buddy_after,
                 gpt_outcome,
                 esp_outcome,
+                plan_builder,
             )
         }
     };
-    // STO-05 (ADR-138): dry-run install plan from the
-    // read-only STO-02/03/04 facts. Evaluation only: no
-    // consent command exists and no step is executed.
-    let install_plan = match &gpt_outcome {
-        GptOutcome::Valid(gpt) => {
+    // STO-05/06 (ADR-138/139): dry-run install plan
+    // from the builder streamed during mount plus the
+    // STO-03/04 boot facts. Evaluation only: no consent
+    // command exists and no step is executed.
+    let install_plan = match (&gpt_outcome, plan_builder) {
+        (GptOutcome::Valid(gpt), Some(builder)) => {
             let boot = match &esp_outcome {
                 EspOutcome::Valid {
                     boot: BootOutcome::Valid { size, digest, .. },
@@ -935,40 +978,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                 },
                 _ => crate::install::Boot::UNVERIFIED,
             };
-            let mut partitions = [crate::install::Partition {
-                index: 0,
-                class: crate::install::Class::Other,
-                first_lba: 0,
-                last_lba: 0,
-                type_guid: [0; 16],
-                unique_guid: [0; 16],
-            }; crate::gpt::MAX_REPORTED];
-            for (slot, partition) in partitions
-                .iter_mut()
-                .zip(gpt.reported[..gpt.reported_len].iter().flatten())
-            {
-                *slot = crate::install::Partition {
-                    index: partition.index,
-                    class: match partition.class {
-                        crate::gpt::PartitionClass::Esp => crate::install::Class::Esp,
-                        crate::gpt::PartitionClass::Data => crate::install::Class::Data,
-                        crate::gpt::PartitionClass::Other => crate::install::Class::Other,
-                    },
-                    first_lba: partition.first_lba,
-                    last_lba: partition.last_lba,
-                    type_guid: partition.type_guid,
-                    unique_guid: partition.unique_guid,
-                };
-            }
-            Some(crate::install::evaluate(
-                &crate::install::Disk {
-                    capacity_sectors: store_dev.capacity_sectors,
-                    disk_guid: gpt.disk_guid,
-                    partition_count: gpt.count,
-                },
-                &partitions[..gpt.reported_len],
-                &boot,
-            ))
+            Some(builder.finish(Some(gpt.count), &boot))
         }
         _ => None,
     };
@@ -1059,12 +1069,16 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             serial::write_str(" store=refused\r\n");
         }
     }
-    // STO-05: bounded dry-run plan record. The
+    // STO-05/06: bounded dry-run plan record. The
     // confirmation suffix is printed only for a ready
     // plan, and even then no command accepts it yet.
     if let Some(plan) = install_plan {
         serial::write_str("[INFO] install-plan identity=");
         serial::write_hex_u64(plan.identity);
+        serial::write_str(" partitions=");
+        serial::write_dec_u64(u64::from(plan.partition_count));
+        serial::write_str(" reserved=");
+        serial::write_dec_u64(u64::from(plan.reserved_count));
         serial::write_str(" esp=");
         match plan.esp {
             Some(esp) => {

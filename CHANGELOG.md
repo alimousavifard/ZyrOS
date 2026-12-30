@@ -12,6 +12,15 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- Streamed install-plan inputs candidate (STO-06,
+  ADR-139): plan builder fed every validated GPT entry
+  during the mount scan (up to 128, bounded state, no
+  stored records), reserved MSR/BIOS-boot partition class
+  that neither blocks nor targets, identity v2, and
+  first-ESP tracking beyond the four-partition report.
+  Still dry-run only with writes refused. Candidate until
+  exact-commit CI.
+
 - Target identity and dry-run install plan candidate
   (STO-05, ADR-138): FNV-1a identity over GPT disk GUID,
   partition tuples and verified bootloader facts, classed
