@@ -36,7 +36,13 @@
 //! read-only recovery and never overwrites the newer
 //! identity (FIX-02). There are no directories and no
 //! multi-sector files: objects share the 404-byte
-//! packed region, the honest FS-01 bound.
+//! packed region, the honest FS-01 bound. STO-19
+//! (ADR-152) adds one multi-sector object: a v4 record
+//! carries its descriptor in the packed-region tail and
+//! up to `BIG_OBJECT_MAX_CHUNKS` chunk sectors follow
+//! the header slot; chunks are written and flushed
+//! first, the header record last, so a torn put leaves
+//! the previous last-good record (and object) intact.
 
 /// Sector size of the block layer (virtio-blk logical block).
 pub const SECTOR_BYTES: usize = 512;
@@ -97,6 +103,21 @@ pub const OBJECT_NAME_MAX_BYTES: usize = 16;
 /// Maximum object data length in bytes (the packed
 /// region is the tighter bound when objects coexist).
 pub const OBJECT_DATA_MAX_BYTES: usize = 192;
+/// STO-19 (ADR-152) record version carrying a
+/// multi-sector object descriptor in the packed-region
+/// tail. Older kernels class it unsupported (FIX-02)
+/// and never overwrite it.
+pub const RECORD_VERSION_V4: u32 = 4;
+/// STO-19: hard cap on chunk sectors per big object.
+pub const BIG_OBJECT_MAX_CHUNKS: usize = 8;
+/// STO-19: chunk sector header bytes; the rest is data.
+pub const CHUNK_HEADER_BYTES: usize = 32;
+/// STO-19: payload bytes per chunk sector.
+pub const CHUNK_DATA_BYTES: usize = SECTOR_BYTES - CHUNK_HEADER_BYTES;
+/// STO-19: maximum multi-sector object length.
+pub const BIG_OBJECT_MAX_BYTES: usize = BIG_OBJECT_MAX_CHUNKS * CHUNK_DATA_BYTES;
+/// STO-19 chunk sector magic, bytes 0..8.
+pub const CHUNK_MAGIC: &[u8; 8] = b"ZYROSOB1";
 /// Legacy NV-07 record version, still accepted on decode.
 pub const RECORD_VERSION_V1: u32 = 1;
 /// Byte offset of the node identity inside a v2 record.
@@ -196,6 +217,287 @@ impl Record {
             (entry_name == name).then_some(data)
         })
     }
+
+    /// STO-19: the multi-sector object descriptor in
+    /// the packed-region tail, if this record carries
+    /// one. The region is validated at decode/mutation,
+    /// so parsing here cannot run past `objects_len`.
+    pub fn big_object(&self) -> Option<BigObject> {
+        parse_big_descriptor(&self.objects, self.objects_len)
+    }
+}
+
+/// STO-19 (ADR-152): multi-sector object descriptor.
+/// Chunk sectors live at `first_chunk_slot + index`
+/// (wrapping at the mounted capacity) and carry
+/// `generation` (the sequence of the header record
+/// that created the object; later records copy the
+/// descriptor verbatim, so the generation is stable).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BigObject {
+    pub name_len: usize,
+    pub name: [u8; OBJECT_NAME_MAX_BYTES],
+    pub total_len: usize,
+    pub chunk_count: usize,
+    pub generation: u64,
+    pub first_chunk_slot: u32,
+    pub total_crc: u32,
+    pub chunk_crcs: [u32; BIG_OBJECT_MAX_CHUNKS],
+}
+
+impl BigObject {
+    pub fn name_bytes(&self) -> &[u8] {
+        &self.name[..self.name_len]
+    }
+    /// Payload length of chunk `index`.
+    pub fn chunk_len(&self, index: usize) -> usize {
+        let start = index * CHUNK_DATA_BYTES;
+        self.total_len.saturating_sub(start).min(CHUNK_DATA_BYTES)
+    }
+}
+
+/// Descriptor tail size for `name_len`/`chunk_count`:
+/// name_len byte, name, total_len u16, chunk_count u8,
+/// generation u64, first_chunk_slot u32, total_crc u32,
+/// then one u32 CRC per chunk.
+fn big_descriptor_len(name_len: usize, chunk_count: usize) -> usize {
+    1 + name_len + 2 + 1 + 8 + 4 + 4 + 4 * chunk_count
+}
+
+/// Parse the descriptor tail after the small entries.
+/// `objects_len` 0 or a tail exactly at the small-entry
+/// end means no big object.
+fn parse_big_descriptor(
+    region: &[u8; OBJECT_REGION_BYTES],
+    objects_len: usize,
+) -> Option<BigObject> {
+    if objects_len == 0 {
+        return None;
+    }
+    let count = usize::from(region[0]);
+    let mut cursor = 1usize;
+    for _ in 0..count {
+        cursor += 2 + usize::from(region[cursor]) + usize::from(region[cursor + 1]);
+    }
+    if cursor >= objects_len {
+        return None;
+    }
+    let name_len = usize::from(region[cursor]);
+    let mut at = cursor + 1;
+    let mut name = [0u8; OBJECT_NAME_MAX_BYTES];
+    name[..name_len].copy_from_slice(&region[at..at + name_len]);
+    at += name_len;
+    let total_len = usize::from(u16::from_le_bytes([region[at], region[at + 1]]));
+    at += 2;
+    let chunk_count = usize::from(region[at]);
+    at += 1;
+    let generation = u64::from_le_bytes(region[at..at + 8].try_into().ok()?);
+    at += 8;
+    let first_chunk_slot = u32::from_le_bytes(region[at..at + 4].try_into().ok()?);
+    at += 4;
+    let total_crc = u32::from_le_bytes(region[at..at + 4].try_into().ok()?);
+    at += 4;
+    let mut chunk_crcs = [0u32; BIG_OBJECT_MAX_CHUNKS];
+    for crc in chunk_crcs.iter_mut().take(chunk_count) {
+        *crc = u32::from_le_bytes(region[at..at + 4].try_into().ok()?);
+        at += 4;
+    }
+    Some(BigObject {
+        name_len,
+        name,
+        total_len,
+        chunk_count,
+        generation,
+        first_chunk_slot,
+        total_crc,
+        chunk_crcs,
+    })
+}
+
+/// STO-19 deterministic generated payload (the operator
+/// input surface is a 256-byte line, so `fs putbig`
+/// materialises this pattern kernel-side; the guest
+/// proof recomputes it byte-exactly): byte `index` is
+/// `seed + index * 31` wrapping, seed = first name byte.
+pub fn big_pattern_byte(seed: u8, index: usize) -> u8 {
+    seed.wrapping_add((index as u8).wrapping_mul(31))
+        .wrapping_add((index >> 8) as u8)
+}
+
+/// CRC-32 of pattern bytes `start..start + len`.
+pub fn big_pattern_crc(seed: u8, start: usize, len: usize) -> u32 {
+    let mut crc = 0u32;
+    for index in start..start + len {
+        crc = crc32_update(crc, &[big_pattern_byte(seed, index)]);
+    }
+    crc
+}
+
+/// Encode one chunk sector. Layout: magic 0..8,
+/// generation 8..16, index 16, count 17, len 18..20,
+/// total_len 20..22, reserved 22..28 zero, sector CRC
+/// 28..32 (over the sector with that field zeroed),
+/// payload 32..32+len, zero padding after.
+pub fn encode_chunk(
+    generation: u64,
+    index: usize,
+    chunk_count: usize,
+    total_len: usize,
+    data: &[u8],
+) -> [u8; SECTOR_BYTES] {
+    let mut sector = [0u8; SECTOR_BYTES];
+    sector[..8].copy_from_slice(CHUNK_MAGIC);
+    sector[8..16].copy_from_slice(&generation.to_le_bytes());
+    sector[16] = index as u8;
+    sector[17] = chunk_count as u8;
+    sector[18..20].copy_from_slice(&(data.len() as u16).to_le_bytes());
+    sector[20..22].copy_from_slice(&(total_len as u16).to_le_bytes());
+    sector[CHUNK_HEADER_BYTES..CHUNK_HEADER_BYTES + data.len()].copy_from_slice(data);
+    let crc = crc32_update(0, &sector);
+    sector[28..32].copy_from_slice(&crc.to_le_bytes());
+    sector
+}
+
+/// One validated chunk sector header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChunkInfo {
+    pub generation: u64,
+    pub index: usize,
+    pub chunk_count: usize,
+    pub len: usize,
+    pub total_len: usize,
+}
+
+/// Validate a chunk sector: magic, bounds, reserved and
+/// padding zero, sector CRC. `None` is torn/corrupt.
+pub fn decode_chunk(sector: &[u8; SECTOR_BYTES]) -> Option<ChunkInfo> {
+    if &sector[..8] != CHUNK_MAGIC {
+        return None;
+    }
+    let stored = u32::from_le_bytes(sector[28..32].try_into().ok()?);
+    let mut zeroed = *sector;
+    zeroed[28..32].fill(0);
+    if stored != crc32_update(0, &zeroed) {
+        return None;
+    }
+    let generation = u64::from_le_bytes(sector[8..16].try_into().ok()?);
+    let index = usize::from(sector[16]);
+    let chunk_count = usize::from(sector[17]);
+    let len = usize::from(u16::from_le_bytes(sector[18..20].try_into().ok()?));
+    let total_len = usize::from(u16::from_le_bytes(sector[20..22].try_into().ok()?));
+    if generation == 0
+        || chunk_count == 0
+        || chunk_count > BIG_OBJECT_MAX_CHUNKS
+        || index >= chunk_count
+        || total_len == 0
+        || total_len > BIG_OBJECT_MAX_BYTES
+        || chunk_count != total_len.div_ceil(CHUNK_DATA_BYTES)
+        || len
+            != total_len
+                .saturating_sub(index * CHUNK_DATA_BYTES)
+                .min(CHUNK_DATA_BYTES)
+        || sector[22..28].iter().any(|&byte| byte != 0)
+        || sector[CHUNK_HEADER_BYTES + len..]
+            .iter()
+            .any(|&byte| byte != 0)
+    {
+        return None;
+    }
+    Some(ChunkInfo {
+        generation,
+        index,
+        chunk_count,
+        len,
+        total_len,
+    })
+}
+
+/// STO-19: validated chunk payload cache, fed sector by
+/// sector during the mount scan and kept in the static
+/// install workspace (never on the bootstrap stack or
+/// in the dispatcher context). Only the newest
+/// generation is retained; a descriptor validates
+/// against it exactly (mask, lengths, per-chunk and
+/// total CRCs) or the object is classed unavailable.
+pub struct BigObjectCache {
+    generation: u64,
+    mask: u8,
+    lens: [u16; BIG_OBJECT_MAX_CHUNKS],
+    data: [[u8; CHUNK_DATA_BYTES]; BIG_OBJECT_MAX_CHUNKS],
+}
+
+impl Default for BigObjectCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BigObjectCache {
+    pub const fn new() -> Self {
+        Self {
+            generation: 0,
+            mask: 0,
+            lens: [0; BIG_OBJECT_MAX_CHUNKS],
+            data: [[0; CHUNK_DATA_BYTES]; BIG_OBJECT_MAX_CHUNKS],
+        }
+    }
+    pub fn reset(&mut self) {
+        self.generation = 0;
+        self.mask = 0;
+        self.lens = [0; BIG_OBJECT_MAX_CHUNKS];
+    }
+    /// Fold one scanned sector in; non-chunk and torn
+    /// chunk sectors are ignored (the scan classifies
+    /// them separately).
+    pub fn observe(&mut self, sector: &[u8; SECTOR_BYTES]) {
+        let Some(info) = decode_chunk(sector) else {
+            return;
+        };
+        if info.generation > self.generation {
+            self.reset();
+            self.generation = info.generation;
+        }
+        if info.generation == self.generation {
+            self.data[info.index][..info.len]
+                .copy_from_slice(&sector[CHUNK_HEADER_BYTES..CHUNK_HEADER_BYTES + info.len]);
+            self.lens[info.index] = info.len as u16;
+            self.mask |= 1 << info.index;
+        }
+    }
+    /// Replace the cache with a just-committed pattern
+    /// object (same-boot `fs getbig` after `fs putbig`).
+    pub fn store_pattern(&mut self, descriptor: &BigObject, seed: u8) {
+        self.reset();
+        self.generation = descriptor.generation;
+        for index in 0..descriptor.chunk_count {
+            let len = descriptor.chunk_len(index);
+            for offset in 0..len {
+                self.data[index][offset] =
+                    big_pattern_byte(seed, index * CHUNK_DATA_BYTES + offset);
+            }
+            self.lens[index] = len as u16;
+            self.mask |= 1 << index;
+        }
+    }
+    /// Exact chain validation against a descriptor.
+    pub fn validates(&self, descriptor: &BigObject) -> bool {
+        if self.generation != descriptor.generation
+            || self.mask != ((1u16 << descriptor.chunk_count) - 1) as u8
+        {
+            return false;
+        }
+        let mut total = 0u32;
+        for index in 0..descriptor.chunk_count {
+            let len = descriptor.chunk_len(index);
+            if usize::from(self.lens[index]) != len
+                || crc32_update(0, &self.data[index][..len]) != descriptor.chunk_crcs[index]
+            {
+                return false;
+            }
+            total = crc32_update(total, &self.data[index][..len]);
+        }
+        total == descriptor.total_crc
+    }
 }
 
 /// FS-01 object mutation refusal classes. The guest maps
@@ -236,9 +538,9 @@ pub fn object_name_is_valid(name: &[u8]) -> bool {
 /// Validate a packed object region (the bytes after the
 /// count byte are entries; the rest of the sector tail
 /// must be zero padding). Returns the used length.
-fn validate_object_region(region: &[u8; OBJECT_REGION_BYTES]) -> Option<usize> {
+fn validate_object_region(region: &[u8; OBJECT_REGION_BYTES], allow_big: bool) -> Option<usize> {
     let count = usize::from(region[0]);
-    if count == 0 || count > MAX_OBJECTS {
+    if count > MAX_OBJECTS || (count == 0 && !allow_big) {
         return None;
     }
     let mut cursor = 1usize;
@@ -267,6 +569,52 @@ fn validate_object_region(region: &[u8; OBJECT_REGION_BYTES]) -> Option<usize> {
             }
         }
     }
+    // STO-19: a v4 region may carry one big-object
+    // descriptor tail after the small entries; a v3
+    // region must end exactly at the small entries.
+    if cursor < OBJECT_REGION_BYTES && region[cursor] != 0 {
+        if !allow_big {
+            return None;
+        }
+        let name_len = usize::from(region[cursor]);
+        if name_len == 0 || name_len > OBJECT_NAME_MAX_BYTES {
+            return None;
+        }
+        // Fixed fields after the name: total_len u16,
+        // chunk_count u8, generation u64,
+        // first_chunk_slot u32, total_crc u32.
+        let fixed = cursor + 1 + name_len + 2 + 1 + 8 + 4 + 4;
+        if fixed > OBJECT_REGION_BYTES {
+            return None;
+        }
+        let name = &region[cursor + 1..cursor + 1 + name_len];
+        if !object_name_is_valid(name) || names[..count].iter().any(|(entry, _)| *entry == name) {
+            return None;
+        }
+        let at = cursor + 1 + name_len;
+        let total_len = usize::from(u16::from_le_bytes([region[at], region[at + 1]]));
+        let chunk_count = usize::from(region[at + 2]);
+        let generation = u64::from_le_bytes(region[at + 3..at + 11].try_into().ok()?);
+        let first_chunk_slot = u32::from_le_bytes(region[at + 11..at + 15].try_into().ok()?);
+        if total_len == 0
+            || total_len > BIG_OBJECT_MAX_BYTES
+            || chunk_count == 0
+            || chunk_count > BIG_OBJECT_MAX_CHUNKS
+            || chunk_count != total_len.div_ceil(CHUNK_DATA_BYTES)
+            || generation == 0
+            || first_chunk_slot >= MAX_SLOT_COUNT
+        {
+            return None;
+        }
+        cursor = fixed + 4 * chunk_count;
+        if cursor > OBJECT_REGION_BYTES {
+            return None;
+        }
+    } else if allow_big && count == 0 {
+        // v4 with neither small objects nor a descriptor
+        // is not a form this writer produces.
+        return None;
+    }
     if region[cursor..].iter().any(|&byte| byte != 0) {
         return None;
     }
@@ -288,6 +636,11 @@ pub enum SlotClass {
     /// understand. Never overwritten: it may carry a
     /// newer node's identity.
     Unsupported,
+    /// STO-19: intact multi-sector object chunk sector
+    /// (magic, bounds and sector CRC valid). Not a
+    /// record; the descriptor in the last-good record
+    /// decides whether the chain is usable.
+    Chunk,
 }
 
 /// FIX-02 (ADR-108) mount classification. A disk with no
@@ -397,6 +750,8 @@ pub fn encode_record(record: &Record) -> [u8; SECTOR_BYTES] {
     sector[..8].copy_from_slice(RECORD_MAGIC);
     let version = if record.objects_len == 0 {
         RECORD_VERSION
+    } else if record.big_object().is_some() {
+        RECORD_VERSION_V4
     } else {
         RECORD_VERSION_V3
     };
@@ -420,6 +775,14 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
     if sector.iter().all(|&byte| byte == 0) {
         return (SlotClass::Empty, None);
     }
+    // STO-19: chunk sectors are chain members, not
+    // records and not corruption. A torn chunk (magic
+    // present, CRC/bounds bad) falls through to the
+    // record checks and classes corrupt, so the mount
+    // degrades and the previous last-good wins.
+    if decode_chunk(sector).is_some() {
+        return (SlotClass::Chunk, None);
+    }
     let stored_crc = u32::from_le_bytes([
         sector[CRC_OFFSET],
         sector[CRC_OFFSET + 1],
@@ -431,6 +794,7 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
         && version != RECORD_VERSION
         && version != RECORD_VERSION_V1
         && version != RECORD_VERSION_V3
+        && version != RECORD_VERSION_V4
         && stored_crc == sector_crc(sector)
     {
         return (SlotClass::Unsupported, None);
@@ -438,7 +802,8 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
     if &sector[..8] != RECORD_MAGIC
         || (version != RECORD_VERSION
             && version != RECORD_VERSION_V1
-            && version != RECORD_VERSION_V3)
+            && version != RECORD_VERSION_V3
+            && version != RECORD_VERSION_V4)
         || stored_crc != sector_crc(sector)
     {
         return (SlotClass::Corrupt, None);
@@ -471,8 +836,8 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
     // node identity, exactly like v2.
     let mut region = [0u8; OBJECT_REGION_BYTES];
     region.copy_from_slice(&sector[OBJECTS_OFFSET..]);
-    let objects_len = if version == RECORD_VERSION_V3 {
-        match validate_object_region(&region) {
+    let objects_len = if version == RECORD_VERSION_V3 || version == RECORD_VERSION_V4 {
+        match validate_object_region(&region, version == RECORD_VERSION_V4) {
             Some(used) => used,
             None => return (SlotClass::Corrupt, None),
         }
@@ -530,6 +895,8 @@ pub struct MountScan {
     pub empty_slots: u64,
     pub corrupt_slots: u64,
     pub unsupported_slots: u64,
+    /// STO-19: intact chunk sectors seen.
+    pub chunk_slots: u64,
 }
 
 /// Scan every slot; the valid record with the highest
@@ -545,6 +912,7 @@ impl MountScan {
             empty_slots: 0,
             corrupt_slots: 0,
             unsupported_slots: 0,
+            chunk_slots: 0,
         }
     }
 
@@ -559,6 +927,7 @@ impl MountScan {
         self.empty_slots = 0;
         self.corrupt_slots = 0;
         self.unsupported_slots = 0;
+        self.chunk_slots = 0;
     }
 
     /// Fold one slot into the scan; identical accounting to
@@ -569,6 +938,7 @@ impl MountScan {
             (SlotClass::Empty, _) => self.empty_slots += 1,
             (SlotClass::Corrupt, _) => self.corrupt_slots += 1,
             (SlotClass::Unsupported, _) => self.unsupported_slots += 1,
+            (SlotClass::Chunk, _) => self.chunk_slots += 1,
             (SlotClass::Valid, Some(record)) => {
                 self.valid_slots += 1;
                 if record.node_id != 0 {
@@ -603,7 +973,7 @@ impl MountScan {
             (true, 0, _) => MountState::Healthy,
             (true, _, _) => MountState::Degraded,
             (false, _, unsupported) if unsupported > 0 => MountState::UnsupportedVersion,
-            (false, corrupt, _) if corrupt > 0 => MountState::Corrupt,
+            (false, corrupt, _) if corrupt > 0 || self.chunk_slots > 0 => MountState::Corrupt,
             (false, _, _) => MountState::Fresh,
         }
     }
@@ -910,6 +1280,10 @@ impl BlockDevice for RamDisk {
 pub struct StoreState {
     pub record: Record,
     pub next_slot: usize,
+    /// STO-19: slot of the last-good header record, so
+    /// span allocation never overwrites it or the live
+    /// big-object chunk slots.
+    pub last_slot: u32,
     /// STO-18: mounted slot capacity (legacy 16, or the
     /// journal-recorded data-partition capacity).
     pub slot_capacity: u32,
@@ -942,6 +1316,7 @@ impl StoreState {
             Some((slot, record)) => Self {
                 record,
                 next_slot: (slot + 1) % SLOT_COUNT,
+                last_slot: slot as u32,
                 slot_capacity: SLOT_COUNT as u32,
                 mount_state: scan.mount_state(),
                 valid_slots: scan.valid_slots,
@@ -957,6 +1332,7 @@ impl StoreState {
             None => Self {
                 record: Record::EMPTY,
                 next_slot: 0,
+                last_slot: 0,
                 slot_capacity: SLOT_COUNT as u32,
                 mount_state: scan.mount_state(),
                 valid_slots: scan.valid_slots,
@@ -980,6 +1356,7 @@ impl StoreState {
         Self {
             record: Record::EMPTY,
             next_slot: 0,
+            last_slot: 0,
             slot_capacity: SLOT_COUNT as u32,
             mount_state: MountState::Partitioned,
             valid_slots: 0,
@@ -1001,6 +1378,7 @@ impl StoreState {
         Self {
             record: Record::EMPTY,
             next_slot: 0,
+            last_slot: 0,
             slot_capacity: SLOT_COUNT as u32,
             mount_state: MountState::Absent,
             valid_slots: 0,
@@ -1053,6 +1431,7 @@ impl StoreState {
         {
             self.record = Record::EMPTY;
             self.next_slot = 0;
+            self.last_slot = 0;
             self.mount_state = MountState::Partitioned;
             self.valid_slots = 0;
             self.corrupt_slots = 0;
@@ -1065,12 +1444,14 @@ impl StoreState {
         match scan.best {
             Some((slot, record)) => {
                 self.record = record;
+                self.last_slot = slot as u32;
                 self.next_slot = (slot + 1) % slot_capacity as usize;
                 self.note_at_boot = record.note_len > 0;
             }
             None => {
                 self.record = Record::EMPTY;
                 self.next_slot = 0;
+                self.last_slot = 0;
                 self.note_at_boot = false;
             }
         }
@@ -1151,6 +1532,7 @@ impl StoreState {
     pub fn commit_format(&mut self, record: Record) {
         self.formats += 1;
         self.record = record;
+        self.last_slot = 0;
         self.next_slot = 1 % (self.slot_capacity.max(1) as usize);
         self.mount_state = MountState::Healthy;
         self.valid_slots = 1;
@@ -1247,6 +1629,64 @@ impl StoreState {
         Some(record)
     }
 
+    /// STO-19: descriptor tail bytes of the mounted
+    /// record (empty when no big object), preserved
+    /// verbatim by small-object mutations.
+    fn big_tail(&self) -> &[u8] {
+        if self.record.big_object().is_none() {
+            return &[];
+        }
+        let mut cursor = 1usize;
+        for index in 0..self.record.object_count() {
+            let (name, data) = self.record.object_at(index).expect("validated");
+            cursor += 2 + name.len() + data.len();
+        }
+        &self.record.objects[cursor..self.record.objects_len]
+    }
+
+    /// STO-19: first slot of a `span`-slot append that
+    /// overwrites neither the last-good header nor the
+    /// live big-object chunks, searching forward from
+    /// the append cursor (wrapping). `None` is the
+    /// classed capacity refusal: on a 16-slot store a
+    /// maximum-size big object cannot be replaced
+    /// while its predecessor stays live, by design.
+    pub fn alloc_span(&self, span: usize) -> Option<usize> {
+        let capacity = self.slot_capacity as usize;
+        if span == 0 || span >= capacity {
+            return None;
+        }
+        let live = self.record.big_object();
+        for offset in 0..capacity {
+            let start = (self.next_slot + offset) % capacity;
+            let fits = (0..span).all(|step| {
+                let slot = (start + step) % capacity;
+                if self.record.seq != 0 && slot == self.last_slot as usize {
+                    return false;
+                }
+                match live {
+                    Some(big) => !(0..big.chunk_count)
+                        .any(|index| (big.first_chunk_slot as usize + index) % capacity == slot),
+                    None => true,
+                }
+            });
+            if fits {
+                return Some(start);
+            }
+        }
+        None
+    }
+
+    /// STO-19: reserve a `span`-slot append: move the
+    /// cursor to the allocated start (the write sinks
+    /// use `next_slot` as the header slot). Refusal
+    /// leaves the cursor untouched.
+    pub fn prepare_append(&mut self, span: usize) -> Option<usize> {
+        let start = self.alloc_span(span)?;
+        self.next_slot = start;
+        Some(start)
+    }
+
     /// FS-01: the record to append for `fs put`
     /// (create or replace one named object; data is
     /// arbitrary bytes up to `OBJECT_DATA_MAX_BYTES`,
@@ -1263,6 +1703,13 @@ impl StoreState {
         }
         if data.len() > OBJECT_DATA_MAX_BYTES {
             return Err(FsError::InvalidData);
+        }
+        if self
+            .record
+            .big_object()
+            .is_some_and(|big| big.name_bytes() == name)
+        {
+            return Err(FsError::Full);
         }
         let existing = (0..self.record.object_count())
             .find(|&index| self.record.object_at(index).map(|(n, _)| n) == Some(name));
@@ -1306,7 +1753,83 @@ impl StoreState {
             objects[cursor + 2 + name.len()..end].copy_from_slice(data);
             cursor = end;
         }
-        record.objects_len = cursor;
+        let tail = self.big_tail();
+        if cursor + tail.len() > OBJECT_REGION_BYTES {
+            return Err(FsError::Full);
+        }
+        objects[cursor..cursor + tail.len()].copy_from_slice(tail);
+        record.objects_len = cursor + tail.len();
+        record.objects = objects;
+        Ok(record)
+    }
+
+    /// STO-19: the header record for `fs putbig`: one
+    /// multi-sector object (generated pattern payload,
+    /// see `big_pattern_byte`) whose chunk sectors the
+    /// caller writes at `start_slot + 1..` (wrapping)
+    /// and flushes before this header. Small objects
+    /// are preserved verbatim; replacing a big object
+    /// of a different name, or colliding with a small
+    /// name, is the classed capacity refusal.
+    pub fn fs_put_big_record(
+        &self,
+        name: &[u8],
+        total_len: usize,
+        start_slot: usize,
+    ) -> Result<Record, FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        let mut record = self.next_record().ok_or(FsError::SequenceExhausted)?;
+        if !object_name_is_valid(name) {
+            return Err(FsError::InvalidName);
+        }
+        if total_len == 0 || total_len > BIG_OBJECT_MAX_BYTES {
+            return Err(FsError::InvalidData);
+        }
+        if self.record.object_get(name).is_some()
+            || self
+                .record
+                .big_object()
+                .is_some_and(|big| big.name_bytes() != name)
+        {
+            return Err(FsError::Full);
+        }
+        let chunk_count = total_len.div_ceil(CHUNK_DATA_BYTES);
+        let small_end = self.record.objects_len - self.big_tail().len();
+        let descriptor_len = big_descriptor_len(name.len(), chunk_count);
+        // With no small objects the region still carries
+        // the zero count byte before the descriptor.
+        let base = if small_end == 0 { 1 } else { small_end };
+        if base + descriptor_len > OBJECT_REGION_BYTES {
+            return Err(FsError::Full);
+        }
+        let mut objects = [0u8; OBJECT_REGION_BYTES];
+        objects[..small_end].copy_from_slice(&self.record.objects[..small_end]);
+        let mut at = base;
+        objects[at] = name.len() as u8;
+        at += 1;
+        objects[at..at + name.len()].copy_from_slice(name);
+        at += name.len();
+        objects[at..at + 2].copy_from_slice(&(total_len as u16).to_le_bytes());
+        at += 2;
+        objects[at] = chunk_count as u8;
+        at += 1;
+        objects[at..at + 8].copy_from_slice(&record.seq.to_le_bytes());
+        at += 8;
+        let first_chunk = (start_slot + 1) % self.slot_capacity as usize;
+        objects[at..at + 4].copy_from_slice(&(first_chunk as u32).to_le_bytes());
+        at += 4;
+        let seed = name[0];
+        objects[at..at + 4].copy_from_slice(&big_pattern_crc(seed, 0, total_len).to_le_bytes());
+        at += 4;
+        for index in 0..chunk_count {
+            let start = index * CHUNK_DATA_BYTES;
+            let len = total_len.saturating_sub(start).min(CHUNK_DATA_BYTES);
+            objects[at..at + 4].copy_from_slice(&big_pattern_crc(seed, start, len).to_le_bytes());
+            at += 4;
+        }
+        record.objects_len = at;
         record.objects = objects;
         Ok(record)
     }
@@ -1323,21 +1846,27 @@ impl StoreState {
         if !object_name_is_valid(name) {
             return Err(FsError::InvalidName);
         }
-        if self.record.object_get(name).is_none() {
+        let big_match = self
+            .record
+            .big_object()
+            .is_some_and(|big| big.name_bytes() == name);
+        if self.record.object_get(name).is_none() && !big_match {
             return Err(FsError::NotFound);
         }
         let count = self.record.object_count();
-        if count == 1 {
+        let tail = if big_match { &[][..] } else { self.big_tail() };
+        if count == 0 || (count == 1 && !big_match && tail.is_empty()) {
             record.objects_len = 0;
             record.objects = [0; OBJECT_REGION_BYTES];
             return Ok(record);
         }
+        let kept = if big_match { count } else { count - 1 };
         let mut objects = [0u8; OBJECT_REGION_BYTES];
-        objects[0] = (count - 1) as u8;
+        objects[0] = kept as u8;
         let mut cursor = 1usize;
         for index in 0..count {
             let (entry_name, entry_data) = self.record.object_at(index).expect("validated");
-            if entry_name == name {
+            if entry_name == name && !big_match {
                 continue;
             }
             let end = cursor + 2 + entry_name.len() + entry_data.len();
@@ -1347,7 +1876,8 @@ impl StoreState {
             objects[cursor + 2 + entry_name.len()..end].copy_from_slice(entry_data);
             cursor = end;
         }
-        record.objects_len = cursor;
+        objects[cursor..cursor + tail.len()].copy_from_slice(tail);
+        record.objects_len = cursor + tail.len();
         record.objects = objects;
         Ok(record)
     }
@@ -1356,8 +1886,19 @@ impl StoreState {
     /// flush both succeeded: it becomes last-good and the
     /// append cursor advances (wrapping over the oldest).
     pub fn commit_append(&mut self, record: Record) {
+        self.last_slot = self.next_slot as u32;
         self.record = record;
         self.next_slot = (self.next_slot + 1) % (self.slot_capacity.max(1) as usize);
+    }
+
+    /// STO-19: commit a multi-slot append whose header
+    /// landed at `start_slot` after its chunk sectors:
+    /// last-good is the header, the cursor follows the
+    /// whole span.
+    pub fn commit_append_span(&mut self, record: Record, start_slot: usize, span: usize) {
+        self.last_slot = start_slot as u32;
+        self.record = record;
+        self.next_slot = (start_slot + span) % (self.slot_capacity.max(1) as usize);
     }
 }
 
@@ -2133,5 +2674,120 @@ mod tests {
         // Out-of-range capacity refuses partitioned.
         let bad = StoreState::mount_at(&scan, 1002, 9000, MAX_SLOT_COUNT + 1);
         assert_eq!(bad.mount_state, MountState::Partitioned);
+    }
+
+    #[test]
+    fn sto19_big_object_chain_torn_and_legacy() {
+        // Fresh legacy store: boot record, then a
+        // 1500-byte big object (4 chunks) at span 5.
+        let mut slots = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        let scan = scan_slots(&slots);
+        let mut state = StoreState::mount(&scan);
+        let boot = state.boot_record_with_identity(7).unwrap();
+        slots[state.next_slot] = encode_record(&boot);
+        state.commit_append(boot);
+        let total = 1500usize;
+        let chunks = total.div_ceil(CHUNK_DATA_BYTES);
+        let start = state.prepare_append(1 + chunks).expect("span fits");
+        let header = state.fs_put_big_record(b"blob", total, start).unwrap();
+        let descriptor = header.big_object().expect("descriptor");
+        assert_eq!(descriptor.chunk_count, 4);
+        assert_eq!(descriptor.generation, header.seq);
+        // Chunks first, header last (the guest order).
+        for index in 0..chunks {
+            let len = descriptor.chunk_len(index);
+            let mut data = [0u8; CHUNK_DATA_BYTES];
+            for offset in 0..len {
+                data[offset] = big_pattern_byte(b'b', index * CHUNK_DATA_BYTES + offset);
+            }
+            slots[(start + 1 + index) % SLOT_COUNT] =
+                encode_chunk(descriptor.generation, index, chunks, total, &data[..len]);
+        }
+        slots[start] = encode_record(&header);
+        assert_eq!(
+            u32::from_le_bytes(slots[start][8..12].try_into().unwrap()),
+            RECORD_VERSION_V4
+        );
+        state.commit_append_span(header, start, 1 + chunks);
+        // Reboot scan: header last-good, chunks classed
+        // chunk (not corrupt), cache validates exactly.
+        let scan = scan_slots(&slots);
+        assert_eq!(scan.chunk_slots, 4);
+        assert_eq!(scan.corrupt_slots, 0);
+        assert_eq!(scan.mount_state(), MountState::Healthy);
+        let mut cache = BigObjectCache::new();
+        for sector in &slots {
+            cache.observe(sector);
+        }
+        let mounted = StoreState::mount(&scan);
+        let descriptor = mounted.record.big_object().expect("mounted descriptor");
+        assert!(cache.validates(&descriptor));
+        // Small put preserves the descriptor; allocator
+        // never lands on live chunks or the header.
+        let mut mounted = mounted;
+        for _ in 0..40 {
+            let last = mounted.last_slot as usize;
+            let slot = mounted.prepare_append(1).expect("append slot");
+            assert!(!(start + 1..=start + chunks).contains(&slot));
+            assert_ne!(slot, last);
+            let next = mounted.note_record(b"n").unwrap();
+            mounted.commit_append(next);
+        }
+        // Torn chunk: chain no longer validates, mount
+        // degrades, last-good record still served.
+        let mut torn = slots;
+        torn[(start + 2) % SLOT_COUNT][100] ^= 0xff;
+        let scan = scan_slots(&torn);
+        assert_eq!(scan.corrupt_slots, 1);
+        assert_eq!(scan.mount_state(), MountState::Degraded);
+        let mut cache = BigObjectCache::new();
+        for sector in &torn {
+            cache.observe(sector);
+        }
+        let descriptor = StoreState::mount(&scan)
+            .record
+            .big_object()
+            .expect("descriptor survives");
+        assert!(!cache.validates(&descriptor));
+        // Torn header (power loss before it landed):
+        // previous last-good wins, chunks are orphans.
+        let mut torn = slots;
+        torn[start] = [0u8; SECTOR_BYTES];
+        let scan = scan_slots(&torn);
+        assert_eq!(scan.best.expect("previous").1.seq, boot.seq);
+        assert!(scan.best.expect("previous").1.big_object().is_none());
+        // Legacy v3 small object still decodes; delete
+        // of the big object returns to v2/v3 form.
+        let small = mounted.fs_put_record(b"alpha", b"one").unwrap();
+        assert!(small.big_object().is_some());
+        let mut state = mounted;
+        state.commit_append(small);
+        let deleted = state.fs_delete_record(b"blob").unwrap();
+        assert!(deleted.big_object().is_none());
+        assert_eq!(deleted.object_get(b"alpha"), Some(b"one".as_slice()));
+        // Capacity: replacing a maximum big object on a
+        // 16-slot store refuses (predecessor stays live);
+        // a different big name and oversize refuse too.
+        let scan = scan_slots(&[[0; SECTOR_BYTES]; SLOT_COUNT]);
+        let mut state = StoreState::mount(&scan);
+        let boot = state.boot_record_with_identity(7).unwrap();
+        state.commit_append(boot);
+        let start = state.prepare_append(1 + BIG_OBJECT_MAX_CHUNKS).unwrap();
+        let header = state
+            .fs_put_big_record(b"max", BIG_OBJECT_MAX_BYTES, start)
+            .unwrap();
+        state.commit_append_span(header, start, 1 + BIG_OBJECT_MAX_CHUNKS);
+        assert_eq!(state.alloc_span(1 + BIG_OBJECT_MAX_CHUNKS), None);
+        assert_eq!(state.fs_put_big_record(b"other", 10, 0), Err(FsError::Full));
+        assert_eq!(
+            state.fs_put_big_record(b"max", BIG_OBJECT_MAX_BYTES + 1, 0),
+            Err(FsError::InvalidData)
+        );
+        // Pattern CRC chaining equals the whole-buffer CRC.
+        let mut whole = [0u8; 1000];
+        for (index, byte) in whole.iter_mut().enumerate() {
+            *byte = big_pattern_byte(b'x', index);
+        }
+        assert_eq!(big_pattern_crc(b'x', 0, 1000), crc32_update(0, &whole));
     }
 }

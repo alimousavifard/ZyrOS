@@ -364,6 +364,54 @@ pub fn store_fs_delete(buffer: &mut [u8], name: &[u8]) -> Result<usize, Error> {
     Error::decode(raw).map(|value| value as usize)
 }
 
+/// STO-19: store a multi-sector generated-pattern
+/// object of `total_len` bytes (1..=3840); chunk
+/// sectors flush before the header record, which is
+/// flushed and read back before returning total_len.
+pub fn store_fs_put_big(buffer: &mut [u8], name: &[u8], total_len: usize) -> Result<usize, Error> {
+    if buffer.len() != FS_BUFFER_BYTES
+        || name.is_empty()
+        || name.len() > OBJECT_NAME_MAX_BYTES
+        || total_len == 0
+        || total_len > BIG_OBJECT_MAX_BYTES
+    {
+        return Err(Error(EINVAL));
+    }
+    buffer[0] = name.len() as u8;
+    buffer[1..1 + name.len()].copy_from_slice(name);
+    buffer[1 + name.len()..3 + name.len()].copy_from_slice(&(total_len as u16).to_le_bytes());
+    // SAFETY: ptr/len describe the caller's own buffer.
+    let raw = unsafe {
+        raw_syscall(
+            SYS_STORE,
+            STORE_FS_PUT_BIG,
+            buffer.as_mut_ptr() as u64,
+            (3 + name.len()) as u64,
+        )
+    };
+    Error::decode(raw).map(|value| value as usize)
+}
+
+/// STO-19: validate the big object `name`; on success
+/// returns total_len and the buffer holds
+/// `[total_len u16 LE][total_crc u32 LE][chunks u8]`.
+pub fn store_fs_get_big(buffer: &mut [u8], name: &[u8]) -> Result<usize, Error> {
+    if buffer.len() != FS_BUFFER_BYTES || name.is_empty() || name.len() > OBJECT_NAME_MAX_BYTES {
+        return Err(Error(EINVAL));
+    }
+    buffer[..name.len()].copy_from_slice(name);
+    // SAFETY: ptr/len describe the caller's own buffer.
+    let raw = unsafe {
+        raw_syscall(
+            SYS_STORE,
+            STORE_FS_GET_BIG,
+            buffer.as_mut_ptr() as u64,
+            name.len() as u64,
+        )
+    };
+    Error::decode(raw).map(|value| value as usize)
+}
+
 /// STO-01 (ADR-124) confirmed disk format/repair,
 /// init-only. Erases every storage slot and writes a
 /// fresh record (new node identity) before returning

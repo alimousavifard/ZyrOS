@@ -395,6 +395,11 @@ struct InstallWorkspace {
     /// `finish_install_plan`, moved into the caller's
     /// source slot immediately after.
     repair_pending: Option<RepairInfo>,
+    /// STO-19: validated multi-sector object chunk
+    /// cache, fed during mount scans. Static workspace
+    /// only: 8 x 480 payload bytes never sit on the
+    /// bootstrap stack or in the dispatcher context.
+    big_cache: crate::storage::BigObjectCache,
 }
 
 /// STO-17: validated backup header plus the plan
@@ -443,6 +448,7 @@ static INSTALL_WORKSPACE: SyncCell<InstallWorkspace> =
         session_pending: None,
         repair: [None; 3],
         repair_pending: None,
+        big_cache: crate::storage::BigObjectCache::new(),
     }));
 fn store_slot_lba(slot: usize) -> u64 {
     let workspace = install_workspace();

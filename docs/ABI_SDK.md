@@ -1,9 +1,12 @@
 # ZyrOS ABI & SDK (AD-09)
 
-The user/kernel contract is **frozen at ABI v0.22**
+The user/kernel contract is **frozen at ABI v0.23**
 (ADR-107, appended by ADR-112, ADR-113, ADR-115,
 ADR-116, ADR-118, ADR-119, ADR-120, ADR-122, ADR-124,
-ADR-140 and ADR-150). STO-17 appends no syscall number:
+ADR-140, ADR-150 and ADR-152). STO-19 appends no
+syscall number: it adds the `STORE_FS_PUT_BIG` (9) and
+`STORE_FS_GET_BIG` (10) ops to `store` (multi-sector
+named objects, init-only). STO-17 appends no syscall number:
 it adds the `STORE_GPT_REPAIR` (8) op to `store`
 (consent-gated primary-GPT repair, init-only). STO-07
 appends no syscall number: it adds
@@ -34,7 +37,7 @@ Rust init (`userspace/init`) runs entirely on the SDK. The single source of trut
 every ring-3 program compile against the same
 constants, so the two sides cannot drift. The
 `zyros-abi` package version tracks the ABI minor
-(`0.22.0` for ABI v0.22, ADR-126); every append
+(`0.23.0` for ABI v0.23, ADR-126); every append
 bumps the package version and this document
 together.
 
@@ -45,8 +48,8 @@ Four distinct numbers; do not conflate them:
 | Number | Value | Source of truth |
 |---|---|---|
 | Kernel package | `0.4.1` | root `Cargo.toml` |
-| ABI protocol | v0.22 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
-| `zyros-abi` package | `0.22.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
+| ABI protocol | v0.23 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
+| `zyros-abi` package | `0.23.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
 | Entry ABI | v1 | `ENTRY_ABI_VERSION` in `crates/zyros-abi/src/numbers.rs` |
 
 ## Compatibility rules
@@ -175,6 +178,23 @@ valid primary refuses `-EBUSY` zero-write; contained
 device failure is `-EIO`/`-ETIMEDOUT` and consent may
 retry. The operator surface is the exact
 `repair-gpt REPAIR GPT <suffix>` line.
+
+STO-19 `store` ops (ABI v0.23, ADR-152):
+`STORE_FS_PUT_BIG` 9, init-only, buffer
+`[name_len u8][name][total_len u16 LE]`, total_len
+1..=3840. The payload is the deterministic generated
+pattern (byte i = name[0] + i*31 + (i>>8), wrapping);
+chunk sectors are written and flushed first, the v4
+header record last, flushed and read back before
+returning total_len. Capacity/name collisions refuse
+`-ENOSPC`, recovery mounts `-EPERM`, contained device
+failure `-EIO`/`-ETIMEDOUT` with the previous last-good
+intact. `STORE_FS_GET_BIG` 10 takes the name and, after
+exact chain CRC validation, copies
+`[total_len u16 LE][total_crc u32 LE][chunk_count u8]`
+to the buffer and returns total_len; missing is
+`-ENOENT`, a torn chain `-EIO`. Operator surface:
+`fs putbig <name> <len>` / `fs getbig <name>`.
 
 ## SDK
 

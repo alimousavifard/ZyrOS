@@ -220,6 +220,13 @@ pub const STORE_INSTALL_FORMAT: u64 = abi::STORE_INSTALL_FORMAT;
 /// primary-GPT repair store op.
 #[allow(dead_code)]
 pub const STORE_GPT_REPAIR: u64 = abi::STORE_GPT_REPAIR;
+/// STO-19 (ADR-152, ABI v0.23 append): multi-sector
+/// named object store ops (generated-pattern put,
+/// validated get).
+#[allow(dead_code)]
+pub const STORE_FS_PUT_BIG: u64 = abi::STORE_FS_PUT_BIG;
+#[allow(dead_code)]
+pub const STORE_FS_GET_BIG: u64 = abi::STORE_FS_GET_BIG;
 #[allow(dead_code)]
 pub const FS_BUFFER_BYTES: usize = abi::FS_BUFFER_BYTES;
 #[allow(dead_code)]
@@ -2337,6 +2344,23 @@ mod tests {
             (b"fs get alpha".as_slice(), OperatorCommand::FsGet, 31),
             (b"fs ls".as_slice(), OperatorCommand::FsList, 32),
             (b"fs rm alpha".as_slice(), OperatorCommand::FsDelete, 33),
+            (
+                b"fs putbig blob 1500".as_slice(),
+                OperatorCommand::FsPutBig,
+                46,
+            ),
+            (b"fs getbig blob".as_slice(), OperatorCommand::FsGetBig, 47),
+            (b"fs putbig blob 0".as_slice(), OperatorCommand::Unknown, 0),
+            (
+                b"fs putbig blob 3841".as_slice(),
+                OperatorCommand::Unknown,
+                0,
+            ),
+            (
+                b"fs putbig blob 01500".as_slice(),
+                OperatorCommand::Unknown,
+                0,
+            ),
             (b"fs put alpha".as_slice(), OperatorCommand::Unknown, 0),
             (b"fs put Alpha one".as_slice(), OperatorCommand::Unknown, 0),
             (b"fs put a/b one".as_slice(), OperatorCommand::Unknown, 0),
@@ -2411,6 +2435,11 @@ mod tests {
             (2, 3, 4, 5)
         );
         assert_eq!(STORE_FORMAT, 6);
+        assert_eq!((STORE_FS_PUT_BIG, STORE_FS_GET_BIG), (9, 10));
+        assert_eq!(
+            fs_putbig_parts(b"fs putbig blob 1500"),
+            Some((b"blob".as_slice(), 1500))
+        );
         assert_eq!(STORE_INSTALL_FORMAT, 7);
         assert_eq!(STORE_GPT_REPAIR, 8);
         // STO-07: exact consent line shape only.

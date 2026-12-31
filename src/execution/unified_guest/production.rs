@@ -899,6 +899,7 @@ fn session_install_state<S: InstallSession>(
         let base = data.first_lba + 2;
         let capacity = state.slot_capacity();
         install_workspace().scan.reset();
+        install_workspace().big_cache.reset();
         for index in 0..capacity as usize {
             if session
                 .read_sector(base + index as u64, &mut install_workspace().sector)
@@ -908,6 +909,7 @@ fn session_install_state<S: InstallSession>(
             }
             let workspace = install_workspace();
             workspace.scan.observe(index, &workspace.sector);
+            workspace.big_cache.observe(&workspace.sector);
         }
         store_state.mount_at_into(&install_workspace().scan, base, data.last_lba + 1, capacity);
         if store_state.mount_state != crate::storage::MountState::Partitioned {
@@ -924,7 +926,10 @@ fn session_install_state<S: InstallSession>(
                 install_workspace().store_capacity = capacity;
                 install_workspace().session_store = true;
                 mounted = true;
-                if let Some(record) = store_state.boot_record_with_identity(plan.identity) {
+                if let Some(record) = store_state
+                    .boot_record_with_identity(plan.identity)
+                    .filter(|_| store_state.prepare_append(1).is_some())
+                {
                     let slot = crate::storage::StoreState::slot_lba(
                         base,
                         data.last_lba + 1,
@@ -1015,6 +1020,7 @@ fn mount_store(
     bool,
 ) {
     let mut scan = crate::storage::MountScan::new();
+    install_workspace().big_cache.reset();
     let mut sector = [0u8; crate::storage::SECTOR_BYTES];
     let mut first = [0u8; crate::storage::SECTOR_BYTES];
     let mut second = [0u8; crate::storage::SECTOR_BYTES];
@@ -1035,6 +1041,7 @@ fn mount_store(
             second = sector;
         }
         scan.observe(index, &sector);
+        install_workspace().big_cache.observe(&sector);
     }
     // STO-02: a legacy store disk announces itself with
     // the record magic in sector 0 and is never treated
@@ -1047,6 +1054,7 @@ fn mount_store(
     // primary takes no extra reads.
     if &first[0..8] != crate::storage::RECORD_MAGIC && crate::gpt::protective_mbr(&first) {
         let mut reader = SectorReader::Virtio { dev, queue };
+        install_workspace().big_cache.reset();
         let (outcome, esp_outcome, plan_builder_ready) =
             discover_partitioned(&mut reader, &second, &mut sector);
         return (
@@ -1628,6 +1636,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         let base = data.first_lba + 2;
         let capacity = install_state.slot_capacity();
         install_workspace().scan.reset();
+        install_workspace().big_cache.reset();
         for index in 0..capacity as usize {
             if !store_execute(
                 &mut store_dev,
@@ -1642,6 +1651,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             // Disjoint fields: no sector copy on stack.
             let workspace = install_workspace();
             workspace.scan.observe(index, &workspace.sector);
+            workspace.big_cache.observe(&workspace.sector);
         }
         store_valid_slots = install_workspace().scan.valid_slots;
         store_corrupt_slots = install_workspace().scan.corrupt_slots;

@@ -115,6 +115,11 @@ pub enum OperatorCommand {
     /// from a validated backup. Code appends after
     /// InstallFormat.
     RepairGpt,
+    /// STO-19 (ADR-152): `fs putbig <name> <len>` /
+    /// `fs getbig <name>` multi-sector object commands.
+    /// Codes append after RepairGpt.
+    FsPutBig,
+    FsGetBig,
     Unknown,
     Empty,
 }
@@ -176,6 +181,8 @@ impl OperatorCommand {
             Self::FabricKey => 43,
             Self::InstallFormat => 44,
             Self::RepairGpt => 45,
+            Self::FsPutBig => 46,
+            Self::FsGetBig => 47,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -230,6 +237,8 @@ impl OperatorCommand {
             Self::FabricKey => "fabric-key",
             Self::InstallFormat => "install-format",
             Self::RepairGpt => "repair-gpt",
+            Self::FsPutBig => "fs-putbig",
+            Self::FsGetBig => "fs-getbig",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -297,6 +306,27 @@ pub fn fs_put_parts(line: &[u8]) -> Option<(&[u8], &[u8])> {
 pub fn fs_name_arg<'a>(line: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
     let name = line.strip_prefix(prefix)?;
     object_name_is_valid(name).then_some(name)
+}
+
+/// STO-19: `fs putbig <name> <len>` shape: valid name,
+/// decimal length 1..=3840, no leading zeros.
+pub fn fs_putbig_parts(line: &[u8]) -> Option<(&[u8], usize)> {
+    let rest = line.strip_prefix(b"fs putbig ".as_slice())?;
+    let split = rest.iter().position(|&byte| byte == b' ')?;
+    let (name, digits) = (&rest[..split], &rest[split + 1..]);
+    if !object_name_is_valid(name)
+        || digits.is_empty()
+        || digits.len() > 4
+        || !digits.iter().all(|byte| byte.is_ascii_digit())
+        || (digits.len() > 1 && digits[0] == b'0')
+    {
+        return None;
+    }
+    let mut len = 0usize;
+    for &digit in digits {
+        len = len * 10 + usize::from(digit - b'0');
+    }
+    (1..=3840).contains(&len).then_some((name, len))
 }
 
 /// The IPv4 target of a `ping <a.b.c.d>` line, if the line
@@ -493,6 +523,8 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         _ if install_suffix(trimmed).is_some() => OperatorCommand::InstallFormat,
         _ if repair_suffix(trimmed).is_some() => OperatorCommand::RepairGpt,
         _ if note_text(trimmed).is_some() => OperatorCommand::WriteNote,
+        _ if fs_putbig_parts(trimmed).is_some() => OperatorCommand::FsPutBig,
+        _ if fs_name_arg(trimmed, b"fs getbig ").is_some() => OperatorCommand::FsGetBig,
         _ if fs_put_parts(trimmed).is_some() => OperatorCommand::FsPut,
         _ if fs_name_arg(trimmed, b"fs get ").is_some() => OperatorCommand::FsGet,
         _ if fs_name_arg(trimmed, b"fs rm ").is_some() => OperatorCommand::FsDelete,

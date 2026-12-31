@@ -10,7 +10,8 @@
 //! (`NODE_OP_FABRIC` selector), STO-01 appends v0.20
 //! (`STORE_FORMAT` store op), STO-07 appends v0.21
 //! (`STORE_INSTALL_FORMAT` store op), STO-17 appends v0.22
-//! (`STORE_GPT_REPAIR` store op), and AD-09 adds the typed
+//! (`STORE_GPT_REPAIR` store op), STO-19 appends v0.23
+//! (multi-sector object store ops), and AD-09 adds the typed
 //! userspace SDK behind the `sdk` feature; the kernel
 //! builds without it and sees only the numbers.
 mod numbers;
@@ -61,7 +62,7 @@ mod tests {
             (0, 1, 2)
         );
         // AD-09 freeze pins: version, entry ABI, window.
-        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 22));
+        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 23));
         assert_eq!(
             (
                 NODE_LINE_BYTES,
@@ -88,6 +89,9 @@ mod tests {
         assert_eq!(STORE_INSTALL_FORMAT, 7);
         // STO-17 append pin: GPT repair store op.
         assert_eq!(STORE_GPT_REPAIR, 8);
+        // STO-19 append pins: big-object store ops.
+        assert_eq!((STORE_FS_PUT_BIG, STORE_FS_GET_BIG), (9, 10));
+        assert_eq!(BIG_OBJECT_MAX_BYTES, 3840);
         assert_eq!(
             (
                 FS_BUFFER_BYTES,

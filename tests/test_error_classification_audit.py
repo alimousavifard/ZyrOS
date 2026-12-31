@@ -32,7 +32,9 @@ passed in, so the two literal sites become dynamic
 (ahci-/nvme- prefixes classify them), -2 literal
 sites/classes; STO-17/ADR-150 adds io-owner/io-block/
 io-wake plus gpt-repair-step/bounds sites, +5 sites,
-+2 storage classes), so adding a failure site forces a deliberate classification review instead of
++2 storage classes; STO-19/ADR-152 adds io-owner/
+io-block plus store-big-alloc sites, +3 sites,
++1 storage class), so adding a failure site forces a deliberate classification review instead of
 silently growing an unclassified halt. The Rust host
 tests pin the same representative classes against the
 real implementation.
@@ -86,15 +88,15 @@ def literal_fail_sites():
 class AuditTests(unittest.TestCase):
     def test_audit_table_counts(self):
         sites = literal_fail_sites()
-        self.assertEqual(len(sites), 747)
-        self.assertEqual(len({cls for _, cls in sites}), 148)
+        self.assertEqual(len(sites), 750)
+        self.assertEqual(len({cls for _, cls in sites}), 149)
         self.assertEqual(
             Counter(domain_of(cls) for _, cls in sites),
             Counter({
-                "kernel-invariant": 554,
+                "kernel-invariant": 556,
                 "resource": 104,
                 "device": 57,
-                "storage": 16,
+                "storage": 17,
                 "process": 12,
                 "service": 4,
             }))
@@ -104,7 +106,7 @@ class AuditTests(unittest.TestCase):
                 "kernel-invariant": 105,
                 "resource": 11,
                 "device": 11,
-                "storage": 11,
+                "storage": 12,
                 "process": 7,
                 "service": 3,
             }))
