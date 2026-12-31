@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! AD-09 (ADR-107) ABI compatibility gate: the frozen
-//! v0.21 contract (STO-07 append: STORE_INSTALL_FORMAT;
+//! v0.22 contract (STO-17 append: STORE_GPT_REPAIR;
+//! STO-07 append: STORE_INSTALL_FORMAT;
 //! STO-01 append: STORE_FORMAT;
 //! FAB-02 append: NODE_OP_FABRIC; AGT-01: NODE_OP_AGENT
 //! selector; D-01 append: NODE_OP_DEVICE
@@ -16,8 +17,8 @@
 use zyros_abi::*;
 
 #[test]
-fn frozen_v021_syscall_table() {
-    assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 21));
+fn frozen_v022_syscall_table() {
+    assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 22));
     assert_eq!(SYSCALL_VECTOR, 0x80);
     let table = [
         ("exit", SYS_EXIT, 0),
@@ -76,6 +77,7 @@ fn frozen_v019_errno_and_constants() {
     );
     assert_eq!(STORE_FORMAT, 6);
     assert_eq!(STORE_INSTALL_FORMAT, 7);
+    assert_eq!(STORE_GPT_REPAIR, 8);
     assert_eq!(
         (
             FS_BUFFER_BYTES,

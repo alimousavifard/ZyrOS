@@ -618,11 +618,11 @@
       "id": "install-workspace",
       "symbol_suffix": "::unified_guest::INSTALL_WORKSPACE",
       "category": "architecture_core",
-      "purpose": "STO-07 install workspace: streaming install-plan builder (128-entry GPT range array, class counts, ESP/data candidates, identity digest) plus the in-flight journal readback sector, STO-08 store region bounds, mount scan (incl. STO-09 identity-conflict tracking) and expected-readback sector (2704 -> 3792 -> 3808 -> 3976 bytes with the STO-12 AHCI plan staging slot; 3976 -> 4088 bytes with the STO-15 retained AHCI session, store-backing flag and pending io operation; 4088 -> 4176 bytes with the STO-16 retained-session slot holding either AHCI or NVMe); by-value mount/sector temporaries removed after PR #92 owner log showed 31976 bytes headroom. Moved off the bootstrap stack after the owner-supplied CI log showed 32104 bytes headroom (<32 KiB gate) at the unified dispatcher checkpoint while LAPIC calibration samples passed.",
+      "purpose": "STO-07 install workspace: streaming install-plan builder (128-entry GPT range array, class counts, ESP/data candidates, identity digest) plus the in-flight journal readback sector, STO-08 store region bounds, mount scan (incl. STO-09 identity-conflict tracking) and expected-readback sector (2704 -> 3792 -> 3808 -> 3976 bytes with the STO-12 AHCI plan staging slot; 3976 -> 4088 bytes with the STO-15 retained AHCI session, store-backing flag and pending io operation; 4088 -> 4176 bytes with the STO-16 retained-session slot holding either AHCI or NVMe; 4176 -> 4528 bytes with the STO-17 per-source backup-GPT repair facts); by-value mount/sector temporaries removed after PR #92 owner log showed 31976 bytes headroom. Moved off the bootstrap stack after the owner-supplied CI log showed 32104 bytes headroom (<32 KiB gate) at the unified dispatcher checkpoint while LAPIC calibration samples passed.",
       "lifecycle": "Static for the whole boot; builder reset in place at mount and finished once, sector used only by the single outstanding store/install-format operation, AHCI/NVMe session retained only while its plan is installed, serialized single-BSP like the dispatcher context.",
       "criticality": "safety-critical",
       "review_priority": "P2",
-      "expected_size_bytes": 4176,
+      "expected_size_bytes": 4528,
       "optimization_hypothesis": "No reduction proposed; 128 ranges x 16 bytes plus candidates and one sector fix the size.",
       "safety_constraints": [
         "Single-BSP serialized access only; never share across dispatch contexts.",

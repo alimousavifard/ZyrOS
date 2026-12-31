@@ -1025,6 +1025,85 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     resume(context, id, slot, frame);
                 }
                 return;
+            } else if op == STORE_GPT_REPAIR {
+                // STO-17 (ADR-150): consent-gated primary
+                // GPT repair from the validated backup.
+                // Init-only (checked above). Every refusal
+                // is zero-write: blocked plan or wrong
+                // suffix is -EPERM; primary already valid,
+                // no repair facts or an unreconstructable
+                // usable range is -EBUSY. Only a ready
+                // backup-recovered plan with the exact
+                // repair consent starts the io sequence
+                // (entries, flush, header last, flush,
+                // readback).
+                if frame.rdx != 8 {
+                    frame.rax = (-EINVAL) as u64;
+                    resume(context, id, slot, frame);
+                    return;
+                }
+                let Some(buffer) = copyin128(context, root, frame.rsi, 8) else {
+                    frame.rax = (-EFAULT) as u64;
+                    resume(context, id, slot, frame);
+                    return;
+                };
+                let suffix = &buffer[..8];
+                let plan = context.install_plan;
+                let consent_ok = plan.is_some_and(|plan| {
+                    crate::install::check_repair_consent(
+                        &plan,
+                        crate::install::REPAIR_CONSENT_PHRASE,
+                        suffix,
+                    ) == crate::install::Consent::Accepted
+                });
+                if !consent_ok {
+                    serial::write_str(
+                        "[INFO] gpt-repair result=refused class=consent writes=0\r\n",
+                    );
+                    frame.rax = (-EPERM) as u64;
+                    resume(context, id, slot, frame);
+                    return;
+                }
+                let plan = plan.expect("consent implies plan");
+                if !plan.recovered {
+                    serial::write_str(
+                        "[INFO] gpt-repair result=refused class=not-recovered writes=0\r\n",
+                    );
+                    frame.rax = (-EBUSY) as u64;
+                    resume(context, id, slot, frame);
+                    return;
+                }
+                let slot_index = if plan.ahci_source {
+                    1
+                } else if plan.nvme_source {
+                    2
+                } else {
+                    0
+                };
+                let info = install_workspace().repair[slot_index]
+                    .filter(|info| info.identity == plan.identity);
+                let reconstructable = info.is_some_and(|info| {
+                    crate::gpt::primary_header_sector(&info.backup, info.backup.my_lba + 1)
+                        .is_some()
+                });
+                let session_ready = !(plan.ahci_source || plan.nvme_source)
+                    || install_workspace().session.is_some();
+                if !reconstructable || !session_ready {
+                    serial::write_str(
+                        "[INFO] gpt-repair result=refused class=no-repair-facts writes=0\r\n",
+                    );
+                    frame.rax = (-EBUSY) as u64;
+                    resume(context, id, slot, frame);
+                    return;
+                }
+                serial::write_str("[INFO] gpt-repair result=start identity=");
+                serial::write_hex_u64(plan.identity);
+                serial::write_str("\r\n");
+                if let Some(errno) = io::start_gpt_repair(context, id, frame) {
+                    frame.rax = (-errno) as u64;
+                    resume(context, id, slot, frame);
+                }
+                return;
             } else if matches!(
                 op,
                 STORE_FS_PUT | STORE_FS_GET | STORE_FS_LIST | STORE_FS_DELETE

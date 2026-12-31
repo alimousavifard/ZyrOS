@@ -30,6 +30,14 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- Primary GPT repair candidate (STO-17, ADR-150):
+  consent-gated repair of the primary GPT from a
+  validated backup on virtio/AHCI/NVMe, entries first
+  and header last with flush/readback, ABI v0.22
+  `STORE_GPT_REPAIR`; format consent allowed in the
+  same boot after repair. Candidate until exact-commit
+  CI.
+
 - NVMe consent-gated install format candidate
   (STO-16, ADR-149): window-checked Write + Flush in
   the NVMe session; exact consent runs the journal

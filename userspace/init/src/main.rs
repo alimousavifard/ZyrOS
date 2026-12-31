@@ -97,6 +97,11 @@ const REPLY_INSTALL_FORMATTED: &[u8] = b"install: formatted\n";
 const REPLY_INSTALL_REFUSED: &[u8] = b"install: refused\n";
 const REPLY_INSTALL_BUSY: &[u8] = b"install: busy\n";
 const REPLY_INSTALL_ERROR: &[u8] = b"install: error\n";
+/// STO-17 consent-gated GPT repair replies.
+const REPLY_REPAIR_DONE: &[u8] = b"repair: done\n";
+const REPLY_REPAIR_REFUSED: &[u8] = b"repair: refused\n";
+const REPLY_REPAIR_BUSY: &[u8] = b"repair: busy\n";
+const REPLY_REPAIR_ERROR: &[u8] = b"repair: error\n";
 const BANNER: &[u8] = b"ZYROS-INIT\n";
 const CONSOLE_OK: &[u8] = b"ZYROS-CONSOLE-OK\n";
 /// Net/ping/udp reply templates; digits and the arp
@@ -628,6 +633,10 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
             // exact `install INSTALL ZYROS <suffix>`
             // line; kernel checks suffix/state zero-write.
             44 => install_format_command(),
+            // STO-17 consent-gated GPT repair (45):
+            // exact `repair-gpt REPAIR GPT <suffix>`
+            // line; kernel checks suffix/state zero-write.
+            45 => repair_gpt_command(),
             _ => bad(),
         }
     }
@@ -1247,6 +1256,24 @@ fn install_format_command() {
         Err(Error(EPERM)) => reply(REPLY_INSTALL_REFUSED),
         Err(Error(EBUSY)) => reply(REPLY_INSTALL_BUSY),
         Err(_) => reply(REPLY_INSTALL_ERROR),
+    }
+}
+
+/// STO-17: pass the consent suffix (last 8 bytes of
+/// the exact line) to the kernel GPT repair.
+fn repair_gpt_command() {
+    let total = line_len();
+    if total < 8 {
+        bad();
+    }
+    let mut suffix = [0u8; 8];
+    suffix.copy_from_slice(&line()[total - 8..total]);
+    match sdk::store_gpt_repair(&suffix) {
+        Ok(0) => reply(REPLY_REPAIR_DONE),
+        Ok(_) => bad(),
+        Err(Error(EPERM)) => reply(REPLY_REPAIR_REFUSED),
+        Err(Error(EBUSY)) => reply(REPLY_REPAIR_BUSY),
+        Err(_) => reply(REPLY_REPAIR_ERROR),
     }
 }
 

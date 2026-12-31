@@ -1,3 +1,21 @@
+## Primary GPT repair (STO-17, ADR-150, candidate)
+
+A ready backup-recovered layout (primary invalid, backup
+fully validated and cross-checked) can repair the primary
+GPT behind the exact `repair-gpt REPAIR GPT <suffix>`
+line (code 45, ABI v0.22 `STORE_GPT_REPAIR`) on virtio,
+AHCI and NVMe: entry sectors copy to LBA 2.., flush,
+reconstructed header written at LBA 1 last, flush,
+readback header byte-exact plus entries CRC. Writes stay
+inside LBA 1..2+entry-array-sectors (session window on
+AHCI/NVMe); MBR/ESP/data/reserved/backup never written.
+Wrong suffix/blocked refuses `-EPERM` zero-write, valid
+primary `-EBUSY`; power loss before the header stays
+backup-recoverable and repair is idempotent; success
+allows format consent in the same boot. Acceptance after
+exact-commit CI; guest proof `scripts/test_gpt_repair.py`
+CI wiring rides the pending manual workflow package.
+
 ## NVMe consent-gated install format (STO-16, ADR-149, candidate)
 
 The NVMe session now carries bounded single-block Write

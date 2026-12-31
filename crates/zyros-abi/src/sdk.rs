@@ -403,6 +403,31 @@ pub fn store_install_format(suffix: &[u8]) -> Result<u64, Error> {
     })
 }
 
+/// STO-17 (ADR-150) consent-gated primary-GPT repair
+/// from a validated backup GPT, init-only. `suffix`
+/// is the 8 lowercase hex digits from the boot
+/// install-plan record; the caller is responsible for
+/// explicit operator consent (the exact
+/// `repair-gpt REPAIR GPT <suffix>` line) before this
+/// destructive call. `-EPERM` blocked plan or wrong
+/// suffix (zero writes), `-EBUSY` primary already
+/// valid or no repair facts (zero writes),
+/// `-EIO`/`-ETIMEDOUT` contained device failure.
+pub fn store_gpt_repair(suffix: &[u8]) -> Result<u64, Error> {
+    if suffix.len() != 8 {
+        return Err(Error(EINVAL));
+    }
+    // SAFETY: ptr/len describe the caller's own buffer.
+    Error::decode(unsafe {
+        raw_syscall(
+            SYS_STORE,
+            STORE_GPT_REPAIR,
+            suffix.as_ptr() as u64,
+            suffix.len() as u64,
+        )
+    })
+}
+
 /// Format one node line into `buffer` (cap must equal
 /// NODE_LINE_BYTES exactly): selector
 /// `NODE_OP_HEALTH`, `NODE_OP_STATUS`,

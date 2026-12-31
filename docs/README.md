@@ -18,6 +18,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [LOCAL_KEYBOARD.md](LOCAL_KEYBOARD.md) | Opt-in q35 PS/2 operator keyboard contract and test |
 | [GPT_PARTITION_DISCOVERY.md](GPT_PARTITION_DISCOVERY.md) | Read-only GPT discovery and partitioned-disk store refusal |
 | [BACKUP_GPT_RECOVERY.md](BACKUP_GPT_RECOVERY.md) | Read-only backup GPT recovery when the primary does not validate; format refused on recovered layouts |
+| [GPT_REPAIR.md](GPT_REPAIR.md) | Consent-gated primary-GPT repair from a validated backup; entries first, header last, readback |
 | [AHCI_READONLY.md](AHCI_READONLY.md) | AHCI GPT/ESP/install-plan discovery and consent-gated format/store mount |
 | [NVME_READONLY.md](NVME_READONLY.md) | NVMe GPT/ESP/install-plan discovery and consent-gated format/store mount behind a sink-enforced write window |
 | [ESP_FAT_INSPECTION.md](ESP_FAT_INSPECTION.md) | Read-only FAT32 ESP inspection and bounded root listing |

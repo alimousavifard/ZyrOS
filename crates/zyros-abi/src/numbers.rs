@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.21. STO-07 appends
+//! Append-only user/kernel ABI v0.22. STO-17 appends
+//! the `STORE_GPT_REPAIR` store op; STO-07 appends
 //! the `STORE_INSTALL_FORMAT` store op; STO-01 appends
 //! the `STORE_FORMAT` store op (below); FAB-02 appends
 //! the `NODE_OP_FABRIC` summary selector (below);
@@ -31,7 +32,7 @@
 #[allow(dead_code)]
 pub const ABI_VERSION_MAJOR: u64 = 0;
 #[allow(dead_code)]
-pub const ABI_VERSION_MINOR: u64 = 21;
+pub const ABI_VERSION_MINOR: u64 = 22;
 /// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
 /// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
 /// publishes magic at `DATA_VA` and pid at
@@ -129,6 +130,23 @@ pub const STORE_FORMAT: u64 = 6;
 /// device failure `-EIO`/`-ETIMEDOUT` (journal is
 /// intent-classifiable and consent may retry).
 pub const STORE_INSTALL_FORMAT: u64 = 7;
+/// STO-17 (ADR-150): consent-gated primary-GPT repair
+/// from a validated backup GPT, init-only. rsi = ptr
+/// to the 8-byte lowercase-hex identity confirmation
+/// suffix, rdx = 8. Only a ready backup-recovered plan
+/// (primary invalid, backup fully valid and consistent)
+/// may repair: the backup entry array is copied to
+/// LBA 2.., flushed, the reconstructed primary header
+/// is written at LBA 1 last, flushed, and read back
+/// (header byte-exact, entries CRC) before returning
+/// 0. The protective MBR, ESP, data and reserved
+/// partitions are never written. Wrong suffix or
+/// blocked plan: `-EPERM`, zero writes. Primary already
+/// valid or no repair facts: `-EBUSY`, zero writes.
+/// Bad shape `-EINVAL`, bad buffer `-EFAULT`, contained
+/// device failure `-EIO`/`-ETIMEDOUT` (the layout stays
+/// backup-recoverable and repair may retry).
+pub const STORE_GPT_REPAIR: u64 = 8;
 pub const FS_BUFFER_BYTES: usize = 256;
 #[allow(dead_code)]
 pub const OBJECT_NAME_MAX_BYTES: usize = 16;

@@ -216,6 +216,10 @@ pub const STORE_FORMAT: u64 = abi::STORE_FORMAT;
 /// journaled data-partition format store op.
 #[allow(dead_code)]
 pub const STORE_INSTALL_FORMAT: u64 = abi::STORE_INSTALL_FORMAT;
+/// STO-17 (ADR-150, ABI v0.22 append): consent-gated
+/// primary-GPT repair store op.
+#[allow(dead_code)]
+pub const STORE_GPT_REPAIR: u64 = abi::STORE_GPT_REPAIR;
 #[allow(dead_code)]
 pub const FS_BUFFER_BYTES: usize = abi::FS_BUFFER_BYTES;
 #[allow(dead_code)]
@@ -2408,6 +2412,7 @@ mod tests {
         );
         assert_eq!(STORE_FORMAT, 6);
         assert_eq!(STORE_INSTALL_FORMAT, 7);
+        assert_eq!(STORE_GPT_REPAIR, 8);
         // STO-07: exact consent line shape only.
         assert_eq!(
             parse_operator_command(b"install INSTALL ZYROS 0123abcd"),
@@ -2418,6 +2423,25 @@ mod tests {
             install_suffix(b"install INSTALL ZYROS 0123abcd"),
             Some(b"0123abcd".as_slice())
         );
+        // STO-17: exact repair consent line shape only.
+        assert_eq!(
+            parse_operator_command(b"repair-gpt REPAIR GPT 0123abcd"),
+            OperatorCommand::RepairGpt
+        );
+        assert_eq!(OperatorCommand::RepairGpt.code(), 45);
+        assert_eq!(
+            repair_suffix(b"repair-gpt REPAIR GPT 0123abcd"),
+            Some(b"0123abcd".as_slice())
+        );
+        for line in [
+            b"repair-gpt".as_slice(),
+            b"repair-gpt REPAIR GPT".as_slice(),
+            b"repair-gpt REPAIR GPT 0123ABCd".as_slice(),
+            b"repair-gpt INSTALL ZYROS 0123abcd".as_slice(),
+            b"install REPAIR GPT 0123abcd".as_slice(),
+        ] {
+            assert_eq!(parse_operator_command(line), OperatorCommand::Unknown);
+        }
         for line in [
             b"install".as_slice(),
             b"install INSTALL ZYROS".as_slice(),
