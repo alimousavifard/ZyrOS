@@ -982,18 +982,14 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     return;
                 }
                 let plan = plan.expect("consent implies plan");
-                // STO-12/14 (ADR-145/147): a plan
-                // discovered over read-only AHCI or
-                // NVMe sector reads is never executed;
-                // that disk is not mounted or written
-                // in this increment.
-                if plan.ahci_readonly || plan.nvme_readonly {
+                // STO-14 (ADR-147): a plan discovered
+                // over read-only NVMe sector reads is
+                // never executed. STO-15 (ADR-148): an
+                // AHCI plan executes through the
+                // window-checked write sink below.
+                if plan.nvme_readonly {
                     serial::write_str("[INFO] install-format result=refused class=");
-                    serial::write_str(if plan.ahci_readonly {
-                        "ahci-readonly"
-                    } else {
-                        "nvme-readonly"
-                    });
+                    serial::write_str("nvme-readonly");
                     serial::write_str(" writes=0\r\n");
                     frame.rax = (-EBUSY) as u64;
                     resume(context, id, slot, frame);

@@ -567,12 +567,10 @@ fn ahci_discovery(
         return Ok((boot_class, None));
     }
     let mut reader = SectorReader::Ahci(session);
-    let plan = readonly_discovery(&mut reader, &second, sector, "ahci", "ahci-readonly").map(
-        |mut plan| {
-            plan.ahci_readonly = true;
-            plan
-        },
-    );
+    let plan = readonly_discovery(&mut reader, &second, sector, "ahci", "ahci").map(|mut plan| {
+        plan.ahci_source = true;
+        plan
+    });
     Ok((boot_class, plan))
 }
 
@@ -782,10 +780,148 @@ fn print_readonly_discovery(
             }
             serial::write_str(" confirm=none");
         }
-        serial::write_str(" execution=refused class=");
+        // STO-15: a ready, non-recovered AHCI plan is
+        // consent-gated executable; NVMe and recovered
+        // or blocked plans stay refused.
+        serial::write_str(if source == "ahci" && plan.ready && !plan.recovered {
+            " execution=consent-gated class="
+        } else {
+            " execution=refused class="
+        });
         serial::write_str(class);
         serial::write_str(" store=refused\r\n");
     }
+}
+
+/// STO-15 (ADR-148): journal classification and, for a
+/// formatted journal, store mount + boot append over
+/// the AHCI session, mirroring STO-07/08/09 on virtio.
+/// Returns (journal state, keep session, mounted).
+/// The session is kept only for a consent-executable
+/// none/intent journal or a writable mounted store;
+/// every other state closes it with zero writes. Boot
+/// never writes except the mounted store's boot append
+/// inside the armed slot window.
+#[cfg(zyros_runtime)]
+#[inline(never)]
+fn ahci_install_state(
+    session: &mut crate::drivers::ahci::Session,
+    plan: crate::install::Plan,
+    store_state: &mut crate::storage::StoreState,
+) -> (crate::install::FormatState, bool, bool) {
+    use crate::arch::x86_64::serial;
+    if !plan.ready {
+        return (crate::install::FormatState::Blocked, false, false);
+    }
+    let data = plan.data.expect("ready plan has data");
+    let read_a = session
+        .read_sector(data.first_lba, &mut install_workspace().sector)
+        .is_ok();
+    let read_b = read_a
+        && session
+            .read_sector(data.first_lba + 1, &mut install_workspace().expected)
+            .is_ok();
+    let state = if read_b {
+        let workspace = install_workspace();
+        crate::install::classify_format(&plan, &workspace.sector, &workspace.expected)
+    } else {
+        crate::install::FormatState::Corrupt {
+            reason: "header-read",
+        }
+    };
+    let mut mounted = false;
+    let mut identity = None;
+    if matches!(state, crate::install::FormatState::Formatted { .. }) {
+        let base = data.first_lba + 2;
+        install_workspace().scan.reset();
+        for index in 0..crate::storage::SLOT_COUNT {
+            if session
+                .read_sector(base + index as u64, &mut install_workspace().sector)
+                .is_err()
+            {
+                fail("ahci-store-read", base + index as u64);
+            }
+            let workspace = install_workspace();
+            workspace.scan.observe(index, &workspace.sector);
+        }
+        store_state.mount_at_into(&install_workspace().scan, base, data.last_lba + 1);
+        if store_state.mount_state != crate::storage::MountState::Partitioned {
+            let classified = install_workspace().scan.store_identity(plan.identity);
+            identity = Some(classified);
+            store_state.apply_store_identity(classified, plan.identity);
+            if classified.writable() && store_state.writable() {
+                // Arm the sink to the store slots only,
+                // then the boot append (provision or
+                // reuse identity, boot_count increments).
+                session.arm_write_window(base, base + crate::storage::SLOT_COUNT as u64);
+                install_workspace().store_base_lba = base;
+                install_workspace().store_end_lba = data.last_lba + 1;
+                install_workspace().ahci_store = true;
+                mounted = true;
+                if let Some(record) = store_state.boot_record_with_identity(plan.identity) {
+                    let slot = crate::storage::StoreState::slot_lba(
+                        base,
+                        data.last_lba + 1,
+                        store_state.next_slot,
+                    )
+                    .unwrap_or(u64::MAX);
+                    install_workspace().sector = crate::storage::encode_record(&record);
+                    let workspace = install_workspace();
+                    if session.write_sector(slot, &workspace.sector).is_err()
+                        || session.flush().is_err()
+                    {
+                        fail("ahci-store-boot-append", record.seq);
+                    }
+                    store_state.writes += 1;
+                    store_state.flushes += 1;
+                    store_state.commit_append(record);
+                }
+            }
+        }
+    }
+    serial::write_str("[INFO] install-state source=ahci state=");
+    serial::write_str(state.as_str());
+    serial::write_str(" generation=");
+    serial::write_dec_u64(state.generation());
+    serial::write_str(" identity=");
+    serial::write_str(match state {
+        crate::install::FormatState::None
+        | crate::install::FormatState::Intent { .. }
+        | crate::install::FormatState::Formatted { .. } => "match",
+        crate::install::FormatState::Corrupt {
+            reason: "identity-mismatch",
+        } => "mismatch",
+        _ => "unknown",
+    });
+    if let crate::install::FormatState::Corrupt { reason } = state {
+        serial::write_str(" class=");
+        serial::write_str(reason);
+    }
+    serial::write_str(if mounted {
+        " store=mounted-data\r\n"
+    } else {
+        " store=refused\r\n"
+    });
+    if let Some(identity) = identity {
+        serial::write_str("[INFO] store-identity source=ahci state=");
+        serial::write_str(identity.as_str());
+        serial::write_str(" identity=");
+        serial::write_hex_u64(plan.identity);
+        serial::write_str(" generation=");
+        serial::write_dec_u64(state.generation());
+        serial::write_str(" boot_count=");
+        serial::write_dec_u64(store_state.record.boot_count);
+        serial::write_str(" mount=");
+        serial::write_str(store_state.mount_state.as_str());
+        serial::write_str("\r\n");
+    }
+    let keep = mounted
+        || (!plan.recovered
+            && matches!(
+                state,
+                crate::install::FormatState::None | crate::install::FormatState::Intent { .. }
+            ));
+    (state, keep, mounted)
 }
 
 #[cfg(zyros_runtime)]
@@ -1361,7 +1497,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     // for a ready plan. Boot never writes: intent and
     // corrupt states are reported, and only the exact
     // operator consent command may complete a format.
-    let install_state = match install_plan {
+    let mut install_state = match install_plan {
         Some(plan) if plan.ready => {
             let data = plan.data.expect("ready plan has data");
             let mut slot_a = [0u8; crate::storage::SECTOR_BYTES];
@@ -1855,15 +1991,20 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     serial::write_str(" transitions=0 tick=0\r\n");
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_NET_BASE\r\n");
 
-    // STO-11/12 (ADR-144/145): AHCI read-only probe +
-    // GPT/ESP/install-plan discovery over bounded AHCI
-    // sector reads. Discovery is config/MMIO reads
-    // only; a DMA frame is claimed (and retained) only
-    // when an ATA disk port exists, so diskless boots
-    // keep exact Buddy accounting. The AHCI disk is
-    // never mounted or written; its plan is kept only
-    // so the consent command can refuse it classed
-    // (`ahci-readonly`) when no virtio plan exists.
+    // STO-11/12 (ADR-144/145): AHCI probe + GPT/ESP/
+    // install-plan discovery over bounded AHCI sector
+    // reads. Discovery is config/MMIO reads only; a DMA
+    // frame is claimed (and retained) only when an ATA
+    // disk port exists, so diskless boots keep exact
+    // Buddy accounting.
+    // STO-15 (ADR-148): when no virtio plan exists, the
+    // AHCI plan is installed: a formatted store mounts
+    // (boot append inside the armed slot window), a
+    // none/intent journal keeps the session for the
+    // exact consent format, and every other state
+    // closes the session with zero writes. A virtio
+    // plan keeps priority and the AHCI disk is then
+    // discovery-only, exactly as before.
     {
         use crate::drivers::ahci::{self, AhciClass};
         let mapped = |abar: u64| {
@@ -1892,14 +2033,41 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                             Ok((mut session, identify)) => {
                                 let outcome =
                                     ahci_discovery(&mut session, &mut install_workspace().sector);
-                                let reads = session.reads();
-                                let failure = session.failure();
-                                session.close();
+                                let mut writes_class = "refused";
+                                let mut reads = session.reads();
+                                let mut failure = session.failure();
+                                if let Ok((_, Some(plan))) = &outcome {
+                                    if install_plan.is_none()
+                                        && install_workspace().readonly_plan.is_none()
+                                    {
+                                        install_workspace().readonly_plan = Some(*plan);
+                                        let (state, keep, mounted) = ahci_install_state(
+                                            &mut session,
+                                            *plan,
+                                            &mut store_state,
+                                        );
+                                        install_state = state;
+                                        reads = session.reads();
+                                        failure = session.failure();
+                                        if mounted {
+                                            writes_class = "mounted-data";
+                                        } else if keep {
+                                            writes_class = "consent-gated";
+                                        }
+                                        if keep {
+                                            install_workspace().ahci_session = Some(session);
+                                        } else {
+                                            session.close();
+                                        }
+                                    } else {
+                                        session.close();
+                                    }
+                                } else {
+                                    session.close();
+                                }
                                 match outcome {
                                     Ok((boot_class, plan)) => {
-                                        if install_workspace().readonly_plan.is_none() {
-                                            install_workspace().readonly_plan = plan;
-                                        }
+                                        let _ = plan;
                                         serial::write_str("[INFO] ahci class=ok slot=");
                                         serial::write_dec_u64(u64::from(controller.slot));
                                         serial::write_str(" function=");
@@ -1925,7 +2093,9 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                                             serial::write_str(" read_class=");
                                             serial::write_str(class.as_str());
                                         }
-                                        serial::write_str(" writes=refused\r\n");
+                                        serial::write_str(" writes=");
+                                        serial::write_str(writes_class);
+                                        serial::write_str("\r\n");
                                     }
                                     Err(class) => {
                                         serial::write_str("[INFO] ahci class=");

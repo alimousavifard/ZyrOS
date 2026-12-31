@@ -11,7 +11,14 @@
 //! STO-12 (ADR-145): the port stays started inside a
 //! `Session` so the existing GPT/ESP/install-plan
 //! discovery can stream bounded single-sector reads
-//! over AHCI; still no write command, never mounted.
+//! over AHCI.
+//! STO-15 (ADR-148): the session also carries bounded
+//! single-sector WRITE DMA EXT + FLUSH CACHE EXT, but
+//! only inside an explicitly armed write window (the
+//! data-partition header/store-slot sectors during the
+//! consent format, then the mounted store slots). The
+//! sink refuses every write outside that window
+//! without issuing a command.
 
 use super::pci::{pci_read, pci_write};
 
@@ -40,6 +47,12 @@ pub(crate) enum AhciClass {
     /// STO-12: discovery read budget exhausted; the
     /// accumulated plan is discarded fail-closed.
     ReadBudget,
+    /// STO-15: write outside the armed window (or no
+    /// window armed); refused without a command.
+    WriteRefused,
+    WriteFailed,
+    WriteBudget,
+    FlushFailed,
     Ok,
 }
 
@@ -58,6 +71,10 @@ impl AhciClass {
             Self::UnsupportedSectorSize => "unsupported-sector-size",
             Self::ReadFailed => "read-failed",
             Self::ReadBudget => "read-budget",
+            Self::WriteRefused => "write-refused",
+            Self::WriteFailed => "write-failed",
+            Self::WriteBudget => "write-budget",
+            Self::FlushFailed => "flush-failed",
             Self::Ok => "ok",
         }
     }
@@ -154,9 +171,10 @@ pub(crate) fn parse_identify(data: &[u8; 512]) -> Result<Identify, AhciClass> {
     })
 }
 
-/// Build the 20-byte Register Host-to-Device FIS for a
-/// read-only command. Only IDENTIFY (0xec) and READ DMA
-/// EXT (0x25) are ever passed; there is no write path.
+/// Build the 20-byte Register Host-to-Device FIS.
+/// Commands ever passed: IDENTIFY (0xec), READ DMA EXT
+/// (0x25), WRITE DMA EXT (0x35, window-checked in the
+/// session sink) and FLUSH CACHE EXT (0xea, count 0).
 pub(crate) fn build_fis(command: u8, lba: u64, count: u16) -> [u8; 20] {
     let mut fis = [0u8; 20];
     fis[0] = 0x27; // Register H2D
@@ -172,6 +190,13 @@ pub(crate) fn build_fis(command: u8, lba: u64, count: u16) -> [u8; 20] {
     fis[12] = count as u8;
     fis[13] = (count >> 8) as u8;
     fis
+}
+
+/// STO-15: command-header dword 0: CFL=5 FIS dwords,
+/// W bit (6) for host-to-device data, PRDTL in bits
+/// 16..32 (0 for FLUSH, which moves no data).
+pub(crate) fn command_header(write: bool, prdtl: u16) -> u32 {
+    5 | if write { 1 << 6 } else { 0 } | (u32::from(prdtl) << 16)
 }
 
 /// Classify sector 0/1 for the boot record: protective
@@ -323,27 +348,43 @@ fn stop_port(hhdm: u64, base: u64) -> bool {
     spin_until(|| mmio_read(hhdm, base + 0x18) & ((1 << 15) | (1 << 14)) == 0)
 }
 
-/// Issue one read-only command in slot 0 and copy the
-/// 512-byte DMA result into `out` (caller-owned, off the
-/// bootstrap stack in production via the static sector).
-fn issue_read(
+/// Issue one bounded command in slot 0. Reads copy the
+/// 512-byte DMA result into `out`; writes stage `data`
+/// into the DMA sector first (W bit set); FLUSH moves
+/// no data (PRDTL=0, count 0). Callers own the policy:
+/// the session sink window-checks every write LBA
+/// before this is reached.
+fn issue(
     hhdm: u64,
     controller: &Controller,
     dma_phys: u64,
     command: u8,
     lba: u64,
-    out: &mut [u8; 512],
+    data: Option<&[u8; 512]>,
+    out: Option<&mut [u8; 512]>,
 ) -> Result<(), AhciClass> {
     let base = port_base(controller);
     // Wait for BSY/DRQ to clear.
     if !spin_until(|| mmio_read(hhdm, base + 0x20) & 0x88 == 0) {
         return Err(AhciClass::BusyTimeout);
     }
-    // Command table: CFIS + one PRDT entry.
+    let data_phys = dma_phys + OFF_DATA;
+    if let Some(data) = data {
+        for (index, byte) in data.iter().enumerate() {
+            // SAFETY: inside the claimed DMA frame (see
+            // dma_write32); byte stores stage the sector.
+            unsafe {
+                core::ptr::write_volatile((hhdm + data_phys + index as u64) as *mut u8, *byte);
+            }
+        }
+    }
+    // Command table: CFIS + one PRDT entry (none for
+    // FLUSH).
     for offset in (0..256u64).step_by(4) {
         dma_write32(hhdm, dma_phys + OFF_CMD_TABLE + offset, 0);
     }
-    let fis = build_fis(command, lba, 1);
+    let count = if command == 0xea { 0 } else { 1 };
+    let fis = build_fis(command, lba, count);
     for (index, byte) in fis.iter().enumerate() {
         // SAFETY: inside the claimed DMA frame (see
         // dma_write32); byte stores build the FIS.
@@ -354,20 +395,26 @@ fn issue_read(
             );
         }
     }
-    let data_phys = dma_phys + OFF_DATA;
-    dma_write32(hhdm, dma_phys + OFF_CMD_TABLE + 0x80, data_phys as u32);
-    dma_write32(
-        hhdm,
-        dma_phys + OFF_CMD_TABLE + 0x84,
-        (data_phys >> 32) as u32,
-    );
-    dma_write32(hhdm, dma_phys + OFF_CMD_TABLE + 0x88, 0);
-    dma_write32(hhdm, dma_phys + OFF_CMD_TABLE + 0x8c, 511); // DBC = bytes-1
-                                                             // Command header slot 0: CFL=5, W=0, PRDTL=1.
+    let prdtl = if command == 0xea { 0 } else { 1 };
+    if prdtl == 1 {
+        dma_write32(hhdm, dma_phys + OFF_CMD_TABLE + 0x80, data_phys as u32);
+        dma_write32(
+            hhdm,
+            dma_phys + OFF_CMD_TABLE + 0x84,
+            (data_phys >> 32) as u32,
+        );
+        dma_write32(hhdm, dma_phys + OFF_CMD_TABLE + 0x88, 0);
+        dma_write32(hhdm, dma_phys + OFF_CMD_TABLE + 0x8c, 511); // DBC = bytes-1
+    }
+    // Command header slot 0: CFL=5, W for writes.
     for offset in (0..32u64).step_by(4) {
         dma_write32(hhdm, dma_phys + OFF_CMD_LIST + offset, 0);
     }
-    dma_write32(hhdm, dma_phys + OFF_CMD_LIST, 5 | (1 << 16));
+    dma_write32(
+        hhdm,
+        dma_phys + OFF_CMD_LIST,
+        command_header(data.is_some(), prdtl),
+    );
     dma_write32(hhdm, dma_phys + OFF_CMD_LIST + 4, 0); // PRDBC
     let table_phys = dma_phys + OFF_CMD_TABLE;
     dma_write32(hhdm, dma_phys + OFF_CMD_LIST + 8, table_phys as u32);
@@ -386,8 +433,10 @@ fn issue_read(
         return Err(AhciClass::TaskFileError); // PxIS.TFES
     }
     core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-    for (index, byte) in out.iter_mut().enumerate() {
-        *byte = dma_read8(hhdm, data_phys + index as u64);
+    if let Some(out) = out {
+        for (index, byte) in out.iter_mut().enumerate() {
+            *byte = dma_read8(hhdm, data_phys + index as u64);
+        }
     }
     Ok(())
 }
@@ -400,19 +449,34 @@ fn issue_read(
 /// turns any runaway into a classed fail-closed stop.
 pub(crate) const MAX_DISCOVERY_READS: u32 = 40_000;
 
-/// STO-12: started read-only AHCI session. The port is
+/// STO-15: hard cap on session writes (format sequence
+/// is 19 writes; each store append is one). Exhaustion
+/// classifies fail-closed instead of writing forever.
+pub(crate) const MAX_SESSION_WRITES: u32 = 40_000;
+
+/// STO-12: started AHCI session. The port is
 /// programmed once, IDENTIFY runs at open, then bounded
 /// single-sector READ DMA EXT reads stream discovery.
-/// The first failure is latched: later reads refuse
-/// without touching the device, so a mid-scan failure
-/// discards the accumulated plan. `close` stops the
-/// port. No write command exists in this module.
+/// The first failure is latched: later operations
+/// refuse without touching the device, so a mid-scan
+/// failure discards the accumulated plan. `close`
+/// stops the port.
+/// STO-15: WRITE DMA EXT + FLUSH CACHE EXT exist only
+/// behind an armed write window; the sink refuses any
+/// LBA outside it (GPT/ESP/reserved can never be in
+/// the window the caller arms) without a command.
 pub(crate) struct Session {
     hhdm: u64,
     controller: Controller,
     dma_phys: u64,
     capacity_sectors: u64,
     reads: u32,
+    writes: u32,
+    /// Armed write window `[first, end)`; `None` until
+    /// the consent format or a formatted-store mount
+    /// arms it. Every write is checked here, at the
+    /// sink, before any command is built.
+    write_window: Option<(u64, u64)>,
     failure: Option<AhciClass>,
 }
 
@@ -433,7 +497,7 @@ impl Session {
             return Err(AhciClass::BusyTimeout);
         }
         let started = start_port(hhdm, controller, dma_phys)
-            .and_then(|()| issue_read(hhdm, controller, dma_phys, 0xec, 0, sector))
+            .and_then(|()| issue(hhdm, controller, dma_phys, 0xec, 0, None, Some(sector)))
             .and_then(|()| parse_identify(sector))
             .and_then(|identify| {
                 if identify.lba48 {
@@ -450,6 +514,8 @@ impl Session {
                     dma_phys,
                     capacity_sectors: identify.capacity_sectors,
                     reads: 0,
+                    writes: 0,
+                    write_window: None,
                     failure: None,
                 },
                 identify,
@@ -487,13 +553,102 @@ impl Session {
             Err(AhciClass::ReadBudget)
         } else {
             self.reads += 1;
-            issue_read(self.hhdm, &self.controller, self.dma_phys, 0x25, lba, out).map_err(
-                |class| match class {
-                    AhciClass::BusyTimeout | AhciClass::CommandTimeout => class,
-                    _ => AhciClass::ReadFailed,
-                },
+            issue(
+                self.hhdm,
+                &self.controller,
+                self.dma_phys,
+                0x25,
+                lba,
+                None,
+                Some(out),
             )
+            .map_err(|class| match class {
+                AhciClass::BusyTimeout | AhciClass::CommandTimeout => class,
+                _ => AhciClass::ReadFailed,
+            })
         };
+        if let Err(class) = result {
+            self.failure = Some(class);
+        }
+        result
+    }
+
+    pub(crate) fn writes(&self) -> u32 {
+        self.writes
+    }
+
+    /// STO-15: arm (or narrow/move) the write window.
+    /// The caller proves the window lies inside the
+    /// ready plan's data partition; the sink then
+    /// enforces it on every single write.
+    pub(crate) fn arm_write_window(&mut self, first: u64, end: u64) {
+        self.write_window = Some((first, end));
+    }
+
+    /// One bounded sector write. Refused without a
+    /// command when no window is armed, the LBA lies
+    /// outside it or beyond capacity, or the write
+    /// budget is exhausted; device errors latch.
+    pub(crate) fn write_sector(&mut self, lba: u64, data: &[u8; 512]) -> Result<(), AhciClass> {
+        if let Some(class) = self.failure {
+            return Err(class);
+        }
+        let in_window = self
+            .write_window
+            .is_some_and(|(first, end)| (first..end).contains(&lba));
+        let result = if !in_window || lba >= self.capacity_sectors {
+            Err(AhciClass::WriteRefused)
+        } else if self.writes >= MAX_SESSION_WRITES {
+            Err(AhciClass::WriteBudget)
+        } else {
+            self.writes += 1;
+            issue(
+                self.hhdm,
+                &self.controller,
+                self.dma_phys,
+                0x35,
+                lba,
+                Some(data),
+                None,
+            )
+            .map_err(|class| match class {
+                AhciClass::BusyTimeout | AhciClass::CommandTimeout => class,
+                _ => AhciClass::WriteFailed,
+            })
+        };
+        if let Err(class) = result {
+            // A refused write is a caller bug, not a
+            // device failure: do not latch it, so the
+            // session stays usable for legal writes.
+            if class != AhciClass::WriteRefused {
+                self.failure = Some(class);
+            }
+        }
+        result
+    }
+
+    /// FLUSH CACHE EXT. Only meaningful after writes;
+    /// refused when no window was ever armed.
+    pub(crate) fn flush(&mut self) -> Result<(), AhciClass> {
+        if let Some(class) = self.failure {
+            return Err(class);
+        }
+        if self.write_window.is_none() {
+            return Err(AhciClass::WriteRefused);
+        }
+        let result = issue(
+            self.hhdm,
+            &self.controller,
+            self.dma_phys,
+            0xea,
+            0,
+            None,
+            None,
+        )
+        .map_err(|class| match class {
+            AhciClass::BusyTimeout | AhciClass::CommandTimeout => class,
+            _ => AhciClass::FlushFailed,
+        });
         if let Err(class) = result {
             self.failure = Some(class);
         }
@@ -578,6 +733,22 @@ mod tests {
         assert_eq!(&parsed.model[..13], b"QEMU HARDDISK");
         put(&mut data, 0, 0x8000);
         assert_eq!(parse_identify(&data).err(), Some(AhciClass::BadIdentify));
+    }
+
+    #[test]
+    fn write_fis_and_header() {
+        // WRITE DMA EXT FIS carries the LBA/count; the
+        // header sets W only for writes and PRDTL=0
+        // only for FLUSH.
+        let fis = build_fis(0x35, 0x0102_0304_0506, 1);
+        assert_eq!(fis[2], 0x35);
+        assert_eq!(&fis[4..7], &[0x06, 0x05, 0x04]);
+        assert_eq!(command_header(false, 1), 5 | (1 << 16));
+        assert_eq!(command_header(true, 1), 5 | (1 << 6) | (1 << 16));
+        assert_eq!(command_header(false, 0), 5);
+        let flush = build_fis(0xea, 0, 0);
+        assert_eq!(flush[2], 0xea);
+        assert_eq!(flush[12], 0);
     }
 
     #[test]

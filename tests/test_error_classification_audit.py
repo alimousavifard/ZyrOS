@@ -24,7 +24,9 @@ class; STO-07/ADR-140 adds io-owner/io-block/io-wake
 plus install-format-step/bounds sites, +5 sites,
 +2 storage classes; STO-08/ADR-141 adds one store-read
 site on the data-partition mount scan, +1 site, same
-class count), so adding a failure site forces a deliberate classification review instead of
+class count; STO-15/ADR-148 adds ahci-store-read and
+ahci-store-boot-append device sites, +2 sites,
++2 device classes), so adding a failure site forces a deliberate classification review instead of
 silently growing an unclassified halt. The Rust host
 tests pin the same representative classes against the
 real implementation.
@@ -42,6 +44,7 @@ PREFIX_RULES = [
     ("install-format-", "storage"),
     ("net-", "device"), ("apic-", "device"),
     ("device-", "device"), ("virtio-", "device"),
+    ("ahci-", "device"),
     ("svc-", "service"), ("service-", "service"),
     ("child-", "process"), ("spawn-", "process"),
     ("process-", "process"), ("kill", "process"),
@@ -77,14 +80,14 @@ def literal_fail_sites():
 class AuditTests(unittest.TestCase):
     def test_audit_table_counts(self):
         sites = literal_fail_sites()
-        self.assertEqual(len(sites), 742)
-        self.assertEqual(len({cls for _, cls in sites}), 146)
+        self.assertEqual(len(sites), 744)
+        self.assertEqual(len({cls for _, cls in sites}), 148)
         self.assertEqual(
             Counter(domain_of(cls) for _, cls in sites),
             Counter({
                 "kernel-invariant": 551,
                 "resource": 104,
-                "device": 57,
+                "device": 59,
                 "storage": 14,
                 "process": 12,
                 "service": 4,
@@ -94,7 +97,7 @@ class AuditTests(unittest.TestCase):
             Counter({
                 "kernel-invariant": 105,
                 "resource": 11,
-                "device": 11,
+                "device": 13,
                 "storage": 9,
                 "process": 7,
                 "service": 3,
