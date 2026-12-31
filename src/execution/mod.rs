@@ -865,7 +865,7 @@ pub(crate) fn execute_production_unified<S: MemoryRegionSource>(
     arena_bytes: usize,
     stack_window_base: u64,
     publish_stacks: &mut dyn FnMut(&[u64; 4]) -> bool,
-    init_frames: [u64; 15],
+    init_frames: [u64; 16],
     production_root: u64,
     arm_timer: &mut dyn FnMut() -> bool,
     close_timer: &mut dyn FnMut() -> bool,
