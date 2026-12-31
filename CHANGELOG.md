@@ -30,6 +30,13 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- AHCI consent-gated install format candidate
+  (STO-15, ADR-148): window-checked WRITE DMA EXT +
+  FLUSH in the AHCI session; exact consent runs the
+  journal format, provisions identity and mounts the
+  store, later boots reuse it with bounded note/object
+  writes. Candidate until exact-commit CI.
+
 - NVMe discovery candidate (STO-14, ADR-147):
   GPT/ESP/bootloader/install-plan discovery over bounded
   read-only NVMe sector reads with `source=nvme` records;

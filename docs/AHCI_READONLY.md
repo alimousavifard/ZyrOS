@@ -1,7 +1,8 @@
-# AHCI read-only data path (STO-11/12, ADR-144/145, candidate)
+# AHCI data path (STO-11/12/15, ADR-144/145/148, candidate)
 
-Discovery and reads only. No write command exists in
-`src/drivers/ahci.rs`; the AHCI disk is never mounted.
+Discovery and reads, plus — only behind the exact
+operator consent and a sink-enforced write window —
+the journaled install format and mounted store.
 
 ## Sequence
 
@@ -43,10 +44,25 @@ Discovery and reads only. No write command exists in
     classes) and a mid-scan failure discards the plan
     fail-closed.
 11. Port stopped again on session close in all paths.
+12. STO-15: when no virtio plan exists the AHCI plan is
+    installed and the journal is classified read-only.
+    A formatted journal mounts the store (STO-08/09
+    identity rules, boot append in the armed slot
+    window); a none/intent journal keeps the session
+    for the exact consent command, which runs the
+    STO-07 journal sequence over WRITE DMA EXT (`0x35`)
+    + FLUSH CACHE EXT (`0xea`). Every write is checked
+    at the sink against the armed window (headers +
+    store slots during format, store slots only once
+    mounted); outside it, `write-refused` and no
+    command is issued. GPT/ESP/reserved are never in
+    the window. Wrong suffix, blocked, recovered,
+    formatted and corrupt states refuse zero-write.
 
 Boot record: `[INFO] ahci class=ok slot=.. function=..
 port=.. abar=0x.. model=.. capacity_sectors=..
-boot=.. reads=.. writes=refused` (plus `read_class=..`
+boot=.. reads=.. writes=refused|consent-gated|mounted-data`
+(plus `read_class=..`
 on a latched read failure), or `[INFO] ahci
 class=<class> writes=refused` (`absent`, `bad-bar`,
 `mmio-unmapped`, `no-port`, `not-ata`, `busy-timeout`,
@@ -54,31 +70,29 @@ class=<class> writes=refused` (`absent`, `bad-bar`,
 `unsupported-sector-size`, `read-failed`, `dma-claim`).
 Discovery records mirror the virtio ones with
 `source=ahci`: `[INFO] GPT source=ahci partitions=..
-store=refused class=ahci-readonly`, `[INFO] ESP
-source=ahci ..`, `[INFO] install-plan source=ahci ..
-ready=1 confirm=.. execution=refused
-class=ahci-readonly store=refused` (or `ready=0
-blockers=.. confirm=none`). The plan is marked
-`ahci_readonly` and installed as the context plan only
-when no virtio plan exists, so the exact consent
-command refuses zero-write:
-`[INFO] install-format result=refused
-class=ahci-readonly writes=0`.
+store=refused class=ahci`, `[INFO] ESP source=ahci ..`,
+`[INFO] install-plan source=ahci .. ready=1 confirm=..
+execution=consent-gated class=ahci store=refused` (or
+`ready=0 blockers=.. confirm=none`), then
+`[INFO] install-state source=ahci state=..` and, when
+formatted, `[INFO] store-identity source=ahci ..`. The
+plan is marked `ahci_source` and installed as the
+context plan only when no virtio plan exists.
 
 ## Limits
 
-- Read-only discovery only: the AHCI disk is not
-  mounted, no store writes are possible through AHCI,
-  and consent format over AHCI refuses
-  `class=ahci-readonly`. Mounting/formatting over AHCI
-  is a later increment behind the virtio identity,
-  journal and consent rules.
+- Writes exist only inside the armed data-partition
+  window behind exact consent or a formatted mount;
+  with a virtio plan present the AHCI disk stays
+  discovery-only. NVMe remains read-only.
 - First ATA port of the first controller only; no
   port-multiplier, NCQ, ATAPI or hotplug handling.
 - ABAR accessed through the HHDM mapping proven present
   in the active root; no dedicated UC MMIO window yet.
-- Guest proof `scripts/test_ahci_readonly.py` (q35
-  ich9-ahci + ide-hd GPT+ESP+bootloader disk, ready
-  plan, consent refusal, corrupt twin, byte-identical
-  hash) is not CI-wired; STATUS stays candidate until
-  the manual workflow package lands.
+- Guest proofs `scripts/test_ahci_readonly.py` (ready
+  plan, wrong-suffix refusal, corrupt twin,
+  byte-identical hash) and `scripts/test_ahci_format.py`
+  (consent format window, same-boot mount, reboot
+  identity reuse and note persistence) are not
+  CI-wired; STATUS stays candidate until the manual
+  workflow package lands.

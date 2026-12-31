@@ -174,17 +174,17 @@ pub struct Plan {
     /// GPT is repaired. Packs into existing padding.
     pub recovered: bool,
     /// STO-12 (ADR-145): layout was discovered over
-    /// read-only AHCI sector reads. The AHCI disk is
-    /// never mounted or written in this increment;
-    /// consent format refuses `class=ahci-readonly`.
-    /// Grows `Plan` by 8 bytes (context 11048 ->
-    /// 11056, registered in resource-workspaces).
-    pub ahci_readonly: bool,
+    /// AHCI sector reads. STO-15 (ADR-148): the exact
+    /// consent command may format it through the
+    /// window-checked AHCI write sink and a formatted
+    /// store mounts from it. Grows `Plan` by 8 bytes
+    /// (context 11048 -> 11056, registered).
+    pub ahci_source: bool,
     /// STO-14 (ADR-147): layout was discovered over
     /// read-only NVMe sector reads. The NVMe disk is
     /// never mounted or written in this increment;
     /// consent format refuses `class=nvme-readonly`.
-    /// Packs into the padding beside `ahci_readonly`.
+    /// Packs into the padding beside `ahci_source`.
     pub nvme_readonly: bool,
     pub esp: Option<Partition>,
     /// The single eligible data candidate, when exactly
@@ -427,7 +427,7 @@ impl PlanBuilder {
             identity: digest.0,
             ready: blockers_len == 0,
             recovered: false,
-            ahci_readonly: false,
+            ahci_source: false,
             nvme_readonly: false,
             esp: self.esp,
             data: if self.eligible_data_count == 1 {

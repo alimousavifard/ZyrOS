@@ -1,3 +1,25 @@
+## AHCI consent-gated install format (STO-15, ADR-148, candidate)
+
+The AHCI session now carries bounded single-sector
+WRITE DMA EXT + FLUSH CACHE EXT behind an armed write
+window enforced at the sink (header sectors + store
+slots during the consent format, store slots only once
+mounted; GPT/ESP/reserved never writable, hard write
+budget, latched classified failures). The exact consent
+command on an AHCI plan (installed only with no virtio
+plan) runs the STO-07 journal sequence, provisions the
+STO-09 identity and mounts the store in the same boot;
+later boots mount a formatted AHCI store under the
+STO-08/09 identity rules with boot append and
+note/object writes bounded inside the data partition.
+Wrong suffix, blocked, recovered, formatted and corrupt
+states refuse zero-write; NVMe stays read-only.
+Acceptance after exact-commit CI; guest proof
+`scripts/test_ahci_format.py` (wrong suffix
+byte-identical, consent format window, reboot identity
+reuse and note persistence) CI wiring rides the pending
+manual workflow package.
+
 ## NVMe GPT/ESP/install-plan discovery (STO-14, ADR-147, candidate)
 
 GPT validation (including backup recovery), ESP/FAT

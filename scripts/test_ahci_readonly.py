@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""STO-11/12 (ADR-144/145): AHCI read-only proofs.
+"""STO-11/12 (ADR-144/145): AHCI discovery proofs.
 
 Boots the serial guest on q35 with a GPT+ESP+bootloader
 disk attached to the chipset AHCI controller (ich9-ahci
 + ide-hd) and no virtio-blk store. Asserts the AHCI ok
 record, GPT/ESP/boot/install-plan discovery records
-with `source=ahci` and a ready plan refused
-`class=ahci-readonly`, that the exact consent command
-is refused zero-write, a clean shutdown, and that the
+with `source=ahci` and a ready consent-gated plan
+(STO-15/ADR-148 execution is proven separately in
+test_ahci_format.py), that a wrong consent suffix is
+refused zero-write, a clean shutdown, and that the
 disk image is byte-identical afterwards. A corrupt
 twin (primary and backup GPT headers damaged) asserts
 the classified invalid record; a second boot with no
@@ -21,25 +22,24 @@ import hashlib
 import re
 from pathlib import Path
 
-from test_install_format import SECTOR, SUFFIX, ready_disk
+from test_install_format import SECTOR, SUFFIX, WRONG, ready_disk
 from test_storage_recovery_guest import boot, shutdown
 
 OK = re.compile(
     rb"\[INFO\] ahci class=ok slot=31 function=2 port=\d+ "
     rb"abar=0x[0-9a-f]+ model=.+ capacity_sectors=\d+ "
-    rb"boot=protective-mbr\+gpt reads=\d+ writes=refused")
+    rb"boot=protective-mbr\+gpt reads=\d+ writes=consent-gated")
 
 READY_MARKERS = [
     b"[INFO] GPT source=ahci partitions=2 ",
-    b"store=refused class=ahci-readonly",
+    b"store=refused class=ahci",
     b"[INFO] ESP source=ahci p0 fat32 ",
     b"[INFO] ESP source=ahci boot EFI/BOOT/BOOTX64.EFI ",
     b"pe=ok machine=x86_64 subsystem=efi-app",
     b"[INFO] install-plan source=ahci identity=",
     b"ready=1 confirm=" + SUFFIX.encode(),
-    b"execution=refused class=ahci-readonly store=refused",
-    b"[INFO] install-format result=refused "
-    b"class=ahci-readonly writes=0",
+    b"execution=consent-gated class=ahci store=refused",
+    b"[INFO] install-format result=refused class=consent writes=0",
 ]
 
 
@@ -62,7 +62,7 @@ def run_ahci(build, name, image, commands=()):
             guest.proc.kill()
             guest.proc.wait()
     if hashlib.sha256(disk.read_bytes()).hexdigest() != before:
-        raise SystemExit(f"{name}: AHCI read-only path changed the disk")
+        raise SystemExit(f"{name}: AHCI discovery path changed the disk")
     return log
 
 
@@ -71,7 +71,7 @@ def main():
     image = ready_disk()
     log = run_ahci(
         build, "ahci-gpt", image,
-        commands=[(f"install INSTALL ZYROS {SUFFIX}",
+        commands=[(f"install INSTALL ZYROS {WRONG}",
                    b"install: refused")],
     )
     if not OK.search(log):
@@ -79,8 +79,8 @@ def main():
     for marker in READY_MARKERS:
         if marker not in log:
             raise SystemExit(f"missing AHCI discovery marker {marker!r}")
-    print("ahci gpt disk: discovery ready plan, consent "
-          "refused ahci-readonly, byte-identical")
+    print("ahci gpt disk: discovery ready consent-gated plan, "
+          "wrong suffix refused, byte-identical")
 
     # Corrupt twin: damage primary (LBA 1) and backup
     # (last LBA) GPT header CRCs; discovery must

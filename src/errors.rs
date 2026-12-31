@@ -142,6 +142,8 @@ const PREFIX_RULES: &[(&str, ErrorDomain)] = &[
     ("apic-", ErrorDomain::Device),
     ("device-", ErrorDomain::Device),
     ("virtio-", ErrorDomain::Device),
+    // STO-15 AHCI store mount/boot-append sites.
+    ("ahci-", ErrorDomain::Device),
     // Supervised services and their lifecycle control.
     ("svc-", ErrorDomain::Service),
     ("service-", ErrorDomain::Service),

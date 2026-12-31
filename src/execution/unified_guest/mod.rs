@@ -364,11 +364,33 @@ struct InstallWorkspace {
     store_end_lba: u64,
     /// STO-08 mount scan, off the bootstrap stack.
     scan: crate::storage::MountScan,
-    /// STO-12/14 read-only-discovered plan (AHCI
-    /// first, then NVMe), staged here so the
-    /// production frame does not grow by a by-value
-    /// `Plan` (bootstrap-stack gate).
+    /// STO-12/14 discovered plan (AHCI first, then
+    /// NVMe), staged here so the production frame
+    /// does not grow by a by-value `Plan`
+    /// (bootstrap-stack gate).
     readonly_plan: Option<crate::install::Plan>,
+    /// STO-15: live AHCI session retained when the
+    /// AHCI plan is installed (consent format and/or
+    /// mounted store); `None` otherwise. Off the
+    /// bootstrap stack and outside the by-value
+    /// dispatcher context.
+    ahci_session: Option<crate::drivers::ahci::Session>,
+    /// STO-15: the mounted store is backed by the
+    /// AHCI session above, not virtio-blk.
+    ahci_store: bool,
+    /// STO-15: one AHCI operation submitted through
+    /// the io state machine, executed synchronously
+    /// at poll (payload staged in `sector`).
+    ahci_pending: Option<AhciPending>,
+}
+
+/// STO-15: pending AHCI io operation (see
+/// `InstallWorkspace::ahci_pending`).
+#[derive(Clone, Copy)]
+enum AhciPending {
+    Write { lba: u64 },
+    Flush,
+    Read { lba: u64 },
 }
 static INSTALL_WORKSPACE: SyncCell<InstallWorkspace> =
     SyncCell(UnsafeCell::new(InstallWorkspace {
@@ -379,6 +401,9 @@ static INSTALL_WORKSPACE: SyncCell<InstallWorkspace> =
         store_end_lba: crate::storage::SLOT_COUNT as u64,
         scan: crate::storage::MountScan::new(),
         readonly_plan: None,
+        ahci_session: None,
+        ahci_store: false,
+        ahci_pending: None,
     }));
 fn store_slot_lba(slot: usize) -> u64 {
     let workspace = install_workspace();

@@ -476,9 +476,12 @@ class StorageNodeContractTests(unittest.TestCase):
                        "pub fn commit_append")
         self.assertIn("if !self.writable() || !note_is_valid(note) {",
                       note)
-        # The one boot-append call site sits inside the
-        # writable guard, and the generated flag the node
-        # reports is the same conjunction.
+        # The virtio boot-append call site sits inside
+        # the writable guard, and the generated flag the
+        # node reports is the same conjunction. STO-15
+        # adds the AHCI mounted-store boot append inside
+        # ahci_install_state, guarded by the writable
+        # identity classification there.
         guest = read("src/execution/unified_guest/production.rs")
         self.assertIn(
             "let node_id_generated = store_state.writable() "
@@ -487,7 +490,7 @@ class StorageNodeContractTests(unittest.TestCase):
                        "serial::write_str(\"[RT-STORE-BASE]")
         self.assertIn("boot_record_with_identity", boot)
         self.assertIn("store_append", boot)
-        self.assertEqual(guest.count("boot_record_with_identity"), 1)
+        self.assertEqual(guest.count("boot_record_with_identity"), 2)
 
     def test_recovery_write_refused_eperm_before_quota(self):
         syscall = read("src/execution/unified_guest/syscall.rs")
