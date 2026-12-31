@@ -177,7 +177,8 @@ pub struct Plan {
     /// read-only AHCI sector reads. The AHCI disk is
     /// never mounted or written in this increment;
     /// consent format refuses `class=ahci-readonly`.
-    /// Packs into existing padding.
+    /// Grows `Plan` by 8 bytes (context 11048 ->
+    /// 11056, registered in resource-workspaces).
     pub ahci_readonly: bool,
     pub esp: Option<Partition>,
     /// The single eligible data candidate, when exactly

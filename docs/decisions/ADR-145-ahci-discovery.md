@@ -29,7 +29,8 @@ rides the pending manual workflow package.
    AHCI ok record gains `reads=` (and `read_class=` on
    a latched failure).
 4. The discovered plan is marked `ahci_readonly`
-   (packs into `Plan` padding). It is installed as the
+   (`Plan` grows 8 bytes; dispatcher context
+   11048 -> 11056, registered). It is installed as the
    context plan only when no virtio plan exists, so the
    exact consent command refuses zero-write with
    `class=ahci-readonly` instead of executing or
