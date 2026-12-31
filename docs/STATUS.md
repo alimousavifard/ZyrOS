@@ -1,3 +1,22 @@
+## AHCI GPT/ESP/install-plan discovery (STO-12, ADR-145, candidate)
+
+GPT validation (including backup recovery), ESP/FAT
+inspection, bootloader verification and install-plan
+streaming now run over bounded read-only AHCI sector
+reads through a shared sector-read source; the virtio
+path and demo counters are unchanged. AHCI reads run in
+a started session with a hard read budget, latched
+classified failures (mid-scan failure discards the plan
+fail-closed) and the port stopped on close. Boot
+records mirror the virtio records with `source=ahci`
+and `class=ahci-readonly`; the AHCI disk is never
+mounted or written, and the exact consent command
+refuses zero-write `class=ahci-readonly` when no virtio
+plan exists. Acceptance after exact-commit CI; guest
+proof `scripts/test_ahci_readonly.py` (ready plan,
+consent refusal, corrupt twin, byte-identical) CI
+wiring rides the pending manual workflow package.
+
 ## AHCI read-only data path (STO-11, ADR-144, candidate)
 
 First AHCI function on bus 0: BAR5/ABAR decoded bounded,

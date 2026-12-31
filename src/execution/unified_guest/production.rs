@@ -85,29 +85,60 @@ enum BootOutcome {
     Invalid(crate::fat::FatError),
 }
 
+/// STO-12 (ADR-145): sector-read source for discovery.
+/// The same GPT (incl. backup recovery), ESP/FAT,
+/// bootloader and install-plan streaming code runs over
+/// virtio-blk (unchanged, demo counters untouched) or
+/// over bounded read-only AHCI sector reads. AHCI is
+/// never mounted or written through this abstraction:
+/// it exposes reads only.
+#[cfg(zyros_runtime)]
+enum SectorReader<'a> {
+    Virtio {
+        dev: &'a mut VirtioBlk,
+        queue: &'a mut crate::storage::RequestQueue,
+    },
+    Ahci(&'a mut crate::drivers::ahci::Session),
+}
+
+#[cfg(zyros_runtime)]
+impl SectorReader<'_> {
+    fn capacity_sectors(&self) -> u64 {
+        match self {
+            Self::Virtio { dev, .. } => dev.capacity_sectors,
+            Self::Ahci(session) => session.capacity_sectors(),
+        }
+    }
+
+    fn read(&mut self, lba: u64, sector: &mut [u8; crate::storage::SECTOR_BYTES]) -> bool {
+        match self {
+            Self::Virtio { dev, queue } => store_execute(
+                dev,
+                queue,
+                crate::storage::BlockOp::Read,
+                lba,
+                None,
+                Some(sector),
+            ),
+            Self::Ahci(session) => session.read_sector(lba, sector).is_ok(),
+        }
+    }
+}
+
 #[cfg(zyros_runtime)]
 fn esp_read(
-    dev: &mut VirtioBlk,
-    queue: &mut crate::storage::RequestQueue,
+    reader: &mut SectorReader<'_>,
     lba: u64,
     sector: &mut [u8; crate::storage::SECTOR_BYTES],
 ) -> bool {
-    store_execute(
-        dev,
-        queue,
-        crate::storage::BlockOp::Read,
-        lba,
-        None,
-        Some(sector),
-    )
+    reader.read(lba, sector)
 }
 
 /// Read and classify the FAT entry for `cluster`.
 #[cfg(zyros_runtime)]
 #[inline(never)]
 fn esp_chain_step(
-    dev: &mut VirtioBlk,
-    queue: &mut crate::storage::RequestQueue,
+    reader: &mut SectorReader<'_>,
     esp_first_lba: u64,
     fat: &crate::fat::Fat32,
     cluster: u32,
@@ -115,7 +146,7 @@ fn esp_chain_step(
     sector: &mut [u8; crate::storage::SECTOR_BYTES],
 ) -> Result<crate::fat::ChainStep, crate::fat::FatError> {
     let (fat_sector, entry_offset) = fat.fat_entry_location(cluster);
-    if !esp_read(dev, queue, esp_first_lba + fat_sector, sector) {
+    if !esp_read(reader, esp_first_lba + fat_sector, sector) {
         return Err(crate::fat::FatError::Truncated);
     }
     let raw = u32::from_le_bytes([
@@ -133,8 +164,7 @@ fn esp_chain_step(
 #[cfg(zyros_runtime)]
 #[inline(never)]
 fn esp_lookup(
-    dev: &mut VirtioBlk,
-    queue: &mut crate::storage::RequestQueue,
+    reader: &mut SectorReader<'_>,
     esp_first_lba: u64,
     fat: &crate::fat::Fat32,
     start_cluster: u32,
@@ -156,7 +186,7 @@ fn esp_lookup(
         visited_len += 1;
         let first_sector = esp_first_lba + fat.cluster_sector(cluster);
         for offset in 0..u64::from(fat.cluster_sectors) {
-            if !esp_read(dev, queue, first_sector + offset, sector) {
+            if !esp_read(reader, first_sector + offset, sector) {
                 return Err(crate::fat::FatError::Truncated);
             }
             if let Some(entry) = lookup.feed(sector)? {
@@ -164,8 +194,7 @@ fn esp_lookup(
             }
         }
         match esp_chain_step(
-            dev,
-            queue,
+            reader,
             esp_first_lba,
             fat,
             cluster,
@@ -185,16 +214,14 @@ fn esp_lookup(
 #[cfg(zyros_runtime)]
 #[inline(never)]
 fn inspect_boot_file(
-    dev: &mut VirtioBlk,
-    queue: &mut crate::storage::RequestQueue,
+    reader: &mut SectorReader<'_>,
     esp_first_lba: u64,
     fat: &crate::fat::Fat32,
     sector: &mut [u8; crate::storage::SECTOR_BYTES],
 ) -> BootOutcome {
     let invalid = BootOutcome::Invalid;
     let efi = match esp_lookup(
-        dev,
-        queue,
+        reader,
         esp_first_lba,
         fat,
         fat.root_cluster,
@@ -206,8 +233,7 @@ fn inspect_boot_file(
         Err(error) => return invalid(error),
     };
     let boot = match esp_lookup(
-        dev,
-        queue,
+        reader,
         esp_first_lba,
         fat,
         efi.first_cluster,
@@ -219,8 +245,7 @@ fn inspect_boot_file(
         Err(error) => return invalid(error),
     };
     let file = match esp_lookup(
-        dev,
-        queue,
+        reader,
         esp_first_lba,
         fat,
         boot.first_cluster,
@@ -245,7 +270,7 @@ fn inspect_boot_file(
             if remaining == 0 {
                 break;
             }
-            if !esp_read(dev, queue, first_sector + offset, sector) {
+            if !esp_read(reader, first_sector + offset, sector) {
                 return invalid(crate::fat::FatError::Truncated);
             }
             let take = remaining.min(crate::storage::SECTOR_BYTES as u64) as usize;
@@ -260,7 +285,7 @@ fn inspect_boot_file(
         // No visited set for the file chain: the exact
         // needed-cluster count plus terminal EOC below
         // excludes accepted loops (see fat::BootFilePlan).
-        match esp_chain_step(dev, queue, esp_first_lba, fat, cluster, &[], sector) {
+        match esp_chain_step(reader, esp_first_lba, fat, cluster, &[], sector) {
             Ok(crate::fat::ChainStep::Next(next)) => {
                 if index + 1 == plan.needed_clusters {
                     return invalid(crate::fat::FatError::ChainExtra);
@@ -295,8 +320,7 @@ fn inspect_boot_file(
 #[cfg(zyros_runtime)]
 #[inline(never)]
 fn inspect_esp(
-    dev: &mut VirtioBlk,
-    queue: &mut crate::storage::RequestQueue,
+    reader: &mut SectorReader<'_>,
     gpt: &crate::gpt::Gpt,
     sector: &mut [u8; crate::storage::SECTOR_BYTES],
 ) -> EspOutcome {
@@ -308,14 +332,7 @@ fn inspect_esp(
         error,
     };
     let partition_sectors = esp.last_lba - esp.first_lba + 1;
-    if !store_execute(
-        dev,
-        queue,
-        crate::storage::BlockOp::Read,
-        esp.first_lba,
-        None,
-        Some(sector),
-    ) {
+    if !reader.read(esp.first_lba, sector) {
         return invalid(crate::fat::FatError::Truncated);
     }
     let fat = match crate::fat::parse_bpb(sector, partition_sectors) {
@@ -336,14 +353,7 @@ fn inspect_esp(
         let first_sector = esp.first_lba + fat.cluster_sector(cluster);
         let mut ended = false;
         for offset in 0..u64::from(fat.cluster_sectors) {
-            if !store_execute(
-                dev,
-                queue,
-                crate::storage::BlockOp::Read,
-                first_sector + offset,
-                None,
-                Some(sector),
-            ) {
+            if !reader.read(first_sector + offset, sector) {
                 return invalid(crate::fat::FatError::Truncated);
             }
             match scanner.feed(sector) {
@@ -359,14 +369,7 @@ fn inspect_esp(
             break;
         }
         let (fat_sector, entry_offset) = fat.fat_entry_location(cluster);
-        if !store_execute(
-            dev,
-            queue,
-            crate::storage::BlockOp::Read,
-            esp.first_lba + fat_sector,
-            None,
-            Some(sector),
-        ) {
+        if !reader.read(esp.first_lba + fat_sector, sector) {
             return invalid(crate::fat::FatError::Truncated);
         }
         let raw = u32::from_le_bytes([
@@ -381,7 +384,7 @@ fn inspect_esp(
             Err(error) => return invalid(error),
         }
     }
-    let boot = inspect_boot_file(dev, queue, esp.first_lba, &fat, sector);
+    let boot = inspect_boot_file(reader, esp.first_lba, &fat, sector);
     EspOutcome::Valid {
         partition_index: esp.index,
         cluster_sectors: fat.cluster_sectors,
@@ -401,24 +404,16 @@ fn inspect_esp(
 #[cfg(zyros_runtime)]
 #[inline(never)]
 fn validate_gpt_entries(
-    dev: &mut VirtioBlk,
-    queue: &mut crate::storage::RequestQueue,
+    reader: &mut SectorReader<'_>,
     header: crate::gpt::Header,
     sector: &mut [u8; crate::storage::SECTOR_BYTES],
 ) -> Result<crate::gpt::Gpt, crate::gpt::GptError> {
-    let mut validator = crate::gpt::EntriesValidator::new(header, dev.capacity_sectors);
+    let mut validator = crate::gpt::EntriesValidator::new(header, reader.capacity_sectors());
     install_workspace()
         .builder
-        .reset(dev.capacity_sectors, header.disk_guid);
+        .reset(reader.capacity_sectors(), header.disk_guid);
     for offset in 0..header.entry_array_sectors() {
-        if !store_execute(
-            dev,
-            queue,
-            crate::storage::BlockOp::Read,
-            header.entries_lba + offset,
-            None,
-            Some(sector),
-        ) {
+        if !reader.read(header.entries_lba + offset, sector) {
             return Err(crate::gpt::GptError::Truncated);
         }
         validator.feed_observed(sector, &mut |partition| {
@@ -453,36 +448,269 @@ fn validate_gpt_entries(
 #[cfg(zyros_runtime)]
 #[inline(never)]
 fn recover_backup_gpt(
-    dev: &mut VirtioBlk,
-    queue: &mut crate::storage::RequestQueue,
+    reader: &mut SectorReader<'_>,
     primary: &[u8; crate::storage::SECTOR_BYTES],
     primary_error: crate::gpt::GptError,
     sector: &mut [u8; crate::storage::SECTOR_BYTES],
 ) -> GptOutcome {
     let invalid = GptOutcome::Invalid(primary_error);
-    if dev.capacity_sectors < 3 {
+    if reader.capacity_sectors() < 3 {
         return invalid;
     }
-    if !store_execute(
-        dev,
-        queue,
-        crate::storage::BlockOp::Read,
-        dev.capacity_sectors - 1,
-        None,
-        Some(sector),
-    ) {
+    if !reader.read(reader.capacity_sectors() - 1, sector) {
         return invalid;
     }
-    let header = match crate::gpt::parse_backup_header(sector, dev.capacity_sectors) {
+    let header = match crate::gpt::parse_backup_header(sector, reader.capacity_sectors()) {
         Ok(header) => header,
         Err(_) => return invalid,
     };
-    if crate::gpt::backup_consistent(primary, &header, dev.capacity_sectors).is_err() {
+    if crate::gpt::backup_consistent(primary, &header, reader.capacity_sectors()).is_err() {
         return GptOutcome::Invalid(crate::gpt::GptError::BackupMismatch);
     }
-    match validate_gpt_entries(dev, queue, header, sector) {
+    match validate_gpt_entries(reader, header, sector) {
         Ok(gpt) => GptOutcome::Recovered(gpt, primary_error),
         Err(_) => invalid,
+    }
+}
+
+/// STO-02/10/12: shared partitioned-disk discovery
+/// over any sector-read source: primary GPT, backup
+/// recovery, ESP/FAT + bootloader inspection, and
+/// install-plan streaming into the static builder.
+/// Read failures surface as classed truncations and
+/// the builder is only trusted when this returns a
+/// valid/recovered outcome (fail-closed).
+#[cfg(zyros_runtime)]
+#[inline(never)]
+fn discover_partitioned(
+    reader: &mut SectorReader<'_>,
+    second: &[u8; crate::storage::SECTOR_BYTES],
+    sector: &mut [u8; crate::storage::SECTOR_BYTES],
+) -> (GptOutcome, EspOutcome, bool) {
+    let outcome = match crate::gpt::parse_header(second, reader.capacity_sectors()) {
+        Ok(header) => match validate_gpt_entries(reader, header, sector) {
+            Ok(gpt) => GptOutcome::Valid(gpt),
+            Err(error) => recover_backup_gpt(reader, second, error, sector),
+        },
+        Err(error) => recover_backup_gpt(reader, second, error, sector),
+    };
+    let plan_builder_ready = matches!(outcome, GptOutcome::Valid(_) | GptOutcome::Recovered(_, _));
+    let esp_outcome = match &outcome {
+        GptOutcome::Valid(gpt) | GptOutcome::Recovered(gpt, _) => inspect_esp(reader, gpt, sector),
+        _ => EspOutcome::None,
+    };
+    (outcome, esp_outcome, plan_builder_ready)
+}
+
+/// STO-12 (ADR-145): finish an install plan from a
+/// discovery outcome, shared by virtio and AHCI. The
+/// builder streamed during discovery is consumed here.
+#[cfg(zyros_runtime)]
+#[inline(never)]
+fn finish_install_plan(
+    gpt_outcome: &GptOutcome,
+    esp_outcome: &EspOutcome,
+    plan_builder_ready: bool,
+) -> Option<crate::install::Plan> {
+    match (gpt_outcome, plan_builder_ready) {
+        (GptOutcome::Valid(gpt), true) | (GptOutcome::Recovered(gpt, _), true) => {
+            let boot = match esp_outcome {
+                EspOutcome::Valid {
+                    boot: BootOutcome::Valid { size, digest, .. },
+                    ..
+                } => crate::install::Boot {
+                    fat_ok: true,
+                    verified: true,
+                    size: *size,
+                    digest: *digest,
+                },
+                EspOutcome::Valid { .. } => crate::install::Boot {
+                    fat_ok: true,
+                    ..crate::install::Boot::UNVERIFIED
+                },
+                _ => crate::install::Boot::UNVERIFIED,
+            };
+            let mut plan = install_workspace().builder.finish(Some(gpt.count), &boot);
+            // STO-10: recovered layouts may mount an
+            // existing formatted store but never format.
+            plan.recovered = matches!(gpt_outcome, GptOutcome::Recovered(_, _));
+            Some(plan)
+        }
+        _ => None,
+    }
+}
+
+/// STO-12 (ADR-145): GPT/ESP/install-plan discovery
+/// over read-only AHCI sector reads. Returns the
+/// sector-0/1 boot classification plus the plan (when
+/// discovery validated) marked `ahci_readonly`; the
+/// disk is never mounted or written. A latched read
+/// failure mid-scan discards the plan fail-closed.
+#[cfg(zyros_runtime)]
+#[inline(never)]
+fn ahci_discovery(
+    session: &mut crate::drivers::ahci::Session,
+    sector: &mut [u8; crate::storage::SECTOR_BYTES],
+) -> Result<(&'static str, Option<crate::install::Plan>), crate::drivers::ahci::AhciClass> {
+    let mut first = [0u8; crate::storage::SECTOR_BYTES];
+    let mut second = [0u8; crate::storage::SECTOR_BYTES];
+    session.read_sector(0, &mut first)?;
+    session.read_sector(1, &mut second)?;
+    let (protective, mbr) = crate::drivers::ahci::sector0_flags(&first);
+    let boot_class = crate::drivers::ahci::classify_flags(protective, mbr, &second);
+    if !protective {
+        return Ok((boot_class, None));
+    }
+    let mut reader = SectorReader::Ahci(session);
+    let (gpt_outcome, esp_outcome, plan_builder_ready) =
+        discover_partitioned(&mut reader, &second, sector);
+    let plan =
+        finish_install_plan(&gpt_outcome, &esp_outcome, plan_builder_ready).map(|mut plan| {
+            plan.ahci_readonly = true;
+            plan
+        });
+    print_ahci_discovery(&gpt_outcome, &esp_outcome, plan);
+    Ok((boot_class, plan))
+}
+
+/// STO-12: bounded AHCI discovery records, mirroring
+/// the virtio GPT/ESP/install-plan records with
+/// `source=ahci` and the read-only refusal class.
+#[cfg(zyros_runtime)]
+#[inline(never)]
+fn print_ahci_discovery(
+    gpt_outcome: &GptOutcome,
+    esp_outcome: &EspOutcome,
+    plan: Option<crate::install::Plan>,
+) {
+    match gpt_outcome {
+        GptOutcome::NotGpt => {}
+        GptOutcome::Valid(gpt) | GptOutcome::Recovered(gpt, _) => {
+            serial::write_str("[INFO] GPT source=ahci partitions=");
+            serial::write_dec_u64(u64::from(gpt.count));
+            for partition in gpt.reported[..gpt.reported_len].iter().flatten() {
+                serial::write_str(" p");
+                serial::write_dec_u64(u64::from(partition.index));
+                serial::write_str("=");
+                serial::write_str(partition.class.as_str());
+                serial::write_str(":");
+                serial::write_dec_u64(partition.first_lba);
+                serial::write_str("-");
+                serial::write_dec_u64(partition.last_lba);
+            }
+            if let GptOutcome::Recovered(_, primary_error) = gpt_outcome {
+                serial::write_str(" gpt=backup-recovered class=");
+                serial::write_str(primary_error.as_str());
+            }
+            serial::write_str(" store=refused class=ahci-readonly\r\n");
+        }
+        GptOutcome::Invalid(error) => {
+            serial::write_str("[INFO] GPT source=ahci invalid class=");
+            serial::write_str(error.as_str());
+            serial::write_str(" store=refused class=ahci-readonly\r\n");
+        }
+    }
+    match esp_outcome {
+        EspOutcome::None => {}
+        EspOutcome::Valid {
+            partition_index,
+            cluster_sectors,
+            report,
+            boot,
+        } => {
+            serial::write_str("[INFO] ESP source=ahci p");
+            serial::write_dec_u64(u64::from(*partition_index));
+            serial::write_str(" fat32 cluster_sectors=");
+            serial::write_dec_u64(u64::from(*cluster_sectors));
+            serial::write_str(" root_entries=");
+            serial::write_dec_u64(u64::from(report.entries));
+            serial::write_str(" dirs=");
+            serial::write_dec_u64(u64::from(report.dirs));
+            serial::write_str(" lfn=");
+            serial::write_dec_u64(u64::from(report.lfn_entries));
+            if report.truncated {
+                serial::write_str(" truncated=1");
+            }
+            for entry in &report.reported[..report.reported_len] {
+                serial::write_str(" ");
+                serial::write_bytes(&entry.name[..entry.name_len as usize]);
+                serial::write_str(if entry.is_dir { ":dir:" } else { ":file:" });
+                serial::write_dec_u64(u64::from(entry.size));
+            }
+            serial::write_str(" store=refused class=ahci-readonly\r\n");
+            match boot {
+                BootOutcome::Valid { size, digest, pe } => {
+                    serial::write_str("[INFO] ESP source=ahci boot EFI/BOOT/BOOTX64.EFI size=");
+                    serial::write_dec_u64(u64::from(*size));
+                    serial::write_str(" fnv1a64=");
+                    serial::write_hex_u64(*digest);
+                    serial::write_str(" pe=ok machine=x86_64 subsystem=efi-app sections=");
+                    serial::write_dec_u64(u64::from(pe.sections));
+                    serial::write_str(" store=refused class=ahci-readonly\r\n");
+                }
+                BootOutcome::Invalid(error) => {
+                    serial::write_str("[INFO] ESP source=ahci boot invalid class=");
+                    serial::write_str(error.as_str());
+                    serial::write_str(" store=refused class=ahci-readonly\r\n");
+                }
+            }
+        }
+        EspOutcome::Invalid {
+            partition_index,
+            error,
+        } => {
+            serial::write_str("[INFO] ESP source=ahci p");
+            serial::write_dec_u64(u64::from(*partition_index));
+            serial::write_str(" invalid class=");
+            serial::write_str(error.as_str());
+            serial::write_str(" store=refused class=ahci-readonly\r\n");
+        }
+    }
+    if let Some(plan) = plan {
+        serial::write_str("[INFO] install-plan source=ahci identity=");
+        serial::write_hex_u64(plan.identity);
+        serial::write_str(" partitions=");
+        serial::write_dec_u64(u64::from(plan.partition_count));
+        serial::write_str(" reserved=");
+        serial::write_dec_u64(u64::from(plan.reserved_count));
+        serial::write_str(" esp=");
+        match plan.esp {
+            Some(esp) => {
+                serial::write_str("p");
+                serial::write_dec_u64(u64::from(esp.index));
+                serial::write_str(":");
+                serial::write_dec_u64(esp.size_sectors());
+            }
+            None => serial::write_str("none"),
+        }
+        serial::write_str(" data=");
+        match plan.data {
+            Some(data) => {
+                serial::write_str("p");
+                serial::write_dec_u64(u64::from(data.index));
+                serial::write_str(":");
+                serial::write_dec_u64(data.size_sectors());
+            }
+            None => serial::write_str("none"),
+        }
+        if plan.ready {
+            serial::write_str(" ready=1 confirm=");
+            serial::write_bytes(&crate::install::confirmation_suffix(plan.identity));
+        } else {
+            serial::write_str(" ready=0 blockers=");
+            for (index, blocker) in plan.blockers[..plan.blockers_len]
+                .iter()
+                .flatten()
+                .enumerate()
+            {
+                if index > 0 {
+                    serial::write_str(",");
+                }
+                serial::write_str(blocker.as_str());
+            }
+            serial::write_str(" confirm=none");
+        }
+        serial::write_str(" execution=refused class=ahci-readonly store=refused\r\n");
     }
 }
 
@@ -531,21 +759,9 @@ fn mount_store(
     // back to the backup GPT, read-only; a valid
     // primary takes no extra reads.
     if &first[0..8] != crate::storage::RECORD_MAGIC && crate::gpt::protective_mbr(&first) {
-        let outcome = match crate::gpt::parse_header(&second, dev.capacity_sectors) {
-            Ok(header) => match validate_gpt_entries(dev, queue, header, &mut sector) {
-                Ok(gpt) => GptOutcome::Valid(gpt),
-                Err(error) => recover_backup_gpt(dev, queue, &second, error, &mut sector),
-            },
-            Err(error) => recover_backup_gpt(dev, queue, &second, error, &mut sector),
-        };
-        let plan_builder_ready =
-            matches!(outcome, GptOutcome::Valid(_) | GptOutcome::Recovered(_, _));
-        let esp_outcome = match &outcome {
-            GptOutcome::Valid(gpt) | GptOutcome::Recovered(gpt, _) => {
-                inspect_esp(dev, queue, gpt, &mut sector)
-            }
-            _ => EspOutcome::None,
-        };
+        let mut reader = SectorReader::Virtio { dev, queue };
+        let (outcome, esp_outcome, plan_builder_ready) =
+            discover_partitioned(&mut reader, &second, &mut sector);
         return (
             crate::storage::StoreState::partitioned(),
             0,
@@ -1020,32 +1236,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     // builder streamed during mount plus the STO-03/04
     // boot facts. STO-07: execution exists only behind
     // the explicit operator consent command.
-    let install_plan = match (&gpt_outcome, plan_builder_ready) {
-        (GptOutcome::Valid(gpt), true) | (GptOutcome::Recovered(gpt, _), true) => {
-            let boot = match &esp_outcome {
-                EspOutcome::Valid {
-                    boot: BootOutcome::Valid { size, digest, .. },
-                    ..
-                } => crate::install::Boot {
-                    fat_ok: true,
-                    verified: true,
-                    size: *size,
-                    digest: *digest,
-                },
-                EspOutcome::Valid { .. } => crate::install::Boot {
-                    fat_ok: true,
-                    ..crate::install::Boot::UNVERIFIED
-                },
-                _ => crate::install::Boot::UNVERIFIED,
-            };
-            let mut plan = install_workspace().builder.finish(Some(gpt.count), &boot);
-            // STO-10: recovered layouts may mount an
-            // existing formatted store but never format.
-            plan.recovered = matches!(gpt_outcome, GptOutcome::Recovered(_, _));
-            Some(plan)
-        }
-        _ => None,
-    };
+    let install_plan = finish_install_plan(&gpt_outcome, &esp_outcome, plan_builder_ready);
     // STO-07 (ADR-140): read-only journal classification
     // for a ready plan. Boot never writes: intent and
     // corrupt states are reported, and only the exact
@@ -1544,12 +1735,15 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     serial::write_str(" transitions=0 tick=0\r\n");
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_NET_BASE\r\n");
 
-    // STO-11 (ADR-144): AHCI read-only probe. Discovery
-    // is config/MMIO reads only; a DMA frame is claimed
-    // (and retained) only when an ATA disk port exists,
-    // so diskless boots keep exact Buddy accounting.
-    // IDENTIFY + sector 0/1 classification, port stopped
-    // afterwards, no write command exists in the driver.
+    // STO-11/12 (ADR-144/145): AHCI read-only probe +
+    // GPT/ESP/install-plan discovery over bounded AHCI
+    // sector reads. Discovery is config/MMIO reads
+    // only; a DMA frame is claimed (and retained) only
+    // when an ATA disk port exists, so diskless boots
+    // keep exact Buddy accounting. The AHCI disk is
+    // never mounted or written; its plan is kept only
+    // so the consent command can refuse it classed
+    // (`ahci-readonly`) when no virtio plan exists.
     {
         use crate::drivers::ahci::{self, AhciClass};
         let mapped = |abar: u64| {
@@ -1567,35 +1761,60 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                     Ok(Some(allocation)) if allocation.frame_count() == 1 => {
                         let dma = DeviceDma::new([allocation]);
                         let dma_phys = dma.address(0);
-                        let outcome = ahci::identify_and_classify(
+                        let opened = ahci::Session::open(
                             hhdm_offset,
                             &controller,
                             dma_phys,
                             &mut install_workspace().sector,
                         );
                         dma.retain_until_reset();
-                        match outcome {
-                            Ok((identify, boot_class)) => {
-                                serial::write_str("[INFO] ahci class=ok slot=");
-                                serial::write_dec_u64(u64::from(controller.slot));
-                                serial::write_str(" function=");
-                                serial::write_dec_u64(u64::from(controller.function));
-                                serial::write_str(" port=");
-                                serial::write_dec_u64(u64::from(controller.port));
-                                serial::write_str(" abar=");
-                                serial::write_hex_u64(controller.abar);
-                                serial::write_str(" model=");
-                                let model = &identify.model;
-                                let end = model
-                                    .iter()
-                                    .rposition(|byte| *byte != b' ')
-                                    .map_or(0, |index| index + 1);
-                                serial::write_bytes(&model[..end]);
-                                serial::write_str(" capacity_sectors=");
-                                serial::write_dec_u64(identify.capacity_sectors);
-                                serial::write_str(" boot=");
-                                serial::write_str(boot_class);
-                                serial::write_str(" writes=refused\r\n");
+                        match opened {
+                            Ok((mut session, identify)) => {
+                                let outcome =
+                                    ahci_discovery(&mut session, &mut install_workspace().sector);
+                                let reads = session.reads();
+                                let failure = session.failure();
+                                session.close();
+                                match outcome {
+                                    Ok((boot_class, plan)) => {
+                                        install_workspace().ahci_plan = plan;
+                                        serial::write_str("[INFO] ahci class=ok slot=");
+                                        serial::write_dec_u64(u64::from(controller.slot));
+                                        serial::write_str(" function=");
+                                        serial::write_dec_u64(u64::from(controller.function));
+                                        serial::write_str(" port=");
+                                        serial::write_dec_u64(u64::from(controller.port));
+                                        serial::write_str(" abar=");
+                                        serial::write_hex_u64(controller.abar);
+                                        serial::write_str(" model=");
+                                        let model = &identify.model;
+                                        let end = model
+                                            .iter()
+                                            .rposition(|byte| *byte != b' ')
+                                            .map_or(0, |index| index + 1);
+                                        serial::write_bytes(&model[..end]);
+                                        serial::write_str(" capacity_sectors=");
+                                        serial::write_dec_u64(identify.capacity_sectors);
+                                        serial::write_str(" boot=");
+                                        serial::write_str(boot_class);
+                                        serial::write_str(" reads=");
+                                        serial::write_dec_u64(u64::from(reads));
+                                        if let Some(class) = failure {
+                                            serial::write_str(" read_class=");
+                                            serial::write_str(class.as_str());
+                                        }
+                                        serial::write_str(" writes=refused\r\n");
+                                    }
+                                    Err(class) => {
+                                        serial::write_str("[INFO] ahci class=");
+                                        serial::write_str(class.as_str());
+                                        serial::write_str(" port=");
+                                        serial::write_dec_u64(u64::from(controller.port));
+                                        serial::write_str(" reads=");
+                                        serial::write_dec_u64(u64::from(reads));
+                                        serial::write_str(" writes=refused\r\n");
+                                    }
+                                }
                             }
                             Err(class) => {
                                 serial::write_str("[INFO] ahci class=");
@@ -1706,7 +1925,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             io_tracker: crate::unified::IoTracker::new(),
             phase: crate::unified::PhaseTracker::new(),
             store: store_state,
-            install_plan,
+            install_plan: install_plan.or(install_workspace().ahci_plan),
             install_state,
             install_attempts: 0,
             io: None,

@@ -173,6 +173,13 @@ pub struct Plan {
     /// format execution is refused until the primary
     /// GPT is repaired. Packs into existing padding.
     pub recovered: bool,
+    /// STO-12 (ADR-145): layout was discovered over
+    /// read-only AHCI sector reads. The AHCI disk is
+    /// never mounted or written in this increment;
+    /// consent format refuses `class=ahci-readonly`.
+    /// Grows `Plan` by 8 bytes (context 11048 ->
+    /// 11056, registered in resource-workspaces).
+    pub ahci_readonly: bool,
     pub esp: Option<Partition>,
     /// The single eligible data candidate, when exactly
     /// one exists.
@@ -414,6 +421,7 @@ impl PlanBuilder {
             identity: digest.0,
             ready: blockers_len == 0,
             recovered: false,
+            ahci_readonly: false,
             esp: self.esp,
             data: if self.eligible_data_count == 1 {
                 self.data

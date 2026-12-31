@@ -8,6 +8,10 @@
 //! stopped again before returning. Pure decode helpers
 //! are host-tested; the MMIO/DMA sequence is the guest
 //! proof's job.
+//! STO-12 (ADR-145): the port stays started inside a
+//! `Session` so the existing GPT/ESP/install-plan
+//! discovery can stream bounded single-sector reads
+//! over AHCI; still no write command, never mounted.
 
 use super::pci::{pci_read, pci_write};
 
@@ -33,6 +37,9 @@ pub(crate) enum AhciClass {
     BadIdentify,
     UnsupportedSectorSize,
     ReadFailed,
+    /// STO-12: discovery read budget exhausted; the
+    /// accumulated plan is discarded fail-closed.
+    ReadBudget,
     Ok,
 }
 
@@ -50,6 +57,7 @@ impl AhciClass {
             Self::BadIdentify => "bad-identify",
             Self::UnsupportedSectorSize => "unsupported-sector-size",
             Self::ReadFailed => "read-failed",
+            Self::ReadBudget => "read-budget",
             Self::Ok => "ok",
         }
     }
@@ -384,37 +392,120 @@ fn issue_read(
     Ok(())
 }
 
-/// IDENTIFY + sector 0/1 classification on the discovered
-/// port. `dma_phys` is one claimed retained frame;
-/// `sector` is caller scratch off the bootstrap stack.
-/// The port is stopped before returning in all paths
-/// after setup. No write command exists in this module.
-#[inline(never)]
-pub(crate) fn identify_and_classify(
+/// STO-12 (ADR-145): hard cap on discovery reads in
+/// one session. The model bounds already cap GPT
+/// entries (32 sectors), ESP chains (64 clusters) and
+/// the boot file (16 MiB = 32768 sectors plus chain
+/// steps); this budget sits above that worst case and
+/// turns any runaway into a classed fail-closed stop.
+pub(crate) const MAX_DISCOVERY_READS: u32 = 40_000;
+
+/// STO-12: started read-only AHCI session. The port is
+/// programmed once, IDENTIFY runs at open, then bounded
+/// single-sector READ DMA EXT reads stream discovery.
+/// The first failure is latched: later reads refuse
+/// without touching the device, so a mid-scan failure
+/// discards the accumulated plan. `close` stops the
+/// port. No write command exists in this module.
+pub(crate) struct Session {
     hhdm: u64,
-    controller: &Controller,
+    controller: Controller,
     dma_phys: u64,
-    sector: &mut [u8; 512],
-) -> Result<(Identify, &'static str), AhciClass> {
-    let cap = mmio_read(hhdm, controller.abar);
-    if dma_phys >> 32 != 0 && cap & (1 << 31) == 0 {
-        return Err(AhciClass::BadBar); // no 64-bit DMA support
-    }
-    let base = port_base(controller);
-    if !stop_port(hhdm, base) {
-        return Err(AhciClass::BusyTimeout);
-    }
-    let result = start_and_run(hhdm, controller, dma_phys, sector);
-    let _ = stop_port(hhdm, base);
-    result
+    capacity_sectors: u64,
+    reads: u32,
+    failure: Option<AhciClass>,
 }
 
-fn start_and_run(
-    hhdm: u64,
-    controller: &Controller,
-    dma_phys: u64,
-    sector: &mut [u8; 512],
-) -> Result<(Identify, &'static str), AhciClass> {
+impl Session {
+    #[inline(never)]
+    pub(crate) fn open(
+        hhdm: u64,
+        controller: &Controller,
+        dma_phys: u64,
+        sector: &mut [u8; 512],
+    ) -> Result<(Self, Identify), AhciClass> {
+        let cap = mmio_read(hhdm, controller.abar);
+        if dma_phys >> 32 != 0 && cap & (1 << 31) == 0 {
+            return Err(AhciClass::BadBar); // no 64-bit DMA support
+        }
+        let base = port_base(controller);
+        if !stop_port(hhdm, base) {
+            return Err(AhciClass::BusyTimeout);
+        }
+        let started = start_port(hhdm, controller, dma_phys)
+            .and_then(|()| issue_read(hhdm, controller, dma_phys, 0xec, 0, sector))
+            .and_then(|()| parse_identify(sector))
+            .and_then(|identify| {
+                if identify.lba48 {
+                    Ok(identify)
+                } else {
+                    Err(AhciClass::BadIdentify)
+                }
+            });
+        match started {
+            Ok(identify) => Ok((
+                Self {
+                    hhdm,
+                    controller: *controller,
+                    dma_phys,
+                    capacity_sectors: identify.capacity_sectors,
+                    reads: 0,
+                    failure: None,
+                },
+                identify,
+            )),
+            Err(class) => {
+                let _ = stop_port(hhdm, base);
+                Err(class)
+            }
+        }
+    }
+
+    pub(crate) fn capacity_sectors(&self) -> u64 {
+        self.capacity_sectors
+    }
+
+    pub(crate) fn reads(&self) -> u32 {
+        self.reads
+    }
+
+    pub(crate) fn failure(&self) -> Option<AhciClass> {
+        self.failure
+    }
+
+    /// One bounded sector read. Out-of-capacity LBAs
+    /// and budget exhaustion classify without issuing a
+    /// command; device errors latch as `read-failed`
+    /// with the precise class kept in `failure`.
+    pub(crate) fn read_sector(&mut self, lba: u64, out: &mut [u8; 512]) -> Result<(), AhciClass> {
+        if let Some(class) = self.failure {
+            return Err(class);
+        }
+        let result = if lba >= self.capacity_sectors {
+            Err(AhciClass::ReadFailed)
+        } else if self.reads >= MAX_DISCOVERY_READS {
+            Err(AhciClass::ReadBudget)
+        } else {
+            self.reads += 1;
+            issue_read(self.hhdm, &self.controller, self.dma_phys, 0x25, lba, out).map_err(
+                |class| match class {
+                    AhciClass::BusyTimeout | AhciClass::CommandTimeout => class,
+                    _ => AhciClass::ReadFailed,
+                },
+            )
+        };
+        if let Err(class) = result {
+            self.failure = Some(class);
+        }
+        result
+    }
+
+    pub(crate) fn close(self) {
+        let _ = stop_port(self.hhdm, port_base(&self.controller));
+    }
+}
+
+fn start_port(hhdm: u64, controller: &Controller, dma_phys: u64) -> Result<(), AhciClass> {
     let base = port_base(controller);
     // Register map: PxCLB 0x00, PxCLBU 0x04, PxFB 0x08,
     // PxFBU 0x0c, PxIS 0x10, PxIE 0x14, PxCMD 0x18.
@@ -431,15 +522,7 @@ fn start_and_run(
     }
     let cmd = mmio_read(hhdm, base + 0x18);
     mmio_write(hhdm, base + 0x18, cmd | 1); // ST
-    issue_read(hhdm, controller, dma_phys, 0xec, 0, sector)?;
-    let identify = parse_identify(sector)?;
-    if !identify.lba48 {
-        return Err(AhciClass::BadIdentify);
-    }
-    issue_read(hhdm, controller, dma_phys, 0x25, 0, sector).map_err(|_| AhciClass::ReadFailed)?;
-    let (protective, mbr) = sector0_flags(sector);
-    issue_read(hhdm, controller, dma_phys, 0x25, 1, sector).map_err(|_| AhciClass::ReadFailed)?;
-    Ok((identify, classify_flags(protective, mbr, sector)))
+    Ok(())
 }
 
 #[cfg(test)]
