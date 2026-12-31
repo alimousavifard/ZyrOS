@@ -580,11 +580,10 @@ fn stage_big_chunk(append: &PendingAppend, index: usize) {
     sector[18..20].copy_from_slice(&(len as u16).to_le_bytes());
     sector[20..22].copy_from_slice(&(descriptor.total_len as u16).to_le_bytes());
     for offset in 0..len {
-        sector[crate::storage::CHUNK_HEADER_BYTES + offset] =
-            crate::storage::big_pattern_byte(
-                descriptor.name[0],
-                index * crate::storage::CHUNK_DATA_BYTES + offset,
-            );
+        sector[crate::storage::CHUNK_HEADER_BYTES + offset] = crate::storage::big_pattern_byte(
+            descriptor.name[0],
+            index * crate::storage::CHUNK_DATA_BYTES + offset,
+        );
     }
     let crc = crate::storage::crc32_update(0, sector);
     sector[28..32].copy_from_slice(&crc.to_le_bytes());
