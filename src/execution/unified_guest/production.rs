@@ -89,9 +89,9 @@ enum BootOutcome {
 /// The same GPT (incl. backup recovery), ESP/FAT,
 /// bootloader and install-plan streaming code runs over
 /// virtio-blk (unchanged, demo counters untouched) or
-/// over bounded read-only AHCI sector reads. AHCI is
-/// never mounted or written through this abstraction:
-/// it exposes reads only.
+/// over bounded read-only AHCI (STO-12) or NVMe
+/// (STO-14) sector reads. Neither disk is ever mounted
+/// or written through this abstraction: reads only.
 #[cfg(zyros_runtime)]
 enum SectorReader<'a> {
     Virtio {
@@ -99,6 +99,7 @@ enum SectorReader<'a> {
         queue: &'a mut crate::storage::RequestQueue,
     },
     Ahci(&'a mut crate::drivers::ahci::Session),
+    Nvme(&'a mut crate::drivers::nvme::Session),
 }
 
 #[cfg(zyros_runtime)]
@@ -107,6 +108,7 @@ impl SectorReader<'_> {
         match self {
             Self::Virtio { dev, .. } => dev.capacity_sectors,
             Self::Ahci(session) => session.capacity_sectors(),
+            Self::Nvme(session) => session.capacity_sectors(),
         }
     }
 
@@ -121,6 +123,7 @@ impl SectorReader<'_> {
                 Some(sector),
             ),
             Self::Ahci(session) => session.read_sector(lba, sector).is_ok(),
+            Self::Nvme(session) => session.read_sector(lba, sector).is_ok(),
         }
     }
 }
@@ -540,12 +543,14 @@ fn finish_install_plan(
     }
 }
 
-/// STO-12 (ADR-145): GPT/ESP/install-plan discovery
-/// over read-only AHCI sector reads. Returns the
-/// sector-0/1 boot classification plus the plan (when
-/// discovery validated) marked `ahci_readonly`; the
-/// disk is never mounted or written. A latched read
-/// failure mid-scan discards the plan fail-closed.
+/// STO-12/14 (ADR-145/147): GPT/ESP/install-plan
+/// discovery over read-only AHCI or NVMe sector
+/// reads. Returns the sector-0/1 boot classification
+/// plus the plan (when discovery validated) marked
+/// with the matching read-only flag; the disk is
+/// never mounted or written. A latched read failure
+/// mid-scan discards the plan fail-closed (the
+/// builder is only trusted on a valid outcome).
 #[cfg(zyros_runtime)]
 #[inline(never)]
 fn ahci_discovery(
@@ -562,23 +567,64 @@ fn ahci_discovery(
         return Ok((boot_class, None));
     }
     let mut reader = SectorReader::Ahci(session);
-    let (gpt_outcome, esp_outcome, plan_builder_ready) =
-        discover_partitioned(&mut reader, &second, sector);
-    let plan =
-        finish_install_plan(&gpt_outcome, &esp_outcome, plan_builder_ready).map(|mut plan| {
+    let plan = readonly_discovery(&mut reader, &second, sector, "ahci", "ahci-readonly").map(
+        |mut plan| {
             plan.ahci_readonly = true;
             plan
-        });
-    print_ahci_discovery(&gpt_outcome, &esp_outcome, plan);
+        },
+    );
     Ok((boot_class, plan))
 }
 
-/// STO-12: bounded AHCI discovery records, mirroring
-/// the virtio GPT/ESP/install-plan records with
-/// `source=ahci` and the read-only refusal class.
 #[cfg(zyros_runtime)]
 #[inline(never)]
-fn print_ahci_discovery(
+fn nvme_discovery(
+    session: &mut crate::drivers::nvme::Session,
+    sector: &mut [u8; crate::storage::SECTOR_BYTES],
+) -> Result<(&'static str, Option<crate::install::Plan>), crate::drivers::nvme::NvmeClass> {
+    let mut first = [0u8; crate::storage::SECTOR_BYTES];
+    let mut second = [0u8; crate::storage::SECTOR_BYTES];
+    session.read_sector(0, &mut first)?;
+    session.read_sector(1, &mut second)?;
+    let (protective, mbr) = crate::drivers::ahci::sector0_flags(&first);
+    let boot_class = crate::drivers::ahci::classify_flags(protective, mbr, &second);
+    if !protective {
+        return Ok((boot_class, None));
+    }
+    let mut reader = SectorReader::Nvme(session);
+    let plan = readonly_discovery(&mut reader, &second, sector, "nvme", "nvme-readonly").map(
+        |mut plan| {
+            plan.nvme_readonly = true;
+            plan
+        },
+    );
+    Ok((boot_class, plan))
+}
+
+#[cfg(zyros_runtime)]
+#[inline(never)]
+fn readonly_discovery(
+    reader: &mut SectorReader<'_>,
+    second: &[u8; crate::storage::SECTOR_BYTES],
+    sector: &mut [u8; crate::storage::SECTOR_BYTES],
+    source: &str,
+    class: &str,
+) -> Option<crate::install::Plan> {
+    let (gpt_outcome, esp_outcome, plan_builder_ready) =
+        discover_partitioned(reader, second, sector);
+    let plan = finish_install_plan(&gpt_outcome, &esp_outcome, plan_builder_ready);
+    print_readonly_discovery(source, class, &gpt_outcome, &esp_outcome, plan);
+    plan
+}
+
+/// STO-12/14: bounded read-only discovery records,
+/// mirroring the virtio GPT/ESP/install-plan records
+/// with the source name and read-only refusal class.
+#[cfg(zyros_runtime)]
+#[inline(never)]
+fn print_readonly_discovery(
+    source: &str,
+    class: &str,
     gpt_outcome: &GptOutcome,
     esp_outcome: &EspOutcome,
     plan: Option<crate::install::Plan>,
@@ -586,7 +632,9 @@ fn print_ahci_discovery(
     match gpt_outcome {
         GptOutcome::NotGpt => {}
         GptOutcome::Valid(gpt) | GptOutcome::Recovered(gpt, _) => {
-            serial::write_str("[INFO] GPT source=ahci partitions=");
+            serial::write_str("[INFO] GPT source=");
+            serial::write_str(source);
+            serial::write_str(" partitions=");
             serial::write_dec_u64(u64::from(gpt.count));
             for partition in gpt.reported[..gpt.reported_len].iter().flatten() {
                 serial::write_str(" p");
@@ -602,12 +650,18 @@ fn print_ahci_discovery(
                 serial::write_str(" gpt=backup-recovered class=");
                 serial::write_str(primary_error.as_str());
             }
-            serial::write_str(" store=refused class=ahci-readonly\r\n");
+            serial::write_str(" store=refused class=");
+            serial::write_str(class);
+            serial::write_str("\r\n");
         }
         GptOutcome::Invalid(error) => {
-            serial::write_str("[INFO] GPT source=ahci invalid class=");
+            serial::write_str("[INFO] GPT source=");
+            serial::write_str(source);
+            serial::write_str(" invalid class=");
             serial::write_str(error.as_str());
-            serial::write_str(" store=refused class=ahci-readonly\r\n");
+            serial::write_str(" store=refused class=");
+            serial::write_str(class);
+            serial::write_str("\r\n");
         }
     }
     match esp_outcome {
@@ -618,7 +672,9 @@ fn print_ahci_discovery(
             report,
             boot,
         } => {
-            serial::write_str("[INFO] ESP source=ahci p");
+            serial::write_str("[INFO] ESP source=");
+            serial::write_str(source);
+            serial::write_str(" p");
             serial::write_dec_u64(u64::from(*partition_index));
             serial::write_str(" fat32 cluster_sectors=");
             serial::write_dec_u64(u64::from(*cluster_sectors));
@@ -637,21 +693,31 @@ fn print_ahci_discovery(
                 serial::write_str(if entry.is_dir { ":dir:" } else { ":file:" });
                 serial::write_dec_u64(u64::from(entry.size));
             }
-            serial::write_str(" store=refused class=ahci-readonly\r\n");
+            serial::write_str(" store=refused class=");
+            serial::write_str(class);
+            serial::write_str("\r\n");
             match boot {
                 BootOutcome::Valid { size, digest, pe } => {
-                    serial::write_str("[INFO] ESP source=ahci boot EFI/BOOT/BOOTX64.EFI size=");
+                    serial::write_str("[INFO] ESP source=");
+                    serial::write_str(source);
+                    serial::write_str(" boot EFI/BOOT/BOOTX64.EFI size=");
                     serial::write_dec_u64(u64::from(*size));
                     serial::write_str(" fnv1a64=");
                     serial::write_hex_u64(*digest);
                     serial::write_str(" pe=ok machine=x86_64 subsystem=efi-app sections=");
                     serial::write_dec_u64(u64::from(pe.sections));
-                    serial::write_str(" store=refused class=ahci-readonly\r\n");
+                    serial::write_str(" store=refused class=");
+                    serial::write_str(class);
+                    serial::write_str("\r\n");
                 }
                 BootOutcome::Invalid(error) => {
-                    serial::write_str("[INFO] ESP source=ahci boot invalid class=");
+                    serial::write_str("[INFO] ESP source=");
+                    serial::write_str(source);
+                    serial::write_str(" boot invalid class=");
                     serial::write_str(error.as_str());
-                    serial::write_str(" store=refused class=ahci-readonly\r\n");
+                    serial::write_str(" store=refused class=");
+                    serial::write_str(class);
+                    serial::write_str("\r\n");
                 }
             }
         }
@@ -659,15 +725,21 @@ fn print_ahci_discovery(
             partition_index,
             error,
         } => {
-            serial::write_str("[INFO] ESP source=ahci p");
+            serial::write_str("[INFO] ESP source=");
+            serial::write_str(source);
+            serial::write_str(" p");
             serial::write_dec_u64(u64::from(*partition_index));
             serial::write_str(" invalid class=");
             serial::write_str(error.as_str());
-            serial::write_str(" store=refused class=ahci-readonly\r\n");
+            serial::write_str(" store=refused class=");
+            serial::write_str(class);
+            serial::write_str("\r\n");
         }
     }
     if let Some(plan) = plan {
-        serial::write_str("[INFO] install-plan source=ahci identity=");
+        serial::write_str("[INFO] install-plan source=");
+        serial::write_str(source);
+        serial::write_str(" identity=");
         serial::write_hex_u64(plan.identity);
         serial::write_str(" partitions=");
         serial::write_dec_u64(u64::from(plan.partition_count));
@@ -710,7 +782,9 @@ fn print_ahci_discovery(
             }
             serial::write_str(" confirm=none");
         }
-        serial::write_str(" execution=refused class=ahci-readonly store=refused\r\n");
+        serial::write_str(" execution=refused class=");
+        serial::write_str(class);
+        serial::write_str(" store=refused\r\n");
     }
 }
 
@@ -781,57 +855,50 @@ fn mount_store(
     )
 }
 
-/// STO-13 (ADR-146): bounded NVMe boot record, kept
-/// out of `run_production` so its frame does not grow
-/// (bootstrap-stack gate).
+/// STO-13/14 (ADR-146/147): bounded NVMe boot
+/// record, kept out of `run_production` so its frame
+/// does not grow (bootstrap-stack gate).
 #[cfg(zyros_runtime)]
 #[inline(never)]
 fn nvme_record(
     controller: &crate::drivers::nvme::Controller,
-    outcome: Result<crate::drivers::nvme::Identify, crate::drivers::nvme::NvmeClass>,
-    sector0: &[u8; 512],
-    sector1: &[u8; 512],
+    identify: &crate::drivers::nvme::Identify,
+    boot_class: &str,
+    reads: u32,
+    failure: Option<crate::drivers::nvme::NvmeClass>,
 ) {
     use crate::arch::x86_64::serial;
-    match outcome {
-        Ok(identify) => {
-            let (protective, mbr) = crate::drivers::ahci::sector0_flags(sector0);
-            serial::write_str("[INFO] nvme class=ok slot=");
-            serial::write_dec_u64(u64::from(controller.slot));
-            serial::write_str(" function=");
-            serial::write_dec_u64(u64::from(controller.function));
-            serial::write_str(" bar0=");
-            serial::write_hex_u64(controller.bar0);
-            serial::write_str(" model=");
-            let model = &identify.model;
-            let end = model
-                .iter()
-                .rposition(|byte| *byte != b' ' && *byte != 0)
-                .map_or(0, |index| index + 1);
-            serial::write_bytes(&model[..end]);
-            serial::write_str(" serial=");
-            let serial_id = &identify.serial;
-            let end = serial_id
-                .iter()
-                .rposition(|byte| *byte != b' ' && *byte != 0)
-                .map_or(0, |index| index + 1);
-            serial::write_bytes(&serial_id[..end]);
-            serial::write_str(" capacity_sectors=");
-            serial::write_dec_u64(identify.capacity_sectors);
-            serial::write_str(" boot=");
-            serial::write_str(crate::drivers::ahci::classify_flags(
-                protective, mbr, sector1,
-            ));
-            serial::write_str(" writes=refused\r\n");
-        }
-        Err(class) => {
-            serial::write_str("[INFO] nvme class=");
-            serial::write_str(class.as_str());
-            serial::write_str(" slot=");
-            serial::write_dec_u64(u64::from(controller.slot));
-            serial::write_str(" writes=refused\r\n");
-        }
+    serial::write_str("[INFO] nvme class=ok slot=");
+    serial::write_dec_u64(u64::from(controller.slot));
+    serial::write_str(" function=");
+    serial::write_dec_u64(u64::from(controller.function));
+    serial::write_str(" bar0=");
+    serial::write_hex_u64(controller.bar0);
+    serial::write_str(" model=");
+    let model = &identify.model;
+    let end = model
+        .iter()
+        .rposition(|byte| *byte != b' ' && *byte != 0)
+        .map_or(0, |index| index + 1);
+    serial::write_bytes(&model[..end]);
+    serial::write_str(" serial=");
+    let serial_id = &identify.serial;
+    let end = serial_id
+        .iter()
+        .rposition(|byte| *byte != b' ' && *byte != 0)
+        .map_or(0, |index| index + 1);
+    serial::write_bytes(&serial_id[..end]);
+    serial::write_str(" capacity_sectors=");
+    serial::write_dec_u64(identify.capacity_sectors);
+    serial::write_str(" boot=");
+    serial::write_str(boot_class);
+    serial::write_str(" reads=");
+    serial::write_dec_u64(u64::from(reads));
+    if let Some(class) = failure {
+        serial::write_str(" read_class=");
+        serial::write_str(class.as_str());
     }
+    serial::write_str(" writes=refused\r\n");
 }
 
 #[cfg(zyros_runtime)]
@@ -1830,7 +1897,9 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                                 session.close();
                                 match outcome {
                                     Ok((boot_class, plan)) => {
-                                        install_workspace().ahci_plan = plan;
+                                        if install_workspace().readonly_plan.is_none() {
+                                            install_workspace().readonly_plan = plan;
+                                        }
                                         serial::write_str("[INFO] ahci class=ok slot=");
                                         serial::write_dec_u64(u64::from(controller.slot));
                                         serial::write_str(" function=");
@@ -1887,12 +1956,18 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         }
     }
 
-    // STO-13 (ADR-146): NVMe read-only probe. Discovery
-    // is config reads only; two DMA frames are claimed
+    // STO-13/14 (ADR-146/147): NVMe read-only probe +
+    // GPT/ESP/install-plan discovery over bounded
+    // NVMe sector reads, mirroring AHCI. Discovery is
+    // config reads only; two DMA frames are claimed
     // (and retained) only when a controller exists, so
     // diskless boots keep exact Buddy accounting. The
-    // NVMe disk is never mounted or written and the
-    // controller is shut down after LBAs 0/1 classify.
+    // NVMe disk is never mounted or written; its plan
+    // is kept only so the consent command can refuse
+    // it classed (`nvme-readonly`) when no virtio or
+    // AHCI plan exists (priority: virtio, then AHCI,
+    // then NVMe; discovery records print for every
+    // present source).
     {
         use crate::drivers::nvme;
         let mapped = |bar0: u64| {
@@ -1910,16 +1985,52 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                     Ok(Some(allocation)) if allocation.frame_count() == 2 => {
                         let dma = DeviceDma::new([allocation]);
                         let dma_phys = dma.address(0);
-                        let workspace = install_workspace();
-                        let outcome = nvme::probe(
+                        let opened = nvme::Session::open(
                             hhdm_offset,
                             &controller,
                             dma_phys,
-                            &mut workspace.sector,
-                            &mut workspace.expected,
+                            &mut install_workspace().sector,
                         );
                         dma.retain_until_reset();
-                        nvme_record(&controller, outcome, &workspace.sector, &workspace.expected);
+                        match opened {
+                            Ok((mut session, identify)) => {
+                                let outcome =
+                                    nvme_discovery(&mut session, &mut install_workspace().sector);
+                                let reads = session.reads();
+                                let failure = session.failure();
+                                session.close();
+                                match outcome {
+                                    Ok((boot_class, plan)) => {
+                                        if install_workspace().readonly_plan.is_none() {
+                                            install_workspace().readonly_plan = plan;
+                                        }
+                                        nvme_record(
+                                            &controller,
+                                            &identify,
+                                            boot_class,
+                                            reads,
+                                            failure,
+                                        );
+                                    }
+                                    Err(class) => {
+                                        serial::write_str("[INFO] nvme class=");
+                                        serial::write_str(class.as_str());
+                                        serial::write_str(" slot=");
+                                        serial::write_dec_u64(u64::from(controller.slot));
+                                        serial::write_str(" reads=");
+                                        serial::write_dec_u64(u64::from(reads));
+                                        serial::write_str(" writes=refused\r\n");
+                                    }
+                                }
+                            }
+                            Err(class) => {
+                                serial::write_str("[INFO] nvme class=");
+                                serial::write_str(class.as_str());
+                                serial::write_str(" slot=");
+                                serial::write_dec_u64(u64::from(controller.slot));
+                                serial::write_str(" writes=refused\r\n");
+                            }
+                        }
                     }
                     _ => {
                         serial::write_str("[INFO] nvme class=dma-claim writes=refused\r\n");
@@ -2020,7 +2131,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             io_tracker: crate::unified::IoTracker::new(),
             phase: crate::unified::PhaseTracker::new(),
             store: store_state,
-            install_plan: install_plan.or(install_workspace().ahci_plan),
+            install_plan: install_plan.or(install_workspace().readonly_plan),
             install_state,
             install_attempts: 0,
             io: None,

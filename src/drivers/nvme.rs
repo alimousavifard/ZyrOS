@@ -10,6 +10,11 @@
 //! (CC.EN=0) before returning. Pure decode/command
 //! helpers are host-tested; the MMIO/DMA sequence is
 //! the guest proof's job.
+//! STO-14 (ADR-147): the controller stays enabled
+//! inside a `Session` so the existing GPT/ESP/
+//! install-plan discovery can stream bounded
+//! single-sector reads over NVMe; still no write
+//! command, never mounted, shut down on close.
 
 use super::pci::{pci_read, pci_write};
 
@@ -38,6 +43,9 @@ pub(crate) enum NvmeClass {
     BadIdentify,
     UnsupportedSectorSize,
     ReadFailed,
+    /// STO-14: discovery read budget exhausted; the
+    /// accumulated plan is discarded fail-closed.
+    ReadBudget,
 }
 
 impl NvmeClass {
@@ -54,6 +62,7 @@ impl NvmeClass {
             Self::BadIdentify => "bad-identify",
             Self::UnsupportedSectorSize => "unsupported-sector-size",
             Self::ReadFailed => "read-failed",
+            Self::ReadBudget => "read-budget",
         }
     }
 }
@@ -395,128 +404,192 @@ impl Probe {
     }
 }
 
-/// STO-13: bring the controller up, identify
-/// namespace 1, read LBAs 0/1 into the caller's
-/// off-stack sectors, shut the controller down.
-/// Every failure path after enable also shuts down.
-#[inline(never)]
-pub(crate) fn probe(
-    hhdm: u64,
-    controller: &Controller,
-    dma_phys: u64,
-    sector0: &mut [u8; 512],
-    sector1: &mut [u8; 512],
-) -> Result<Identify, NvmeClass> {
-    let bar0 = controller.bar0;
-    let cap = u64::from(mmio_read(hhdm, bar0)) | (u64::from(mmio_read(hhdm, bar0 + 4)) << 32);
-    let (depth, stride) = parse_cap(cap).ok_or(NvmeClass::Unsupported)?;
-    // Disable first if firmware/another agent left the
-    // controller enabled, then wait for not-ready.
-    if mmio_read(hhdm, bar0 + 0x14) & 1 != 0 {
-        mmio_write(hhdm, bar0 + 0x14, 0);
-    }
-    if !spin_until(|| mmio_read(hhdm, bar0 + 0x1c) & 1 == 0) {
-        return Err(NvmeClass::ControllerTimeout);
-    }
-    for offset in (0..DMA_BYTES).step_by(4) {
-        dma_write32(hhdm, dma_phys + offset, 0);
-    }
-    let queue = |sq_offset: u64, cq_offset: u64, index: u64| Queue {
-        sq_offset,
-        cq_offset,
-        sq_doorbell: 0x1000 + (2 * index) * stride,
-        cq_doorbell: 0x1000 + (2 * index + 1) * stride,
-        depth,
-        tail: 0,
-        cq_head: 0,
-        phase: true,
-    };
-    let mut probe = Probe {
-        hhdm,
-        bar0,
-        dma_phys,
-        admin: queue(OFF_ADMIN_SQ, OFF_ADMIN_CQ, 0),
-        io: queue(OFF_IO_SQ, OFF_IO_CQ, 1),
-        cid: 0,
-    };
-    // AQA/ASQ/ACQ, then CC: IOSQES=6 (64B), IOCQES=4
-    // (16B), MPS=0 (4 KiB), AMS/CSS=0, EN=1.
-    mmio_write(hhdm, bar0 + 0x24, ((depth - 1) << 16) | (depth - 1));
-    mmio_write(hhdm, bar0 + 0x28, (dma_phys + OFF_ADMIN_SQ) as u32);
-    mmio_write(hhdm, bar0 + 0x2c, ((dma_phys + OFF_ADMIN_SQ) >> 32) as u32);
-    mmio_write(hhdm, bar0 + 0x30, (dma_phys + OFF_ADMIN_CQ) as u32);
-    mmio_write(hhdm, bar0 + 0x34, ((dma_phys + OFF_ADMIN_CQ) >> 32) as u32);
-    mmio_write(hhdm, bar0 + 0x14, 0x0046_0001);
-    let ready = spin_until(|| {
-        let csts = mmio_read(hhdm, bar0 + 0x1c);
-        csts & 0b11 != 0
-    });
-    let csts = mmio_read(hhdm, bar0 + 0x1c);
-    if !ready || csts & 1 == 0 {
-        probe.shutdown();
-        return Err(if csts & 0b10 != 0 {
-            NvmeClass::ControllerFatal
-        } else {
-            NvmeClass::ControllerTimeout
-        });
-    }
-    let outcome = probe_run(&mut probe, sector0, sector1);
-    probe.shutdown();
-    outcome
+/// STO-14 (ADR-147): hard cap on discovery reads in
+/// one session, mirroring AHCI (ADR-145). The model
+/// bounds already cap GPT entries, ESP chains and the
+/// boot file; this budget sits above that worst case
+/// and turns any runaway into a classed fail-closed
+/// stop.
+pub(crate) const MAX_DISCOVERY_READS: u32 = 40_000;
+
+/// STO-14: enabled read-only NVMe session. The
+/// controller is brought up once, Identify runs at
+/// open, then bounded single-sector Read commands
+/// stream discovery. The first failure is latched:
+/// later reads refuse without touching the device, so
+/// a mid-scan failure discards the accumulated plan.
+/// `close` shuts the controller down (CC.EN=0); every
+/// open failure path after enable also shuts down.
+/// No write/flush/format command exists in this
+/// module.
+pub(crate) struct Session {
+    probe: Probe,
+    capacity_sectors: u64,
+    reads: u32,
+    failure: Option<NvmeClass>,
 }
 
-#[inline(never)]
-fn probe_run(
-    probe: &mut Probe,
-    sector0: &mut [u8; 512],
-    sector1: &mut [u8; 512],
-) -> Result<Identify, NvmeClass> {
-    let data = probe.dma_phys + OFF_DATA;
-    // Identify Controller (CNS=1), then Namespace 1
-    // (CNS=0). Only the first 512 bytes are staged;
-    // NN is read from the DMA page directly.
-    probe.admin(0x06, 0, data, 1, 0)?;
-    let nn = dma_read32(probe.hhdm, data + 516);
-    probe.copy_data(sector0);
-    let (model, serial) = parse_identify_controller(sector0, nn)?;
-    probe.admin(0x06, 1, data, 0, 0)?;
-    probe.copy_data(sector0);
-    let capacity = parse_identify_namespace(sector0)?;
-    // Set Features: number of queues = 1 CQ + 1 SQ.
-    probe.admin(0x09, 0, 0, 0x07, 0)?;
-    // Create I/O CQ (qid 1, physically contiguous, no
-    // interrupts), then I/O SQ (qid 1 on CQ 1).
-    let depth = probe.io.depth;
-    probe.admin(
-        0x05,
-        0,
-        probe.dma_phys + OFF_IO_CQ,
-        ((depth - 1) << 16) | 1,
-        1,
-    )?;
-    probe.admin(
-        0x01,
-        0,
-        probe.dma_phys + OFF_IO_SQ,
-        ((depth - 1) << 16) | 1,
-        (1 << 16) | 1,
-    )?;
-    for (lba, out) in [(0u64, sector0), (1u64, sector1)] {
-        if lba >= capacity {
-            return Err(NvmeClass::ReadFailed);
+impl Session {
+    #[inline(never)]
+    pub(crate) fn open(
+        hhdm: u64,
+        controller: &Controller,
+        dma_phys: u64,
+        sector: &mut [u8; 512],
+    ) -> Result<(Self, Identify), NvmeClass> {
+        let bar0 = controller.bar0;
+        let cap = u64::from(mmio_read(hhdm, bar0)) | (u64::from(mmio_read(hhdm, bar0 + 4)) << 32);
+        let (depth, stride) = parse_cap(cap).ok_or(NvmeClass::Unsupported)?;
+        // Disable first if firmware/another agent left
+        // the controller enabled, then wait not-ready.
+        if mmio_read(hhdm, bar0 + 0x14) & 1 != 0 {
+            mmio_write(hhdm, bar0 + 0x14, 0);
         }
-        probe.cid = probe.cid.wrapping_add(1);
-        let command = build_read(probe.cid, 1, lba, data);
-        probe
-            .submit(true, command)
-            .map_err(|_| NvmeClass::ReadFailed)?;
-        probe.copy_data(out);
+        if !spin_until(|| mmio_read(hhdm, bar0 + 0x1c) & 1 == 0) {
+            return Err(NvmeClass::ControllerTimeout);
+        }
+        for offset in (0..DMA_BYTES).step_by(4) {
+            dma_write32(hhdm, dma_phys + offset, 0);
+        }
+        let queue = |sq_offset: u64, cq_offset: u64, index: u64| Queue {
+            sq_offset,
+            cq_offset,
+            sq_doorbell: 0x1000 + (2 * index) * stride,
+            cq_doorbell: 0x1000 + (2 * index + 1) * stride,
+            depth,
+            tail: 0,
+            cq_head: 0,
+            phase: true,
+        };
+        let mut probe = Probe {
+            hhdm,
+            bar0,
+            dma_phys,
+            admin: queue(OFF_ADMIN_SQ, OFF_ADMIN_CQ, 0),
+            io: queue(OFF_IO_SQ, OFF_IO_CQ, 1),
+            cid: 0,
+        };
+        // AQA/ASQ/ACQ, then CC: IOSQES=6 (64B),
+        // IOCQES=4 (16B), MPS=0 (4 KiB), AMS/CSS=0,
+        // EN=1.
+        mmio_write(hhdm, bar0 + 0x24, ((depth - 1) << 16) | (depth - 1));
+        mmio_write(hhdm, bar0 + 0x28, (dma_phys + OFF_ADMIN_SQ) as u32);
+        mmio_write(hhdm, bar0 + 0x2c, ((dma_phys + OFF_ADMIN_SQ) >> 32) as u32);
+        mmio_write(hhdm, bar0 + 0x30, (dma_phys + OFF_ADMIN_CQ) as u32);
+        mmio_write(hhdm, bar0 + 0x34, ((dma_phys + OFF_ADMIN_CQ) >> 32) as u32);
+        mmio_write(hhdm, bar0 + 0x14, 0x0046_0001);
+        let ready = spin_until(|| mmio_read(hhdm, bar0 + 0x1c) & 0b11 != 0);
+        let csts = mmio_read(hhdm, bar0 + 0x1c);
+        if !ready || csts & 1 == 0 {
+            probe.shutdown();
+            return Err(if csts & 0b10 != 0 {
+                NvmeClass::ControllerFatal
+            } else {
+                NvmeClass::ControllerTimeout
+            });
+        }
+        match Self::identify(&mut probe, sector) {
+            Ok(identify) => Ok((
+                Self {
+                    probe,
+                    capacity_sectors: identify.capacity_sectors,
+                    reads: 0,
+                    failure: None,
+                },
+                identify,
+            )),
+            Err(class) => {
+                probe.shutdown();
+                Err(class)
+            }
+        }
     }
-    Ok(Identify {
-        model,
-        serial,
-        capacity_sectors: capacity,
-    })
+
+    #[inline(never)]
+    fn identify(probe: &mut Probe, sector: &mut [u8; 512]) -> Result<Identify, NvmeClass> {
+        let data = probe.dma_phys + OFF_DATA;
+        // Identify Controller (CNS=1), then Namespace
+        // 1 (CNS=0). Only the first 512 bytes are
+        // staged; NN is read from the DMA page.
+        probe.admin(0x06, 0, data, 1, 0)?;
+        let nn = dma_read32(probe.hhdm, data + 516);
+        probe.copy_data(sector);
+        let (model, serial) = parse_identify_controller(sector, nn)?;
+        probe.admin(0x06, 1, data, 0, 0)?;
+        probe.copy_data(sector);
+        let capacity = parse_identify_namespace(sector)?;
+        // Set Features: number of queues = 1 CQ + 1 SQ.
+        probe.admin(0x09, 0, 0, 0x07, 0)?;
+        // Create I/O CQ (qid 1, physically contiguous,
+        // no interrupts), then I/O SQ (qid 1 on CQ 1).
+        let depth = probe.io.depth;
+        probe.admin(
+            0x05,
+            0,
+            probe.dma_phys + OFF_IO_CQ,
+            ((depth - 1) << 16) | 1,
+            1,
+        )?;
+        probe.admin(
+            0x01,
+            0,
+            probe.dma_phys + OFF_IO_SQ,
+            ((depth - 1) << 16) | 1,
+            (1 << 16) | 1,
+        )?;
+        Ok(Identify {
+            model,
+            serial,
+            capacity_sectors: capacity,
+        })
+    }
+
+    pub(crate) fn capacity_sectors(&self) -> u64 {
+        self.capacity_sectors
+    }
+
+    pub(crate) fn reads(&self) -> u32 {
+        self.reads
+    }
+
+    pub(crate) fn failure(&self) -> Option<NvmeClass> {
+        self.failure
+    }
+
+    /// One bounded sector read. Out-of-capacity LBAs
+    /// and budget exhaustion classify without issuing
+    /// a command; device errors latch, with the
+    /// precise class kept in `failure`.
+    pub(crate) fn read_sector(&mut self, lba: u64, out: &mut [u8; 512]) -> Result<(), NvmeClass> {
+        if let Some(class) = self.failure {
+            return Err(class);
+        }
+        let result = if lba >= self.capacity_sectors {
+            Err(NvmeClass::ReadFailed)
+        } else if self.reads >= MAX_DISCOVERY_READS {
+            Err(NvmeClass::ReadBudget)
+        } else {
+            self.reads += 1;
+            self.probe.cid = self.probe.cid.wrapping_add(1);
+            let command = build_read(self.probe.cid, 1, lba, self.probe.dma_phys + OFF_DATA);
+            match self.probe.submit(true, command) {
+                Ok(_) => {
+                    self.probe.copy_data(out);
+                    Ok(())
+                }
+                Err(NvmeClass::ControllerTimeout) => Err(NvmeClass::ControllerTimeout),
+                Err(_) => Err(NvmeClass::ReadFailed),
+            }
+        };
+        if let Err(class) = result {
+            self.failure = Some(class);
+        }
+        result
+    }
+
+    pub(crate) fn close(self) {
+        self.probe.shutdown();
+    }
 }
 
 #[cfg(test)]

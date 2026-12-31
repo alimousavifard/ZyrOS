@@ -30,6 +30,13 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- NVMe discovery candidate (STO-14, ADR-147):
+  GPT/ESP/bootloader/install-plan discovery over bounded
+  read-only NVMe sector reads with `source=nvme` records;
+  the disk is never mounted or written and consent
+  format refuses `class=nvme-readonly`. Candidate until
+  exact-commit CI.
+
 - NVMe read-only data path candidate (STO-13, ADR-146):
   bounded controller discovery, admin/I/O queue
   bring-up, Identify Controller/Namespace and sector

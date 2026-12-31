@@ -180,6 +180,12 @@ pub struct Plan {
     /// Grows `Plan` by 8 bytes (context 11048 ->
     /// 11056, registered in resource-workspaces).
     pub ahci_readonly: bool,
+    /// STO-14 (ADR-147): layout was discovered over
+    /// read-only NVMe sector reads. The NVMe disk is
+    /// never mounted or written in this increment;
+    /// consent format refuses `class=nvme-readonly`.
+    /// Packs into the padding beside `ahci_readonly`.
+    pub nvme_readonly: bool,
     pub esp: Option<Partition>,
     /// The single eligible data candidate, when exactly
     /// one exists.
@@ -422,6 +428,7 @@ impl PlanBuilder {
             ready: blockers_len == 0,
             recovered: false,
             ahci_readonly: false,
+            nvme_readonly: false,
             esp: self.esp,
             data: if self.eligible_data_count == 1 {
                 self.data
