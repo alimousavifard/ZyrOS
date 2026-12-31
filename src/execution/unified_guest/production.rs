@@ -781,6 +781,59 @@ fn mount_store(
     )
 }
 
+/// STO-13 (ADR-146): bounded NVMe boot record, kept
+/// out of `run_production` so its frame does not grow
+/// (bootstrap-stack gate).
+#[cfg(zyros_runtime)]
+#[inline(never)]
+fn nvme_record(
+    controller: &crate::drivers::nvme::Controller,
+    outcome: Result<crate::drivers::nvme::Identify, crate::drivers::nvme::NvmeClass>,
+    sector0: &[u8; 512],
+    sector1: &[u8; 512],
+) {
+    use crate::arch::x86_64::serial;
+    match outcome {
+        Ok(identify) => {
+            let (protective, mbr) = crate::drivers::ahci::sector0_flags(sector0);
+            serial::write_str("[INFO] nvme class=ok slot=");
+            serial::write_dec_u64(u64::from(controller.slot));
+            serial::write_str(" function=");
+            serial::write_dec_u64(u64::from(controller.function));
+            serial::write_str(" bar0=");
+            serial::write_hex_u64(controller.bar0);
+            serial::write_str(" model=");
+            let model = &identify.model;
+            let end = model
+                .iter()
+                .rposition(|byte| *byte != b' ' && *byte != 0)
+                .map_or(0, |index| index + 1);
+            serial::write_bytes(&model[..end]);
+            serial::write_str(" serial=");
+            let serial_id = &identify.serial;
+            let end = serial_id
+                .iter()
+                .rposition(|byte| *byte != b' ' && *byte != 0)
+                .map_or(0, |index| index + 1);
+            serial::write_bytes(&serial_id[..end]);
+            serial::write_str(" capacity_sectors=");
+            serial::write_dec_u64(identify.capacity_sectors);
+            serial::write_str(" boot=");
+            serial::write_str(crate::drivers::ahci::classify_flags(
+                protective, mbr, sector1,
+            ));
+            serial::write_str(" writes=refused\r\n");
+        }
+        Err(class) => {
+            serial::write_str("[INFO] nvme class=");
+            serial::write_str(class.as_str());
+            serial::write_str(" slot=");
+            serial::write_dec_u64(u64::from(controller.slot));
+            serial::write_str(" writes=refused\r\n");
+        }
+    }
+}
+
 #[cfg(zyros_runtime)]
 #[inline(never)]
 pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
@@ -1828,6 +1881,48 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                     }
                     _ => {
                         serial::write_str("[INFO] ahci class=dma-claim writes=refused\r\n");
+                    }
+                }
+            }
+        }
+    }
+
+    // STO-13 (ADR-146): NVMe read-only probe. Discovery
+    // is config reads only; two DMA frames are claimed
+    // (and retained) only when a controller exists, so
+    // diskless boots keep exact Buddy accounting. The
+    // NVMe disk is never mounted or written and the
+    // controller is shut down after LBAs 0/1 classify.
+    {
+        use crate::drivers::nvme;
+        let mapped = |bar0: u64| {
+            walk_leaf(hhdm_offset, root, hhdm_offset + bar0).is_some_and(|entry| entry & 1 != 0)
+        };
+        match nvme::discover(hhdm_offset, mapped) {
+            Err(class) => {
+                serial::write_str("[INFO] nvme class=");
+                serial::write_str(class.as_str());
+                serial::write_str(" writes=refused\r\n");
+            }
+            Ok(controller) => {
+                let claimed = manager.allocate(1, None);
+                match claimed {
+                    Ok(Some(allocation)) if allocation.frame_count() == 2 => {
+                        let dma = DeviceDma::new([allocation]);
+                        let dma_phys = dma.address(0);
+                        let workspace = install_workspace();
+                        let outcome = nvme::probe(
+                            hhdm_offset,
+                            &controller,
+                            dma_phys,
+                            &mut workspace.sector,
+                            &mut workspace.expected,
+                        );
+                        dma.retain_until_reset();
+                        nvme_record(&controller, outcome, &workspace.sector, &workspace.expected);
+                    }
+                    _ => {
+                        serial::write_str("[INFO] nvme class=dma-claim writes=refused\r\n");
                     }
                 }
             }

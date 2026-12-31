@@ -1,3 +1,24 @@
+## NVMe read-only data path (STO-13, ADR-146, candidate)
+
+First NVMe function (class 01/08) on bus 0: BAR0
+decoded bounded, BAR0 page proven present via HHDM
+before any MMIO access, memory+bus-master enabled
+with INTx disabled, CAP validated (NVM command set,
+4 KiB page, depth capped at 16). Two Buddy DMA frames
+claimed/retained only when a controller exists
+(diskless accounting exact); admin queue bring-up,
+Identify Controller/Namespace 1 (512-byte sectors
+only, other formats classified), one I/O queue pair,
+single-block Read of LBAs 0/1 polled with classified
+status, controller shut down after. Boot record
+`[INFO] nvme class=ok ... model=.. serial=..
+capacity_sectors=.. boot=protective-mbr+gpt
+writes=refused`; no write command exists in the
+driver and the NVMe disk is not mounted. Acceptance
+after exact-commit CI; guest proof
+`scripts/test_nvme_readonly.py` CI wiring rides the
+pending manual workflow package.
+
 ## AHCI GPT/ESP/install-plan discovery (STO-12, ADR-145, candidate)
 
 GPT validation (including backup recovery), ESP/FAT

@@ -30,6 +30,13 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- NVMe read-only data path candidate (STO-13, ADR-146):
+  bounded controller discovery, admin/I/O queue
+  bring-up, Identify Controller/Namespace and sector
+  0/1 Read classification with classified failures and
+  no write path; the NVMe disk is observed, not
+  mounted. Candidate until exact-commit CI.
+
 - AHCI discovery candidate (STO-12, ADR-145):
   GPT/ESP/bootloader/install-plan discovery over bounded
   read-only AHCI sector reads with `source=ahci` records;

@@ -142,6 +142,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [143](ADR-143-backup-gpt-recovery.md) | Recover discovery from the backup GPT read-only; cross-checked, format refused on recovered layouts | Candidate |
 | [144](ADR-144-ahci-readonly.md) | AHCI read-only data path: bounded discovery, IDENTIFY and sector classification, no writes | Candidate |
 | [145](ADR-145-ahci-discovery.md) | GPT/ESP/install-plan discovery over read-only AHCI sector reads, never mounted or written | Candidate |
+| [146](ADR-146-nvme-readonly.md) | NVMe read-only data path: bounded discovery, admin/I/O queues, Identify and sector classification, no writes | Candidate |
 | [142](ADR-142-store-identity.md) | Provision the store identity from the install-plan identity; idempotent reuse, mismatch/duplicate fail closed | Candidate |
 | [141](ADR-141-data-store-mount.md) | Mount the named-object store on the formatted data partition; checked slot-to-LBA region, slot erase inside the format journal | Candidate |
 | [140](ADR-140-install-format.md) | Consent-gated journaled data-partition format inside the partitioned mount; exact consent line, two header sectors, power-loss classification, ABI v0.21 | Candidate |
