@@ -1,9 +1,10 @@
-# NVMe read-only data path (STO-13, ADR-146)
+# NVMe read-only data path (STO-13/14, ADR-146/147)
 
-First NVMe increment: bounded controller discovery,
-admin/I/O queue bring-up, Identify and single-sector
-reads. The NVMe disk is observed, never mounted or
-written.
+Bounded controller discovery, admin/I/O queue
+bring-up, Identify and single-sector reads, with
+GPT/ESP/install-plan discovery over those reads
+(STO-14, mirroring AHCI ADR-145). The NVMe disk is
+observed, never mounted or written.
 
 ## Behavior
 
@@ -37,14 +38,31 @@ written.
   otherwise).
 - Set Features requests one I/O CQ + one I/O SQ;
   both are created physically contiguous with
-  interrupts disabled. LBAs 0 and 1 are read with
-  single-block Read commands (PRP1 only), polled on
-  the completion phase bit with classified status
-  (`admin-failed`/`io-failed`/`read-failed`).
+  interrupts disabled. The controller then stays
+  enabled inside a `Session`: single-block Read
+  commands (PRP1 only), polled on the completion
+  phase bit with classified status
+  (`admin-failed`/`io-failed`/`read-failed`), capped
+  by a hard discovery read budget
+  (`read-budget`); out-of-capacity LBAs refuse
+  without a command and the first failure latches, so
+  a mid-scan failure discards the accumulated plan
+  fail-closed.
+- GPT validation (including backup recovery), ESP/FAT
+  inspection, bootloader verification and install-plan
+  streaming run over those reads through the shared
+  sector-read source (ADR-145). Records mirror the
+  virtio records with `source=nvme` and
+  `class=nvme-readonly`. Source priority for the
+  context install plan is virtio, then AHCI, then
+  NVMe; records print for every present source. The
+  exact consent command against an NVMe plan refuses
+  zero-write `class=nvme-readonly`.
 - Boot record: `[INFO] nvme class=ok slot=..
   function=.. bar0=.. model=.. serial=..
   capacity_sectors=.. boot=protective-mbr+gpt
-  writes=refused`, or a classified failure record.
+  reads=.. writes=refused` (`read_class=` added on a
+  latched failure), or a classified failure record.
   Absence is `class=absent`.
 - The controller is shut down (CC.EN=0, bounded
   not-ready wait) on every path after enable. No
@@ -59,10 +77,8 @@ written.
 - BAR0 is reached through proven-present HHDM; there
   is no dedicated UC window yet (same limit as AHCI,
   ADR-144).
-- GPT/ESP/install-plan discovery does not run over
-  NVMe yet; that is the next increment behind the
-  same sector-read source as AHCI (ADR-145).
 - Guest proof `scripts/test_nvme_readonly.py` (q35
-  NVMe GPT disk, byte-identical hash, absent twin)
+  NVMe ready disk, consent refusal, corrupt twin,
+  byte-identical hash, absent twin)
   is not CI-wired; it rides the pending manual
   workflow package, so STATUS stays candidate.

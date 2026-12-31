@@ -1,3 +1,23 @@
+## NVMe GPT/ESP/install-plan discovery (STO-14, ADR-147, candidate)
+
+GPT validation (including backup recovery), ESP/FAT
+inspection, bootloader verification and install-plan
+streaming now run over bounded read-only NVMe sector
+reads through the shared sector-read source; the
+virtio/AHCI paths and demo counters are unchanged.
+NVMe reads run in an enabled session with a hard read
+budget, latched classified failures (mid-scan failure
+discards the plan fail-closed) and the controller shut
+down on close. Boot records mirror the virtio records
+with `source=nvme` and `class=nvme-readonly`; the NVMe
+disk is never mounted or written, and the exact consent
+command refuses zero-write `class=nvme-readonly` when
+no virtio or AHCI plan exists (priority virtio, AHCI,
+NVMe). Acceptance after exact-commit CI; guest proof
+`scripts/test_nvme_readonly.py` (ready plan, consent
+refusal, corrupt twin, byte-identical) CI wiring rides
+the pending manual workflow package.
+
 ## NVMe read-only data path (STO-13, ADR-146, candidate)
 
 First NVMe function (class 01/08) on bus 0: BAR0

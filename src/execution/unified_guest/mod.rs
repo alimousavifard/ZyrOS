@@ -364,10 +364,11 @@ struct InstallWorkspace {
     store_end_lba: u64,
     /// STO-08 mount scan, off the bootstrap stack.
     scan: crate::storage::MountScan,
-    /// STO-12 AHCI-discovered plan, staged here so the
+    /// STO-12/14 read-only-discovered plan (AHCI
+    /// first, then NVMe), staged here so the
     /// production frame does not grow by a by-value
     /// `Plan` (bootstrap-stack gate).
-    ahci_plan: Option<crate::install::Plan>,
+    readonly_plan: Option<crate::install::Plan>,
 }
 static INSTALL_WORKSPACE: SyncCell<InstallWorkspace> =
     SyncCell(UnsafeCell::new(InstallWorkspace {
@@ -377,7 +378,7 @@ static INSTALL_WORKSPACE: SyncCell<InstallWorkspace> =
         store_base_lba: 0,
         store_end_lba: crate::storage::SLOT_COUNT as u64,
         scan: crate::storage::MountScan::new(),
-        ahci_plan: None,
+        readonly_plan: None,
     }));
 fn store_slot_lba(slot: usize) -> u64 {
     let workspace = install_workspace();
