@@ -982,19 +982,9 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     return;
                 }
                 let plan = plan.expect("consent implies plan");
-                // STO-14 (ADR-147): a plan discovered
-                // over read-only NVMe sector reads is
-                // never executed. STO-15 (ADR-148): an
-                // AHCI plan executes through the
-                // window-checked write sink below.
-                if plan.nvme_readonly {
-                    serial::write_str("[INFO] install-format result=refused class=");
-                    serial::write_str("nvme-readonly");
-                    serial::write_str(" writes=0\r\n");
-                    frame.rax = (-EBUSY) as u64;
-                    resume(context, id, slot, frame);
-                    return;
-                }
+                // STO-15/16 (ADR-148/149): AHCI and NVMe
+                // plans execute through the window-checked
+                // session write sink in io below.
                 // STO-10 (ADR-143): a layout recovered
                 // from the backup GPT may mount an
                 // existing formatted store, but format

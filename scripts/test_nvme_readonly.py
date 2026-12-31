@@ -7,9 +7,9 @@ disk attached to an emulated NVMe controller and no
 virtio-blk store. Asserts the NVMe ok record (model,
 serial, capacity, protective-mbr+gpt classification,
 read count), GPT/ESP/boot/install-plan discovery
-records with `source=nvme` and a ready plan refused
-`class=nvme-readonly`, that the exact consent command
-is refused zero-write, a clean shutdown, and that the
+records with `source=nvme` and a ready consent-gated
+plan (STO-16; exact consent itself is exercised by
+test_nvme_format.py), a clean shutdown, and that the
 disk image is byte-identical afterwards. A corrupt
 twin (primary and backup GPT headers damaged) asserts
 the classified invalid record; a boot with no NVMe
@@ -29,19 +29,18 @@ OK = re.compile(
     rb"\[INFO\] nvme class=ok slot=\d+ function=\d+ "
     rb"bar0=0x[0-9a-f]+ model=.+ serial=.+ "
     rb"capacity_sectors=\d+ boot=protective-mbr\+gpt "
-    rb"reads=\d+ writes=refused")
+    rb"reads=\d+ writes=consent-gated")
 
 READY_MARKERS = [
     b"[INFO] GPT source=nvme partitions=2 ",
-    b"store=refused class=nvme-readonly",
+    b"store=refused class=nvme",
     b"[INFO] ESP source=nvme p0 fat32 ",
     b"[INFO] ESP source=nvme boot EFI/BOOT/BOOTX64.EFI ",
     b"pe=ok machine=x86_64 subsystem=efi-app",
     b"[INFO] install-plan source=nvme identity=",
     b"ready=1 confirm=" + SUFFIX.encode(),
-    b"execution=refused class=nvme-readonly store=refused",
-    b"[INFO] install-format result=refused "
-    b"class=nvme-readonly writes=0",
+    b"execution=consent-gated class=nvme store=refused",
+    b"[INFO] install-state source=nvme state=none",
 ]
 
 
@@ -71,18 +70,14 @@ def run_nvme(build, name, image, commands=()):
 def main():
     build = Path(__file__).resolve().parents[1] / "build"
     image = ready_disk()
-    log = run_nvme(
-        build, "nvme-gpt", image,
-        commands=[(f"install INSTALL ZYROS {SUFFIX}",
-                   b"install: refused")],
-    )
+    log = run_nvme(build, "nvme-gpt", image)
     if not OK.search(log):
         raise SystemExit("no nvme ok record in boot log")
     for marker in READY_MARKERS:
         if marker not in log:
             raise SystemExit(f"missing NVMe discovery marker {marker!r}")
-    print("nvme gpt disk: discovery ready plan, consent "
-          "refused nvme-readonly, byte-identical")
+    print("nvme gpt disk: discovery ready consent-gated "
+          "plan, byte-identical")
 
     # Corrupt twin: damage primary (LBA 1) and backup
     # (last LBA) GPT header CRCs; discovery must

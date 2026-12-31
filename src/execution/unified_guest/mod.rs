@@ -369,25 +369,41 @@ struct InstallWorkspace {
     /// does not grow by a by-value `Plan`
     /// (bootstrap-stack gate).
     readonly_plan: Option<crate::install::Plan>,
-    /// STO-15: live AHCI session retained when the
-    /// AHCI plan is installed (consent format and/or
-    /// mounted store); `None` otherwise. Off the
-    /// bootstrap stack and outside the by-value
-    /// dispatcher context.
-    ahci_session: Option<crate::drivers::ahci::Session>,
-    /// STO-15: the mounted store is backed by the
-    /// AHCI session above, not virtio-blk.
-    ahci_store: bool,
-    /// STO-15: one AHCI operation submitted through
-    /// the io state machine, executed synchronously
-    /// at poll (payload staged in `sector`).
-    ahci_pending: Option<AhciPending>,
+    /// STO-15/16: live AHCI or NVMe session retained
+    /// when its plan is installed (consent format
+    /// and/or mounted store); `None` otherwise. One
+    /// slot enforces the virtio > AHCI > NVMe
+    /// priority. Off the bootstrap stack and outside
+    /// the by-value dispatcher context.
+    session: Option<RetainedSession>,
+    /// STO-15/16: the mounted store is backed by the
+    /// retained session above, not virtio-blk.
+    session_store: bool,
+    /// STO-15/16: one session operation submitted
+    /// through the io state machine, executed
+    /// synchronously at poll (payload in `sector`).
+    session_pending: Option<SessionPending>,
 }
 
-/// STO-15: pending AHCI io operation (see
-/// `InstallWorkspace::ahci_pending`).
+/// STO-15/16: retained consent/mount session.
+enum RetainedSession {
+    Ahci(crate::drivers::ahci::Session),
+    Nvme(crate::drivers::nvme::Session),
+}
+
+impl RetainedSession {
+    fn arm_write_window(&mut self, first: u64, end: u64) {
+        match self {
+            Self::Ahci(session) => session.arm_write_window(first, end),
+            Self::Nvme(session) => session.arm_write_window(first, end),
+        }
+    }
+}
+
+/// STO-15/16: pending session io operation (see
+/// `InstallWorkspace::session_pending`).
 #[derive(Clone, Copy)]
-enum AhciPending {
+enum SessionPending {
     Write { lba: u64 },
     Flush,
     Read { lba: u64 },
@@ -401,9 +417,9 @@ static INSTALL_WORKSPACE: SyncCell<InstallWorkspace> =
         store_end_lba: crate::storage::SLOT_COUNT as u64,
         scan: crate::storage::MountScan::new(),
         readonly_plan: None,
-        ahci_session: None,
-        ahci_store: false,
-        ahci_pending: None,
+        session: None,
+        session_store: false,
+        session_pending: None,
     }));
 fn store_slot_lba(slot: usize) -> u64 {
     let workspace = install_workspace();

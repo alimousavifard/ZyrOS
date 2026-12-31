@@ -481,7 +481,8 @@ class StorageNodeContractTests(unittest.TestCase):
         # node reports is the same conjunction. STO-15
         # adds the AHCI mounted-store boot append inside
         # ahci_install_state, guarded by the writable
-        # identity classification there.
+        # identity classification there (STO-16
+        # generalizes it over AHCI/NVMe, same count).
         guest = read("src/execution/unified_guest/production.rs")
         self.assertIn(
             "let node_id_generated = store_state.writable() "

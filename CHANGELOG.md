@@ -30,6 +30,13 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- NVMe consent-gated install format candidate
+  (STO-16, ADR-149): window-checked Write + Flush in
+  the NVMe session; exact consent runs the journal
+  format, provisions identity and mounts the store,
+  later boots reuse it with bounded note/object
+  writes. Candidate until exact-commit CI.
+
 - AHCI consent-gated install format candidate
   (STO-15, ADR-148): window-checked WRITE DMA EXT +
   FLUSH in the AHCI session; exact consent runs the

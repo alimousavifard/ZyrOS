@@ -26,22 +26,23 @@ use super::*;
 use crate::storage::{encode_record, BlockOp, Record};
 use crate::unified::IoClass;
 
-/// STO-15 (ADR-148): submit one store operation to
-/// virtio-blk (async, unchanged) or to the retained
-/// AHCI session. AHCI execution is synchronous at
-/// poll time (the driver polls the port anyway), so
-/// the io state machine, deadlines and wake accounting
-/// stay identical; the payload is staged in the static
-/// workspace sector. The AHCI sink window-checks every
-/// write LBA before any command is built.
+/// STO-15/16 (ADR-148/149): submit one store
+/// operation to virtio-blk (async, unchanged) or to
+/// the retained AHCI/NVMe session. Session execution
+/// is synchronous at poll time (the drivers poll
+/// anyway), so the io state machine, deadlines and
+/// wake accounting stay identical; the payload is
+/// staged in the static workspace sector. The session
+/// sink window-checks every write LBA before any
+/// command is built.
 fn submit_op(
     context: &mut UnifiedContext,
-    ahci: bool,
+    session_backed: bool,
     op: BlockOp,
     lba: u64,
     data: Option<&[u8; crate::storage::SECTOR_BYTES]>,
 ) -> bool {
-    if !ahci {
+    if !session_backed {
         return submit(
             &mut context.store_dev,
             &mut context.store_queue,
@@ -51,63 +52,74 @@ fn submit_op(
         );
     }
     let workspace = install_workspace();
-    if workspace.ahci_session.is_none() || workspace.ahci_pending.is_some() {
+    if workspace.session.is_none() || workspace.session_pending.is_some() {
         return false;
     }
-    workspace.ahci_pending = Some(match op {
+    workspace.session_pending = Some(match op {
         BlockOp::Write => {
             let Some(data) = data else { return false };
             if !core::ptr::eq(data, &workspace.sector) {
                 workspace.sector.copy_from_slice(data);
             }
-            AhciPending::Write { lba }
+            SessionPending::Write { lba }
         }
-        BlockOp::Flush => AhciPending::Flush,
-        BlockOp::Read => AhciPending::Read { lba },
+        BlockOp::Flush => SessionPending::Flush,
+        BlockOp::Read => SessionPending::Read { lba },
     });
     true
 }
 
-/// STO-15: poll counterpart of `submit_op`. AHCI
-/// executes the pending operation now and reports
-/// completion in the same pass.
+/// STO-15/16: poll counterpart of `submit_op`. The
+/// retained session executes the pending operation
+/// now and reports completion in the same pass.
 fn poll_op(
     context: &mut UnifiedContext,
-    ahci: bool,
+    session_backed: bool,
     read_out: Option<&mut [u8; crate::storage::SECTOR_BYTES]>,
 ) -> Result<bool, ()> {
-    if !ahci {
+    if !session_backed {
         return poll(&mut context.store_dev, &mut context.store_queue, read_out);
     }
     let workspace = install_workspace();
-    let Some(pending) = workspace.ahci_pending.take() else {
+    let Some(pending) = workspace.session_pending.take() else {
         return Err(());
     };
-    let Some(session) = workspace.ahci_session.as_mut() else {
+    let Some(session) = workspace.session.as_mut() else {
         return Err(());
     };
-    let result = match pending {
-        AhciPending::Write { lba } => session.write_sector(lba, &workspace.sector),
-        AhciPending::Flush => session.flush(),
-        AhciPending::Read { lba } => match read_out {
-            Some(out) => session.read_sector(lba, out),
+    let ok = match (session, pending) {
+        (RetainedSession::Ahci(session), SessionPending::Write { lba }) => {
+            session.write_sector(lba, &workspace.sector).is_ok()
+        }
+        (RetainedSession::Ahci(session), SessionPending::Flush) => session.flush().is_ok(),
+        (RetainedSession::Ahci(session), SessionPending::Read { lba }) => match read_out {
+            Some(out) => session.read_sector(lba, out).is_ok(),
+            None => return Err(()),
+        },
+        (RetainedSession::Nvme(session), SessionPending::Write { lba }) => {
+            session.write_sector(lba, &workspace.sector).is_ok()
+        }
+        (RetainedSession::Nvme(session), SessionPending::Flush) => session.flush().is_ok(),
+        (RetainedSession::Nvme(session), SessionPending::Read { lba }) => match read_out {
+            Some(out) => session.read_sector(lba, out).is_ok(),
             None => return Err(()),
         },
     };
-    match result {
-        Ok(()) => Ok(true),
-        Err(_) => Err(()),
+    if ok {
+        Ok(true)
+    } else {
+        Err(())
     }
 }
 
-fn flush_op(context: &mut UnifiedContext, ahci: bool) -> bool {
-    submit_op(context, ahci, BlockOp::Flush, 0, None)
+fn flush_op(context: &mut UnifiedContext, session_backed: bool) -> bool {
+    submit_op(context, session_backed, BlockOp::Flush, 0, None)
 }
 
-/// STO-15: a store device exists when virtio-blk is
-/// present or the store is mounted from AHCI.
+/// STO-15/16: a store device exists when virtio-blk
+/// is present or the store is mounted from a session.
 fn store_present(context: &UnifiedContext) -> bool {
-    context.store_dev.present() || install_workspace().ahci_store
+    context.store_dev.present() || install_workspace().session_store
 }
 
 fn now() -> u64 {
@@ -122,9 +134,9 @@ fn now() -> u64 {
 /// class (`store-write-failed`, `store-flush-timeout`,
 /// ...); its domain is storage by prefix.
 fn contain_io_failure(context: &mut UnifiedContext, class: &str, errno: i64) {
-    // STO-15: a contained AHCI operation never executes
+    // STO-15/16: a contained session operation never executes
     // late; drop its pending slot with the request.
-    install_workspace().ahci_pending = None;
+    install_workspace().session_pending = None;
     let Some(op) = context.io.take() else {
         return;
     };
@@ -325,12 +337,13 @@ pub(super) fn start_install_format(
         0,
         generation,
     );
-    // STO-15: arm the AHCI sink window to exactly the
-    // two header sectors plus the store slots inside
-    // the data partition; GPT/ESP/reserved are outside
-    // it and can never be written through this path.
-    if plan.ahci_source {
-        if let Some(session) = install_workspace().ahci_session.as_mut() {
+    // STO-15/16: arm the session sink window to
+    // exactly the two header sectors plus the store
+    // slots inside the data partition; GPT/ESP/
+    // reserved are outside it and can never be
+    // written through this path.
+    if plan.ahci_source || plan.nvme_source {
+        if let Some(session) = install_workspace().session.as_mut() {
             session.arm_write_window(
                 data.first_lba,
                 data.first_lba + 2 + crate::storage::SLOT_COUNT as u64,
@@ -339,7 +352,7 @@ pub(super) fn start_install_format(
     }
     if !submit_op(
         context,
-        plan.ahci_source,
+        plan.ahci_source || plan.nvme_source,
         BlockOp::Write,
         data.first_lba,
         Some(&sector),
@@ -414,7 +427,7 @@ pub(super) fn start_format(
     }
     if !submit_op(
         context,
-        install_workspace().ahci_store,
+        install_workspace().session_store,
         BlockOp::Write,
         store_slot_lba(0),
         Some(&[0u8; crate::storage::SECTOR_BYTES]),
@@ -466,7 +479,7 @@ pub(super) fn start(
         let record = append.record;
         if !submit_op(
             context,
-            install_workspace().ahci_store,
+            install_workspace().session_store,
             BlockOp::Write,
             store_slot_lba(context.store.next_slot),
             Some(&encode_record(&record)),
@@ -505,7 +518,7 @@ pub(super) fn start(
         context.io_tracker.begin(IoClass::StoreStopFlush, now());
         Operation::Stopping
     } else {
-        if !flush_op(context, install_workspace().ahci_store) {
+        if !flush_op(context, install_workspace().session_store) {
             // REC-01: stop-flush submit refused; the
             // power stop still proceeds degraded, with
             // init io-blocked for exactly one service
@@ -574,11 +587,11 @@ pub(super) fn service(context: &mut UnifiedContext) {
         }
         _ => None,
     };
-    let ahci_op = match &context.io {
-        Some(Operation::InstallFormat { plan, .. }) => plan.ahci_source,
-        _ => install_workspace().ahci_store,
+    let session_op = match &context.io {
+        Some(Operation::InstallFormat { plan, .. }) => plan.ahci_source || plan.nvme_source,
+        _ => install_workspace().session_store,
     };
-    match poll_op(context, ahci_op, read_out) {
+    match poll_op(context, session_op, read_out) {
         Ok(false) => return,
         Err(()) => {
             // REC-01: a failed write/flush leaves
@@ -606,7 +619,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
             if slot + 1 < crate::storage::SLOT_COUNT as u64 {
                 if !submit_op(
                     context,
-                    install_workspace().ahci_store,
+                    install_workspace().session_store,
                     BlockOp::Write,
                     store_slot_lba((slot + 1) as usize),
                     Some(&[0u8; crate::storage::SECTOR_BYTES]),
@@ -622,7 +635,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
                 });
                 return;
             }
-            if !flush_op(context, install_workspace().ahci_store) {
+            if !flush_op(context, install_workspace().session_store) {
                 context.io = Some(Operation::EraseFlushing { record });
                 contain_io_failure(context, "store-format-flush-uncertain", EIO);
                 return;
@@ -644,7 +657,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
             };
             if !submit_op(
                 context,
-                install_workspace().ahci_store,
+                install_workspace().session_store,
                 BlockOp::Write,
                 store_slot_lba(0),
                 Some(&encode_record(&record)),
@@ -659,7 +672,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
         }
         Operation::Writing(append) => {
             context.io_tracker.complete(now());
-            if !flush_op(context, install_workspace().ahci_store) {
+            if !flush_op(context, install_workspace().session_store) {
                 // REC-01: flush submit refused after the
                 // write landed; persistence is uncertain,
                 // so the record is not committed.
@@ -808,13 +821,14 @@ pub(super) fn service(context: &mut UnifiedContext) {
                 context.store.record.node_id = plan.identity;
                 install_workspace().store_base_lba = data.first_lba + 2;
                 install_workspace().store_end_lba = data.last_lba + 1;
-                // STO-15: an AHCI format mounts the store
-                // from the retained session in this boot;
-                // narrow the sink window to the store
-                // slots so headers can never be rewritten.
-                if plan.ahci_source {
-                    install_workspace().ahci_store = true;
-                    if let Some(session) = install_workspace().ahci_session.as_mut() {
+                // STO-15/16: a session format mounts the
+                // store from the retained session in this
+                // boot; narrow the sink window to the
+                // store slots so headers can never be
+                // rewritten.
+                if plan.ahci_source || plan.nvme_source {
+                    install_workspace().session_store = true;
+                    if let Some(session) = install_workspace().session.as_mut() {
                         session.arm_write_window(
                             data.first_lba + 2,
                             data.first_lba + 2 + crate::storage::SLOT_COUNT as u64,
@@ -897,7 +911,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
                 }
                 if !submit_op(
                     context,
-                    plan.ahci_source,
+                    plan.ahci_source || plan.nvme_source,
                     op,
                     lba,
                     has_payload.then(|| &install_workspace().sector),

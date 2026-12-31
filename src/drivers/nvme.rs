@@ -13,8 +13,14 @@
 //! STO-14 (ADR-147): the controller stays enabled
 //! inside a `Session` so the existing GPT/ESP/
 //! install-plan discovery can stream bounded
-//! single-sector reads over NVMe; still no write
-//! command, never mounted, shut down on close.
+//! single-sector reads over NVMe; shut down on close.
+//! STO-16 (ADR-149): the session also carries bounded
+//! single-block Write + Flush, but only inside an
+//! explicitly armed write window (the data-partition
+//! header/store-slot sectors during the consent
+//! format, then the mounted store slots). The sink
+//! refuses every write outside that window without
+//! issuing a command.
 
 use super::pci::{pci_read, pci_write};
 
@@ -46,6 +52,12 @@ pub(crate) enum NvmeClass {
     /// STO-14: discovery read budget exhausted; the
     /// accumulated plan is discarded fail-closed.
     ReadBudget,
+    /// STO-16: write outside the armed window (or no
+    /// window armed); refused without a command.
+    WriteRefused,
+    WriteFailed,
+    WriteBudget,
+    FlushFailed,
 }
 
 impl NvmeClass {
@@ -63,6 +75,10 @@ impl NvmeClass {
             Self::UnsupportedSectorSize => "unsupported-sector-size",
             Self::ReadFailed => "read-failed",
             Self::ReadBudget => "read-budget",
+            Self::WriteRefused => "write-refused",
+            Self::WriteFailed => "write-failed",
+            Self::WriteBudget => "write-budget",
+            Self::FlushFailed => "flush-failed",
         }
     }
 }
@@ -79,6 +95,7 @@ pub(crate) struct Identify {
     pub(crate) model: [u8; 40],
     pub(crate) serial: [u8; 20],
     pub(crate) capacity_sectors: u64,
+    pub(crate) volatile_write_cache: bool,
 }
 
 /// Decode BAR0: memory BAR, optionally 64-bit (upper
@@ -170,9 +187,10 @@ pub(crate) fn parse_identify_namespace(data: &[u8; 512]) -> Result<u64, NvmeClas
 }
 
 /// One 64-byte submission queue entry as dwords.
-/// Only Identify, Set Features (number of queues),
-/// Create I/O CQ/SQ and Read opcodes are ever passed;
-/// there is no write path.
+/// Opcodes ever passed: Identify, Set Features
+/// (number of queues), Create I/O CQ/SQ, Read, and
+/// STO-16 Write/Flush (window-checked in the session
+/// sink before any command is built).
 pub(crate) fn build_command(
     opcode: u8,
     cid: u16,
@@ -197,6 +215,17 @@ pub(crate) fn build_command(
 /// into PRP1. CDW12 carries NLB in bits 15:0.
 pub(crate) fn build_read(cid: u16, nsid: u32, lba: u64, prp1: u64) -> [u32; 16] {
     build_command(0x02, cid, nsid, prp1, lba as u32, (lba >> 32) as u32, 0)
+}
+
+/// STO-16 Write command: one 512-byte block (NLB=0)
+/// at `lba` from PRP1, no FUA (Flush is explicit).
+pub(crate) fn build_write(cid: u16, nsid: u32, lba: u64, prp1: u64) -> [u32; 16] {
+    build_command(0x01, cid, nsid, prp1, lba as u32, (lba >> 32) as u32, 0)
+}
+
+/// STO-16 Flush command (opcode 0x00, no data).
+pub(crate) fn build_flush(cid: u16, nsid: u32) -> [u32; 16] {
+    build_command(0x00, cid, nsid, 0, 0, 0, 0)
 }
 
 /// Completion status field (CQE dword 3 bits 31:17);
@@ -233,6 +262,12 @@ fn dma_read32(hhdm: u64, physical: u64) -> u32 {
 fn dma_read8(hhdm: u64, physical: u64) -> u8 {
     // SAFETY: as dma_write32, read side.
     unsafe { core::ptr::read_volatile((hhdm + physical) as *const u8) }
+}
+
+fn dma_write8(hhdm: u64, physical: u64, value: u8) {
+    // SAFETY: as dma_write32; byte stores stage the
+    // write sector in the claimed DMA data page.
+    unsafe { core::ptr::write_volatile((hhdm + physical) as *mut u8, value) }
 }
 
 fn spin_until(mut ready: impl FnMut() -> bool) -> bool {
@@ -389,6 +424,13 @@ impl Probe {
         self.submit(false, command)
     }
 
+    fn stage_data(&self, data: &[u8; 512]) {
+        for (index, byte) in data.iter().enumerate() {
+            dma_write8(self.hhdm, self.dma_phys + OFF_DATA + index as u64, *byte);
+        }
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    }
+
     fn copy_data(&self, out: &mut [u8; 512]) {
         for (index, byte) in out.iter_mut().enumerate() {
             *byte = dma_read8(self.hhdm, self.dma_phys + OFF_DATA + index as u64);
@@ -412,20 +454,38 @@ impl Probe {
 /// stop.
 pub(crate) const MAX_DISCOVERY_READS: u32 = 40_000;
 
-/// STO-14: enabled read-only NVMe session. The
-/// controller is brought up once, Identify runs at
-/// open, then bounded single-sector Read commands
-/// stream discovery. The first failure is latched:
-/// later reads refuse without touching the device, so
+/// STO-16: hard cap on session writes (format sequence
+/// is 19 writes; each store append is one), mirroring
+/// AHCI. Exhaustion classifies fail-closed.
+pub(crate) const MAX_SESSION_WRITES: u32 = 40_000;
+
+/// STO-14: enabled NVMe session. The controller is
+/// brought up once, Identify runs at open, then
+/// bounded single-sector Read commands stream
+/// discovery. The first failure is latched: later
+/// operations refuse without touching the device, so
 /// a mid-scan failure discards the accumulated plan.
 /// `close` shuts the controller down (CC.EN=0); every
 /// open failure path after enable also shuts down.
-/// No write/flush/format command exists in this
-/// module.
+/// STO-16: Write + Flush exist only behind an armed
+/// write window; the sink refuses any LBA outside it
+/// (GPT/ESP/reserved can never be in the window the
+/// caller arms) without a command.
 pub(crate) struct Session {
     probe: Probe,
     capacity_sectors: u64,
     reads: u32,
+    writes: u32,
+    /// Armed write window `[first, end)`; `None` until
+    /// the consent format or a formatted-store mount
+    /// arms it. Checked here, at the sink, on every
+    /// write before any command is built.
+    write_window: Option<(u64, u64)>,
+    /// Identify Controller VWC (byte 525 bit 0): Flush
+    /// is issued only when a volatile write cache is
+    /// present; without one writes are non-volatile
+    /// and Flush may be an invalid opcode.
+    volatile_write_cache: bool,
     failure: Option<NvmeClass>,
 }
 
@@ -494,6 +554,9 @@ impl Session {
                     probe,
                     capacity_sectors: identify.capacity_sectors,
                     reads: 0,
+                    writes: 0,
+                    write_window: None,
+                    volatile_write_cache: identify.volatile_write_cache,
                     failure: None,
                 },
                 identify,
@@ -513,6 +576,7 @@ impl Session {
         // staged; NN is read from the DMA page.
         probe.admin(0x06, 0, data, 1, 0)?;
         let nn = dma_read32(probe.hhdm, data + 516);
+        let volatile_write_cache = dma_read8(probe.hhdm, data + 525) & 1 != 0;
         probe.copy_data(sector);
         let (model, serial) = parse_identify_controller(sector, nn)?;
         probe.admin(0x06, 1, data, 0, 0)?;
@@ -541,6 +605,7 @@ impl Session {
             model,
             serial,
             capacity_sectors: capacity,
+            volatile_write_cache,
         })
     }
 
@@ -580,6 +645,81 @@ impl Session {
                 Err(NvmeClass::ControllerTimeout) => Err(NvmeClass::ControllerTimeout),
                 Err(_) => Err(NvmeClass::ReadFailed),
             }
+        };
+        if let Err(class) = result {
+            self.failure = Some(class);
+        }
+        result
+    }
+
+    pub(crate) fn writes(&self) -> u32 {
+        self.writes
+    }
+
+    /// STO-16: arm (or narrow/move) the write window.
+    /// The caller proves the window lies inside the
+    /// ready plan's data partition; the sink then
+    /// enforces it on every single write.
+    pub(crate) fn arm_write_window(&mut self, first: u64, end: u64) {
+        self.write_window = Some((first, end));
+    }
+
+    /// One bounded block write. Refused without a
+    /// command when no window is armed, the LBA lies
+    /// outside it or beyond capacity, or the write
+    /// budget is exhausted; device errors latch. A
+    /// refused write is a caller bug, not a device
+    /// failure, and does not latch.
+    pub(crate) fn write_sector(&mut self, lba: u64, data: &[u8; 512]) -> Result<(), NvmeClass> {
+        if let Some(class) = self.failure {
+            return Err(class);
+        }
+        let in_window = self
+            .write_window
+            .is_some_and(|(first, end)| (first..end).contains(&lba));
+        let result = if !in_window || lba >= self.capacity_sectors {
+            Err(NvmeClass::WriteRefused)
+        } else if self.writes >= MAX_SESSION_WRITES {
+            Err(NvmeClass::WriteBudget)
+        } else {
+            self.writes += 1;
+            self.probe.stage_data(data);
+            self.probe.cid = self.probe.cid.wrapping_add(1);
+            let command = build_write(self.probe.cid, 1, lba, self.probe.dma_phys + OFF_DATA);
+            match self.probe.submit(true, command) {
+                Ok(_) => Ok(()),
+                Err(NvmeClass::ControllerTimeout) => Err(NvmeClass::ControllerTimeout),
+                Err(_) => Err(NvmeClass::WriteFailed),
+            }
+        };
+        if let Err(class) = result {
+            if class != NvmeClass::WriteRefused {
+                self.failure = Some(class);
+            }
+        }
+        result
+    }
+
+    /// Flush. Only meaningful after writes; refused
+    /// when no window was ever armed. Without a
+    /// volatile write cache the writes are already
+    /// non-volatile and no command is issued.
+    pub(crate) fn flush(&mut self) -> Result<(), NvmeClass> {
+        if let Some(class) = self.failure {
+            return Err(class);
+        }
+        if self.write_window.is_none() {
+            return Err(NvmeClass::WriteRefused);
+        }
+        if !self.volatile_write_cache {
+            return Ok(());
+        }
+        self.probe.cid = self.probe.cid.wrapping_add(1);
+        let command = build_flush(self.probe.cid, 1);
+        let result = match self.probe.submit(true, command) {
+            Ok(_) => Ok(()),
+            Err(NvmeClass::ControllerTimeout) => Err(NvmeClass::ControllerTimeout),
+            Err(_) => Err(NvmeClass::FlushFailed),
         };
         if let Err(class) = result {
             self.failure = Some(class);
@@ -655,6 +795,14 @@ mod tests {
         assert_eq!(read[10], 0x0304_0506);
         assert_eq!(read[11], 0x0102);
         assert_eq!(read[12], 0); // NLB=0: one block
+        let write = build_write(8, 1, 0x0102_0304_0506, 0x1_0000_1000);
+        assert_eq!(write[0], 0x01 | (8 << 16));
+        assert_eq!(write[10], 0x0304_0506);
+        assert_eq!(write[12], 0); // NLB=0, no FUA
+        let flush = build_flush(9, 1);
+        assert_eq!(flush[0], 9 << 16);
+        assert_eq!(flush[1], 1);
+        assert!(flush[2..].iter().all(|dword| *dword == 0));
         assert_eq!(completion_status(1 << 16), 0);
         assert_eq!(completion_status((0x281 << 17) | (1 << 16)), 0x281);
     }

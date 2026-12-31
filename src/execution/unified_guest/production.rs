@@ -590,12 +590,10 @@ fn nvme_discovery(
         return Ok((boot_class, None));
     }
     let mut reader = SectorReader::Nvme(session);
-    let plan = readonly_discovery(&mut reader, &second, sector, "nvme", "nvme-readonly").map(
-        |mut plan| {
-            plan.nvme_readonly = true;
-            plan
-        },
-    );
+    let plan = readonly_discovery(&mut reader, &second, sector, "nvme", "nvme").map(|mut plan| {
+        plan.nvme_source = true;
+        plan
+    });
     Ok((boot_class, plan))
 }
 
@@ -780,10 +778,10 @@ fn print_readonly_discovery(
             }
             serial::write_str(" confirm=none");
         }
-        // STO-15: a ready, non-recovered AHCI plan is
-        // consent-gated executable; NVMe and recovered
-        // or blocked plans stay refused.
-        serial::write_str(if source == "ahci" && plan.ready && !plan.recovered {
+        // STO-15/16: a ready, non-recovered AHCI or
+        // NVMe plan is consent-gated executable;
+        // recovered or blocked plans stay refused.
+        serial::write_str(if plan.ready && !plan.recovered {
             " execution=consent-gated class="
         } else {
             " execution=refused class="
@@ -793,19 +791,67 @@ fn print_readonly_discovery(
     }
 }
 
-/// STO-15 (ADR-148): journal classification and, for a
-/// formatted journal, store mount + boot append over
-/// the AHCI session, mirroring STO-07/08/09 on virtio.
-/// Returns (journal state, keep session, mounted).
-/// The session is kept only for a consent-executable
-/// none/intent journal or a writable mounted store;
-/// every other state closes it with zero writes. Boot
-/// never writes except the mounted store's boot append
-/// inside the armed slot window.
+/// STO-15/16: the session operations the install
+/// state machine needs, identical for AHCI and NVMe.
+/// Errors collapse to `Err(())`: classification lives
+/// in the journal/identity state, not the transport.
+#[cfg(zyros_runtime)]
+trait InstallSession {
+    fn read_sector(&mut self, lba: u64, out: &mut [u8; 512]) -> Result<(), ()>;
+    fn write_sector(&mut self, lba: u64, data: &[u8; 512]) -> Result<(), ()>;
+    fn flush(&mut self) -> Result<(), ()>;
+    fn arm_write_window(&mut self, first: u64, end: u64);
+}
+
+#[cfg(zyros_runtime)]
+impl InstallSession for crate::drivers::ahci::Session {
+    fn read_sector(&mut self, lba: u64, out: &mut [u8; 512]) -> Result<(), ()> {
+        crate::drivers::ahci::Session::read_sector(self, lba, out).map_err(|_| ())
+    }
+    fn write_sector(&mut self, lba: u64, data: &[u8; 512]) -> Result<(), ()> {
+        crate::drivers::ahci::Session::write_sector(self, lba, data).map_err(|_| ())
+    }
+    fn flush(&mut self) -> Result<(), ()> {
+        crate::drivers::ahci::Session::flush(self).map_err(|_| ())
+    }
+    fn arm_write_window(&mut self, first: u64, end: u64) {
+        crate::drivers::ahci::Session::arm_write_window(self, first, end);
+    }
+}
+
+#[cfg(zyros_runtime)]
+impl InstallSession for crate::drivers::nvme::Session {
+    fn read_sector(&mut self, lba: u64, out: &mut [u8; 512]) -> Result<(), ()> {
+        crate::drivers::nvme::Session::read_sector(self, lba, out).map_err(|_| ())
+    }
+    fn write_sector(&mut self, lba: u64, data: &[u8; 512]) -> Result<(), ()> {
+        crate::drivers::nvme::Session::write_sector(self, lba, data).map_err(|_| ())
+    }
+    fn flush(&mut self) -> Result<(), ()> {
+        crate::drivers::nvme::Session::flush(self).map_err(|_| ())
+    }
+    fn arm_write_window(&mut self, first: u64, end: u64) {
+        crate::drivers::nvme::Session::arm_write_window(self, first, end);
+    }
+}
+
+/// STO-15/16 (ADR-148/149): journal classification
+/// and, for a formatted journal, store mount + boot
+/// append over the AHCI/NVMe session, mirroring
+/// STO-07/08/09 on virtio. Returns (journal state,
+/// keep session, mounted). The session is kept only
+/// for a consent-executable none/intent journal or a
+/// writable mounted store; every other state closes
+/// it with zero writes. Boot never writes except the
+/// mounted store's boot append inside the armed slot
+/// window.
 #[cfg(zyros_runtime)]
 #[inline(never)]
-fn ahci_install_state(
-    session: &mut crate::drivers::ahci::Session,
+fn session_install_state<S: InstallSession>(
+    session: &mut S,
+    source: &'static str,
+    read_fail: &'static str,
+    boot_fail: &'static str,
     plan: crate::install::Plan,
     store_state: &mut crate::storage::StoreState,
 ) -> (crate::install::FormatState, bool, bool) {
@@ -839,7 +885,7 @@ fn ahci_install_state(
                 .read_sector(base + index as u64, &mut install_workspace().sector)
                 .is_err()
             {
-                fail("ahci-store-read", base + index as u64);
+                fail(read_fail, base + index as u64);
             }
             let workspace = install_workspace();
             workspace.scan.observe(index, &workspace.sector);
@@ -856,7 +902,7 @@ fn ahci_install_state(
                 session.arm_write_window(base, base + crate::storage::SLOT_COUNT as u64);
                 install_workspace().store_base_lba = base;
                 install_workspace().store_end_lba = data.last_lba + 1;
-                install_workspace().ahci_store = true;
+                install_workspace().session_store = true;
                 mounted = true;
                 if let Some(record) = store_state.boot_record_with_identity(plan.identity) {
                     let slot = crate::storage::StoreState::slot_lba(
@@ -870,7 +916,7 @@ fn ahci_install_state(
                     if session.write_sector(slot, &workspace.sector).is_err()
                         || session.flush().is_err()
                     {
-                        fail("ahci-store-boot-append", record.seq);
+                        fail(boot_fail, record.seq);
                     }
                     store_state.writes += 1;
                     store_state.flushes += 1;
@@ -879,7 +925,9 @@ fn ahci_install_state(
             }
         }
     }
-    serial::write_str("[INFO] install-state source=ahci state=");
+    serial::write_str("[INFO] install-state source=");
+    serial::write_str(source);
+    serial::write_str(" state=");
     serial::write_str(state.as_str());
     serial::write_str(" generation=");
     serial::write_dec_u64(state.generation());
@@ -903,7 +951,9 @@ fn ahci_install_state(
         " store=refused\r\n"
     });
     if let Some(identity) = identity {
-        serial::write_str("[INFO] store-identity source=ahci state=");
+        serial::write_str("[INFO] store-identity source=");
+        serial::write_str(source);
+        serial::write_str(" state=");
         serial::write_str(identity.as_str());
         serial::write_str(" identity=");
         serial::write_hex_u64(plan.identity);
@@ -1002,6 +1052,7 @@ fn nvme_record(
     boot_class: &str,
     reads: u32,
     failure: Option<crate::drivers::nvme::NvmeClass>,
+    writes_class: &str,
 ) {
     use crate::arch::x86_64::serial;
     serial::write_str("[INFO] nvme class=ok slot=");
@@ -1034,7 +1085,9 @@ fn nvme_record(
         serial::write_str(" read_class=");
         serial::write_str(class.as_str());
     }
-    serial::write_str(" writes=refused\r\n");
+    serial::write_str(" writes=");
+    serial::write_str(writes_class);
+    serial::write_str("\r\n");
 }
 
 #[cfg(zyros_runtime)]
@@ -2041,8 +2094,11 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                                         && install_workspace().readonly_plan.is_none()
                                     {
                                         install_workspace().readonly_plan = Some(*plan);
-                                        let (state, keep, mounted) = ahci_install_state(
+                                        let (state, keep, mounted) = session_install_state(
                                             &mut session,
+                                            "ahci",
+                                            "ahci-store-read",
+                                            "ahci-store-boot-append",
                                             *plan,
                                             &mut store_state,
                                         );
@@ -2055,7 +2111,8 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                                             writes_class = "consent-gated";
                                         }
                                         if keep {
-                                            install_workspace().ahci_session = Some(session);
+                                            install_workspace().session =
+                                                Some(RetainedSession::Ahci(session));
                                         } else {
                                             session.close();
                                         }
@@ -2126,18 +2183,18 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         }
     }
 
-    // STO-13/14 (ADR-146/147): NVMe read-only probe +
-    // GPT/ESP/install-plan discovery over bounded
-    // NVMe sector reads, mirroring AHCI. Discovery is
-    // config reads only; two DMA frames are claimed
-    // (and retained) only when a controller exists, so
-    // diskless boots keep exact Buddy accounting. The
-    // NVMe disk is never mounted or written; its plan
-    // is kept only so the consent command can refuse
-    // it classed (`nvme-readonly`) when no virtio or
-    // AHCI plan exists (priority: virtio, then AHCI,
-    // then NVMe; discovery records print for every
-    // present source).
+    // STO-13/14 (ADR-146/147): NVMe probe + GPT/ESP/
+    // install-plan discovery over bounded NVMe sector
+    // reads, mirroring AHCI. Discovery is config reads
+    // only; two DMA frames are claimed (and retained)
+    // only when a controller exists, so diskless boots
+    // keep exact Buddy accounting.
+    // STO-16 (ADR-149): when no virtio or AHCI plan
+    // exists, the NVMe plan is installed exactly like
+    // AHCI (priority: virtio, then AHCI, then NVMe;
+    // discovery records print for every present
+    // source, but only the highest-priority plan is
+    // installed and its session retained).
     {
         use crate::drivers::nvme;
         let mapped = |bar0: u64| {
@@ -2166,20 +2223,52 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                             Ok((mut session, identify)) => {
                                 let outcome =
                                     nvme_discovery(&mut session, &mut install_workspace().sector);
-                                let reads = session.reads();
-                                let failure = session.failure();
-                                session.close();
+                                let mut writes_class = "refused";
+                                let mut reads = session.reads();
+                                let mut failure = session.failure();
+                                if let Ok((_, Some(plan))) = &outcome {
+                                    if install_plan.is_none()
+                                        && install_workspace().readonly_plan.is_none()
+                                    {
+                                        install_workspace().readonly_plan = Some(*plan);
+                                        let (state, keep, mounted) = session_install_state(
+                                            &mut session,
+                                            "nvme",
+                                            "nvme-store-read",
+                                            "nvme-store-boot-append",
+                                            *plan,
+                                            &mut store_state,
+                                        );
+                                        install_state = state;
+                                        reads = session.reads();
+                                        failure = session.failure();
+                                        if mounted {
+                                            writes_class = "mounted-data";
+                                        } else if keep {
+                                            writes_class = "consent-gated";
+                                        }
+                                        if keep {
+                                            install_workspace().session =
+                                                Some(RetainedSession::Nvme(session));
+                                        } else {
+                                            session.close();
+                                        }
+                                    } else {
+                                        session.close();
+                                    }
+                                } else {
+                                    session.close();
+                                }
                                 match outcome {
                                     Ok((boot_class, plan)) => {
-                                        if install_workspace().readonly_plan.is_none() {
-                                            install_workspace().readonly_plan = plan;
-                                        }
+                                        let _ = plan;
                                         nvme_record(
                                             &controller,
                                             &identify,
                                             boot_class,
                                             reads,
                                             failure,
+                                            writes_class,
                                         );
                                     }
                                     Err(class) => {
