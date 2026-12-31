@@ -30,6 +30,12 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- AHCI read-only data path candidate (STO-11, ADR-144):
+  bounded controller/port discovery, IDENTIFY DEVICE and
+  sector 0/1 READ DMA EXT classification with classified
+  failures and no write path; the AHCI disk is observed,
+  not mounted. Candidate until exact-commit CI.
+
 - Backup GPT recovery candidate (STO-10, ADR-143):
   read-only discovery through the backup GPT when the
   primary does not validate, cross-checked against the

@@ -1,3 +1,21 @@
+## AHCI read-only data path (STO-11, ADR-144, candidate)
+
+First AHCI function on bus 0: BAR5/ABAR decoded bounded,
+ABAR page proven present via HHDM before any MMIO read,
+memory+bus-master enabled with INTx disabled, PI ports
+scanned for DET=3/IPM=1 and ATA signature. One Buddy DMA
+frame claimed/retained only when an ATA port exists
+(diskless accounting exact); IDENTIFY DEVICE and
+single-sector READ DMA EXT of sectors 0/1 through slot 0,
+bounded polling, classified timeouts, port stopped after.
+Boot record `[INFO] ahci class=ok ... model=..
+capacity_sectors=.. boot=protective-mbr+gpt
+writes=refused`; no write command exists in the driver
+and the AHCI disk is not mounted. Acceptance after
+exact-commit CI; guest proof
+`scripts/test_ahci_readonly.py` CI wiring rides the
+pending manual workflow package.
+
 ## Backup GPT recovery (STO-10, ADR-143, candidate)
 
 A protective-MBR disk whose primary GPT header or entry
