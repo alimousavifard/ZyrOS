@@ -30,6 +30,13 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- AHCI discovery candidate (STO-12, ADR-145):
+  GPT/ESP/bootloader/install-plan discovery over bounded
+  read-only AHCI sector reads with `source=ahci` records;
+  the disk is never mounted or written and consent
+  format refuses `class=ahci-readonly`. Candidate until
+  exact-commit CI.
+
 - AHCI read-only data path candidate (STO-11, ADR-144):
   bounded controller/port discovery, IDENTIFY DEVICE and
   sector 0/1 READ DMA EXT classification with classified

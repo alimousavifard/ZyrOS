@@ -982,6 +982,18 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     return;
                 }
                 let plan = plan.expect("consent implies plan");
+                // STO-12 (ADR-145): a plan discovered
+                // over read-only AHCI sector reads is
+                // never executed; the AHCI disk is not
+                // mounted or written in this increment.
+                if plan.ahci_readonly {
+                    serial::write_str(
+                        "[INFO] install-format result=refused class=ahci-readonly writes=0\r\n",
+                    );
+                    frame.rax = (-EBUSY) as u64;
+                    resume(context, id, slot, frame);
+                    return;
+                }
                 // STO-10 (ADR-143): a layout recovered
                 // from the backup GPT may mount an
                 // existing formatted store, but format
