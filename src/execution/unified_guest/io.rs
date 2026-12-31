@@ -701,8 +701,9 @@ pub(super) fn service(context: &mut UnifiedContext) {
                 // STO-08: mount the freshly erased store
                 // region in this boot too, in place (no
                 // MountScan/StoreState stack temporaries);
-                // counters carry over, identity is the
-                // plan identity.
+                // counters carry over; STO-09 provisions
+                // the plan identity as the store identity,
+                // persisted by the first append.
                 install_workspace().scan.reset();
                 context.store.mount_at_into(
                     &install_workspace().scan,
@@ -719,7 +720,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
                 serial::write_hex_u64(plan.identity);
                 serial::write_str(" data=p");
                 serial::write_dec_u64(u64::from(data.index));
-                serial::write_str(" readback=ok store=mounted-data\r\n");
+                serial::write_str(" readback=ok store=mounted-data store-identity=provisioned\r\n");
                 count_flush = false;
                 0
             } else {

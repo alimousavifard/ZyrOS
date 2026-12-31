@@ -1,3 +1,19 @@
+## Store identity provisioning (STO-09, ADR-142, candidate)
+
+A ready plan with a formatted, identity-matching journal
+classifies the mounted store identity in the mount scan:
+provision (empty or torn-only store; the boot append
+persists the plan identity as the node identity,
+boot_count 1), reuse (verbatim, never rewritten), mismatch
+and duplicate (fail closed read-only, appends refused,
+disk unchanged) and unsupported (FIX-02 rule). The consent
+format provisions in the same boot. Legacy/fresh identity
+generation and demo counters unchanged; classification
+state lives in the static install workspace, dispatcher
+context unchanged. Acceptance after exact-commit CI; guest
+proof `scripts/test_store_identity.py` CI wiring rides the
+pending manual workflow package.
+
 ## Data-partition store mount (STO-08, ADR-141, candidate)
 
 A ready plan with a formatted, identity-matching journal
