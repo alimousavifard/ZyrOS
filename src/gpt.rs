@@ -293,6 +293,46 @@ pub fn backup_consistent(
     Ok(())
 }
 
+/// STO-17 (ADR-150): reconstruct the primary header
+/// sector from a validated backup header. The entry
+/// array is copied verbatim to LBA 2 by the caller, so
+/// the entries CRC carries over unchanged; only
+/// `my_lba`, `alternate_lba` and `entries_lba` move and
+/// the header CRC is recomputed over a 92-byte header
+/// with the rest of the sector zeroed. Refuses (`None`)
+/// when the backup facts cannot describe a primary:
+/// the backup must sit at the last LBA pointing back
+/// at LBA 1, and the usable range must start after the
+/// reconstructed primary array, so repair can never
+/// overwrite a partition the backup layout claims.
+pub fn primary_header_sector(backup: &Header, capacity_sectors: u64) -> Option<[u8; SECTOR_BYTES]> {
+    if capacity_sectors < 3
+        || backup.my_lba != capacity_sectors - 1
+        || backup.alternate_lba != 1
+        || backup.first_usable_lba < 2 + backup.entry_array_sectors()
+        || backup.last_usable_lba >= capacity_sectors - 1
+        || backup.disk_guid == [0; 16]
+    {
+        return None;
+    }
+    let mut sector = [0u8; SECTOR_BYTES];
+    sector[0..8].copy_from_slice(HEADER_SIGNATURE);
+    sector[8..12].copy_from_slice(&HEADER_REVISION.to_le_bytes());
+    sector[12..16].copy_from_slice(&HEADER_MIN_BYTES.to_le_bytes());
+    sector[24..32].copy_from_slice(&1u64.to_le_bytes());
+    sector[32..40].copy_from_slice(&(capacity_sectors - 1).to_le_bytes());
+    sector[40..48].copy_from_slice(&backup.first_usable_lba.to_le_bytes());
+    sector[48..56].copy_from_slice(&backup.last_usable_lba.to_le_bytes());
+    sector[56..72].copy_from_slice(&backup.disk_guid);
+    sector[72..80].copy_from_slice(&2u64.to_le_bytes());
+    sector[80..84].copy_from_slice(&backup.entry_count.to_le_bytes());
+    sector[84..88].copy_from_slice(&backup.entry_size.to_le_bytes());
+    sector[88..92].copy_from_slice(&backup.entries_crc.to_le_bytes());
+    let crc = crc32(&sector[..HEADER_MIN_BYTES as usize]);
+    sector[16..20].copy_from_slice(&crc.to_le_bytes());
+    Some(sector)
+}
+
 fn parse_header_at(
     sector: &[u8; SECTOR_BYTES],
     capacity_sectors: u64,
@@ -883,5 +923,37 @@ mod tests {
             backup_consistent(&elsewhere, &backup, CAPACITY),
             Err(GptError::BackupMismatch)
         );
+    }
+
+    #[test]
+    fn primary_header_reconstructed_from_backup() {
+        // STO-17: the rebuilt primary validates with
+        // the same parser and the verbatim entry array,
+        // and reconstruction is idempotent.
+        let (backup_sector, array) = backup_table(&[
+            entry(ESP_GUID, 2048, 18431, 1),
+            entry(LINUX_DATA_GUID, 18432, 30719, 2),
+        ]);
+        let backup = parse_backup_header(&backup_sector, CAPACITY).unwrap();
+        let primary = primary_header_sector(&backup, CAPACITY).unwrap();
+        let parsed = parse_header(&primary, CAPACITY).unwrap();
+        assert_eq!(parsed.my_lba, 1);
+        assert_eq!(parsed.alternate_lba, CAPACITY - 1);
+        assert_eq!(parsed.entries_lba, 2);
+        assert_eq!(parsed.disk_guid, backup.disk_guid);
+        assert_eq!(parsed.entries_crc, backup.entries_crc);
+        let gpt = parse_entries(parsed, &array, CAPACITY).unwrap();
+        assert_eq!(gpt.count, 2);
+        assert_eq!(primary_header_sector(&backup, CAPACITY), Some(primary));
+        // A primary header is not a backup to rebuild from.
+        assert_eq!(primary_header_sector(&parsed, CAPACITY), None);
+        // Usable range starting inside the rebuilt
+        // primary array refuses: repair must never
+        // overwrite a claimed partition.
+        let mut tight = backup;
+        tight.first_usable_lba = 34;
+        assert!(primary_header_sector(&tight, CAPACITY).is_some());
+        tight.first_usable_lba = 33;
+        assert_eq!(primary_header_sector(&tight, CAPACITY), None);
     }
 }

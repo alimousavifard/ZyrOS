@@ -344,6 +344,10 @@ class SupervisorInitContractTests(unittest.TestCase):
             "REPLY_INSTALL_REFUSED": "install: refused\n",
             "REPLY_INSTALL_BUSY": "install: busy\n",
             "REPLY_INSTALL_ERROR": "install: error\n",
+            "REPLY_REPAIR_DONE": "repair: done\n",
+            "REPLY_REPAIR_REFUSED": "repair: refused\n",
+            "REPLY_REPAIR_BUSY": "repair: busy\n",
+            "REPLY_REPAIR_ERROR": "repair: error\n",
             "BANNER": "ZYROS-INIT\n",
             "CONSOLE_OK": "ZYROS-CONSOLE-OK\n",
             "TEMPLATE_PING":
@@ -767,7 +771,7 @@ class FsContractTests(unittest.TestCase):
         self.assertIn("VirtioBlk::absent()", production)
 
     def test_install_format_contract_across_layers(self):
-        # STO-07: exact consent line (44), ABI v0.21
+        # STO-07: exact consent line (44), ABI v0.22
         # store op, kernel consent/state gate zero-write,
         # journal io sequence, init reply surface.
         operator = read("src/process/operator.rs")
@@ -783,7 +787,7 @@ class FsContractTests(unittest.TestCase):
         self.assertEqual(abi["STORE_INSTALL_FORMAT"], 7)
         self.assertEqual(
             (abi["ABI_VERSION_MAJOR"], abi["ABI_VERSION_MINOR"]),
-            (0, 21))
+            (0, 22))
         syscall = read("src/execution/unified_guest/syscall.rs")
         self.assertIn("op == STORE_INSTALL_FORMAT", syscall)
         self.assertIn("check_consent", syscall)
@@ -798,6 +802,31 @@ class FsContractTests(unittest.TestCase):
         for name in ("ZYROSDAT", "classify_format",
                      "format_generation", "identity-mismatch"):
             self.assertIn(name, install)
+
+    def test_gpt_repair_contract_across_layers(self):
+        # STO-17: exact repair line (45), ABI v0.22 store
+        # op, kernel recovered/consent gate zero-write,
+        # header-last io sequence, init reply surface.
+        operator = read("src/process/operator.rs")
+        self.assertIn("Self::RepairGpt => 45,", operator)
+        self.assertIn("repair_suffix(trimmed)", operator)
+        self.assertIn('b"repair-gpt REPAIR GPT "', operator)
+        init = init_source()
+        self.assertIn("45 => repair_gpt_command(),", init)
+        self.assertIn("sdk::store_gpt_repair(&suffix)", init)
+        abi = abi_consts()
+        self.assertEqual(abi["STORE_GPT_REPAIR"], 8)
+        syscall = read("src/execution/unified_guest/syscall.rs")
+        self.assertIn("op == STORE_GPT_REPAIR", syscall)
+        self.assertIn("check_repair_consent", syscall)
+        self.assertIn("io::start_gpt_repair", syscall)
+        io = read("src/execution/unified_guest/io.rs")
+        for name in ("REPAIR_COPY_READ", "REPAIR_FLUSH_ENTRIES",
+                     "REPAIR_WRITE_HEADER", "REPAIR_READ_ENTRIES",
+                     "gpt-repair-bounds"):
+            self.assertIn(name, io)
+        gpt = read("src/gpt.rs")
+        self.assertIn("primary_header_sector", gpt)
 
 
 class SdkAbiContractTests(unittest.TestCase):

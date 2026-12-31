@@ -38,6 +38,11 @@ pub const MAX_STREAMED: usize = 128;
 /// Exact phrase destructive execution requires
 /// alongside the identity confirmation suffix.
 pub const CONSENT_PHRASE: &[u8] = b"INSTALL ZYROS";
+/// STO-17 (ADR-150): exact phrase primary-GPT repair
+/// requires alongside the same identity suffix. A
+/// distinct phrase, so install consent can never be
+/// replayed as repair consent or the reverse.
+pub const REPAIR_CONSENT_PHRASE: &[u8] = b"REPAIR GPT";
 /// Enumerated installer steps. STO-07 executes
 /// verify-identity, preserve-esp, format-data and
 /// verify-readback for the header journal; STO-09
@@ -498,13 +503,25 @@ impl Consent {
 /// suffix comparison does not early-exit on mismatch.
 /// A blocked plan refuses every token.
 pub fn check_consent(plan: &Plan, phrase: &[u8], suffix: &[u8]) -> Consent {
+    check_phrase_consent(plan, phrase, CONSENT_PHRASE, suffix)
+}
+
+/// STO-17: repair consent against a ready recovered
+/// plan: exact repair phrase plus the identity suffix.
+/// The caller additionally proves the layout really is
+/// backup-recovered before any write.
+pub fn check_repair_consent(plan: &Plan, phrase: &[u8], suffix: &[u8]) -> Consent {
+    check_phrase_consent(plan, phrase, REPAIR_CONSENT_PHRASE, suffix)
+}
+
+fn check_phrase_consent(plan: &Plan, phrase: &[u8], wanted: &[u8], suffix: &[u8]) -> Consent {
     let expected = confirmation_suffix(plan.identity);
     let mut difference = u8::from(suffix.len() != expected.len());
     for (index, &want) in expected.iter().enumerate() {
         let got = suffix.get(index).copied().unwrap_or(0);
         difference |= got ^ want;
     }
-    if plan.ready && phrase == CONSENT_PHRASE && difference == 0 {
+    if plan.ready && phrase == wanted && difference == 0 {
         Consent::Accepted
     } else {
         Consent::Refused
@@ -821,6 +838,24 @@ mod tests {
         );
         assert_eq!(
             check_consent(&plan, CONSENT_PHRASE, &suffix[..7]),
+            Consent::Refused
+        );
+        // STO-17: repair consent is a distinct phrase;
+        // neither phrase replays as the other.
+        assert_eq!(
+            check_repair_consent(&plan, REPAIR_CONSENT_PHRASE, &suffix),
+            Consent::Accepted
+        );
+        assert_eq!(
+            check_repair_consent(&plan, CONSENT_PHRASE, &suffix),
+            Consent::Refused
+        );
+        assert_eq!(
+            check_consent(&plan, REPAIR_CONSENT_PHRASE, &suffix),
+            Consent::Refused
+        );
+        assert_eq!(
+            check_repair_consent(&plan, REPAIR_CONSENT_PHRASE, b"00000000"),
             Consent::Refused
         );
     }

@@ -383,6 +383,24 @@ struct InstallWorkspace {
     /// through the io state machine, executed
     /// synchronously at poll (payload in `sector`).
     session_pending: Option<SessionPending>,
+    /// STO-17 (ADR-150): backup-GPT repair facts per
+    /// source slot (0 virtio, 1 AHCI, 2 NVMe), staged
+    /// at discovery so the dispatcher context does not
+    /// grow. Bound to the installed plan by identity
+    /// and source flags before any repair write.
+    repair: [Option<RepairInfo>; 3],
+    /// STO-17: repair facts from the most recent
+    /// `finish_install_plan`, moved into the caller's
+    /// source slot immediately after.
+    repair_pending: Option<RepairInfo>,
+}
+
+/// STO-17: validated backup header plus the plan
+/// identity it was discovered under.
+#[derive(Clone, Copy)]
+struct RepairInfo {
+    identity: u64,
+    backup: crate::gpt::Header,
 }
 
 /// STO-15/16: retained consent/mount session.
@@ -420,6 +438,8 @@ static INSTALL_WORKSPACE: SyncCell<InstallWorkspace> =
         session: None,
         session_store: false,
         session_pending: None,
+        repair: [None; 3],
+        repair_pending: None,
     }));
 fn store_slot_lba(slot: usize) -> u64 {
     let workspace = install_workspace();

@@ -145,6 +145,9 @@ fn contain_io_failure(context: &mut UnifiedContext, class: &str, errno: i64) {
         // STO-01: format steps carry the fresh record.
         Operation::Erasing { record, .. } | Operation::EraseFlushing { record } => record.seq,
         Operation::InstallFormat { generation, .. } => *generation,
+        // STO-17: repair failures keep the recovered
+        // plan; consent may retry the idempotent repair.
+        Operation::GptRepair { .. } => context.install_plan.map(|plan| plan.identity).unwrap_or(0),
         Operation::Stopping => context.store.record.seq,
     };
     if let Operation::InstallFormat { generation, .. } = &op {
@@ -218,6 +221,9 @@ pub(super) fn check_overdue(context: &mut UnifiedContext) {
         Some(Operation::Writing(append) | Operation::Flushing(append)) => append.record.seq,
         Some(Operation::Erasing { record, .. } | Operation::EraseFlushing { record }) => record.seq,
         Some(Operation::InstallFormat { generation, .. }) => *generation,
+        Some(Operation::GptRepair { .. }) => {
+            context.install_plan.map(|plan| plan.identity).unwrap_or(0)
+        }
         _ => context.store.record.seq,
     };
     context.io_tracker.note_timeout();
@@ -289,6 +295,16 @@ pub(super) enum Operation {
     /// STO-07: journaled data-partition format steps.
     /// Writes go only to the two header sectors inside
     /// the ready plan's data partition.
+    /// STO-17: consent-gated primary-GPT repair steps.
+    /// Plan and validated backup header live in the
+    /// context/workspace, not this enum (dispatcher
+    /// context size); writes stay inside LBA
+    /// 1..2+entry-array-sectors, header written last.
+    GptRepair {
+        phase: u8,
+        index: u8,
+        crc: u32,
+    },
     InstallFormat {
         plan: crate::install::Plan,
         generation: u64,
@@ -383,6 +399,114 @@ pub(super) fn start_install_format(
         fail("io-block", id);
     }
     None
+}
+
+pub(super) const REPAIR_COPY_READ: u8 = 0;
+pub(super) const REPAIR_COPY_WRITE: u8 = 1;
+pub(super) const REPAIR_FLUSH_ENTRIES: u8 = 2;
+pub(super) const REPAIR_WRITE_HEADER: u8 = 3;
+pub(super) const REPAIR_FLUSH_HEADER: u8 = 4;
+pub(super) const REPAIR_READ_HEADER: u8 = 5;
+pub(super) const REPAIR_READ_ENTRIES: u8 = 6;
+
+/// STO-17: repair facts bound to the installed plan:
+/// source slot by plan flags, identity must match.
+fn repair_info(context: &UnifiedContext) -> Option<RepairInfo> {
+    let plan = context.install_plan?;
+    let slot = if plan.ahci_source {
+        1
+    } else if plan.nvme_source {
+        2
+    } else {
+        0
+    };
+    install_workspace().repair[slot].filter(|info| info.identity == plan.identity)
+}
+
+/// STO-17: start consent-gated primary-GPT repair.
+/// The syscall layer has checked the ready recovered
+/// plan, exact repair consent and repair facts. Entry
+/// sectors copy first, flush, header sector last,
+/// flush, then readback: power loss before the header
+/// lands stays backup-recoverable, and re-running the
+/// repair is idempotent.
+pub(super) fn start_gpt_repair(
+    context: &mut UnifiedContext,
+    id: u64,
+    frame: UserFrame,
+) -> Option<i64> {
+    if id != context.table.workers() + 1 || context.io.is_some() {
+        fail("io-owner", id);
+    }
+    let plan = context.install_plan.expect("repair implies plan");
+    let info = repair_info(context).expect("repair implies facts");
+    let array_sectors = info.backup.entry_array_sectors();
+    // Arm the session sink window to exactly the
+    // primary header plus entry array; the protective
+    // MBR, ESP, data and reserved are outside it.
+    if plan.ahci_source || plan.nvme_source {
+        if let Some(session) = install_workspace().session.as_mut() {
+            session.arm_write_window(1, 2 + array_sectors);
+        }
+    }
+    let (phase, op, lba) = if array_sectors > 0 {
+        (REPAIR_COPY_READ, BlockOp::Read, info.backup.entries_lba)
+    } else {
+        install_workspace().sector =
+            crate::gpt::primary_header_sector(&info.backup, info.backup.my_lba + 1)
+                .expect("repair header reconstructs");
+        (REPAIR_WRITE_HEADER, BlockOp::Write, 1)
+    };
+    let payload = (phase == REPAIR_WRITE_HEADER).then(|| &install_workspace().sector);
+    if !submit_op(
+        context,
+        plan.ahci_source || plan.nvme_source,
+        op,
+        lba,
+        payload,
+    ) {
+        serial::write_str("[INFO] gpt-repair result=error class=submit writes=0\r\n");
+        record_contained(
+            context,
+            "gpt-repair-submit",
+            crate::unified::RecoveryAction::ReadonlyRecovery,
+            plan.identity,
+        );
+        return Some(EIO);
+    }
+    context.io_tracker.begin(IoClass::StoreWrite, now());
+    context.user_frames[0] = frame;
+    context.io = Some(Operation::GptRepair {
+        phase,
+        index: 0,
+        crc: 0,
+    });
+    if context.table.block_io(id).is_err() {
+        fail("io-block", id);
+    }
+    None
+}
+
+/// STO-17 readback mismatch: primary stays
+/// backup-recoverable for this boot, no further
+/// writes, init wakes `-EIO`; consent may retry.
+fn contain_repair_readback(context: &mut UnifiedContext) {
+    context.io = None;
+    let identity = context.install_plan.map(|plan| plan.identity).unwrap_or(0);
+    serial::write_str("[INFO] gpt-repair result=error class=readback-mismatch identity=");
+    serial::write_hex_u64(identity);
+    serial::write_str("\r\n");
+    record_contained(
+        context,
+        "gpt-repair-readback",
+        crate::unified::RecoveryAction::ReadonlyRecovery,
+        identity,
+    );
+    context.user_frames[0].rax = (-EIO) as u64;
+    let id = context.table.workers() + 1;
+    if context.table.complete_io(id).is_err() {
+        fail("io-wake", id);
+    }
 }
 
 /// STO-07 readback mismatch: journal is corrupt for
@@ -585,10 +709,23 @@ pub(super) fn service(context: &mut UnifiedContext) {
         {
             Some(&mut install_workspace().sector)
         }
+        // STO-17: repair reads land in the workspace
+        // sector (copy source, then readback).
+        Some(Operation::GptRepair { phase, .. })
+            if matches!(
+                *phase,
+                REPAIR_COPY_READ | REPAIR_READ_HEADER | REPAIR_READ_ENTRIES
+            ) =>
+        {
+            Some(&mut install_workspace().sector)
+        }
         _ => None,
     };
     let session_op = match &context.io {
         Some(Operation::InstallFormat { plan, .. }) => plan.ahci_source || plan.nvme_source,
+        Some(Operation::GptRepair { .. }) => context
+            .install_plan
+            .is_some_and(|plan| plan.ahci_source || plan.nvme_source),
         _ => install_workspace().session_store,
     };
     match poll_op(context, session_op, read_out) {
@@ -605,6 +742,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
                 Operation::Erasing { .. } => "store-format-erase-failed",
                 Operation::EraseFlushing { .. } => "store-format-flush-uncertain",
                 Operation::InstallFormat { .. } => "install-format-failed",
+                Operation::GptRepair { .. } => "gpt-repair-failed",
                 Operation::Stopping => "store-stop-flush-failed",
             };
             contain_io_failure(context, class, EIO);
@@ -936,6 +1074,172 @@ pub(super) fn service(context: &mut UnifiedContext) {
                     plan,
                     generation,
                     step: next,
+                });
+                return;
+            }
+        }
+        Operation::GptRepair { phase, index, crc } => {
+            context.io_tracker.complete(now());
+            let plan = context.install_plan.expect("repair implies plan");
+            let info = repair_info(context).expect("repair implies facts");
+            let backup = info.backup;
+            let array_sectors = backup.entry_array_sectors();
+            let session_backed = plan.ahci_source || plan.nvme_source;
+            // Readback validation before advancing:
+            // header byte-exact against the reconstructed
+            // sector, entry sectors CRC-streamed.
+            let mut crc = crc;
+            if phase == REPAIR_READ_HEADER {
+                install_workspace().expected =
+                    crate::gpt::primary_header_sector(&backup, backup.my_lba + 1)
+                        .expect("repair header reconstructs");
+                let workspace = install_workspace();
+                if workspace.sector != workspace.expected {
+                    contain_repair_readback(context);
+                    return;
+                }
+            }
+            if phase == REPAIR_READ_ENTRIES {
+                let total = backup.entry_array_bytes();
+                let done = u64::from(index) * crate::storage::SECTOR_BYTES as u64;
+                let take = total.saturating_sub(done).min(512) as usize;
+                crc = crate::gpt::crc32_update(crc, &install_workspace().sector[..take]);
+                if u64::from(index) + 1 >= array_sectors {
+                    if crc != backup.entries_crc {
+                        contain_repair_readback(context);
+                        return;
+                    }
+                    // Repaired and read back: the layout
+                    // is primary-valid now, so format
+                    // consent is allowed from this boot.
+                    if let Some(plan) = context.install_plan.as_mut() {
+                        plan.recovered = false;
+                    }
+                    let slot = if plan.ahci_source {
+                        1
+                    } else if plan.nvme_source {
+                        2
+                    } else {
+                        0
+                    };
+                    install_workspace().repair[slot] = None;
+                    // Re-arm the session sink: mounted
+                    // store slots, or an empty window so
+                    // no write is possible until a format
+                    // consent arms its own window.
+                    if session_backed {
+                        if let Some(session) = install_workspace().session.as_mut() {
+                            if install_workspace().session_store {
+                                let base = install_workspace().store_base_lba;
+                                session.arm_write_window(
+                                    base,
+                                    base + crate::storage::SLOT_COUNT as u64,
+                                );
+                            } else {
+                                session.arm_write_window(0, 0);
+                            }
+                        }
+                    }
+                    serial::write_str("[INFO] gpt-repair result=repaired identity=");
+                    serial::write_hex_u64(plan.identity);
+                    serial::write_str(" entries_sectors=");
+                    serial::write_dec_u64(array_sectors);
+                    serial::write_str(" readback=ok\r\n");
+                    count_flush = false;
+                    0
+                } else {
+                    // Next readback entry sector.
+                    if !submit_op(
+                        context,
+                        session_backed,
+                        BlockOp::Read,
+                        2 + u64::from(index) + 1,
+                        None,
+                    ) {
+                        context.io = Some(Operation::GptRepair { phase, index, crc });
+                        contain_io_failure(context, "gpt-repair-submit", EIO);
+                        return;
+                    }
+                    context.io_tracker.begin(IoClass::StoreWrite, now());
+                    context.io = Some(Operation::GptRepair {
+                        phase,
+                        index: index + 1,
+                        crc,
+                    });
+                    return;
+                }
+            } else {
+                if matches!(phase, REPAIR_FLUSH_ENTRIES | REPAIR_FLUSH_HEADER) {
+                    context.store.flushes += 1;
+                }
+                if matches!(phase, REPAIR_COPY_WRITE | REPAIR_WRITE_HEADER) {
+                    context.store.writes += 1;
+                }
+                // Next step: copy read/write per entry
+                // sector, flush, header last, flush,
+                // readback header then entries.
+                let (next_phase, next_index, op, lba, has_payload) = match phase {
+                    REPAIR_COPY_READ => (
+                        REPAIR_COPY_WRITE,
+                        index,
+                        BlockOp::Write,
+                        2 + u64::from(index),
+                        true,
+                    ),
+                    REPAIR_COPY_WRITE if u64::from(index) + 1 < array_sectors => (
+                        REPAIR_COPY_READ,
+                        index + 1,
+                        BlockOp::Read,
+                        backup.entries_lba + u64::from(index) + 1,
+                        false,
+                    ),
+                    REPAIR_COPY_WRITE => (REPAIR_FLUSH_ENTRIES, index, BlockOp::Flush, 0, false),
+                    REPAIR_FLUSH_ENTRIES => {
+                        install_workspace().sector =
+                            crate::gpt::primary_header_sector(&backup, backup.my_lba + 1)
+                                .expect("repair header reconstructs");
+                        (REPAIR_WRITE_HEADER, index, BlockOp::Write, 1, true)
+                    }
+                    REPAIR_WRITE_HEADER => (REPAIR_FLUSH_HEADER, index, BlockOp::Flush, 0, false),
+                    REPAIR_FLUSH_HEADER => (REPAIR_READ_HEADER, index, BlockOp::Read, 1, false),
+                    REPAIR_READ_HEADER if array_sectors > 0 => {
+                        (REPAIR_READ_ENTRIES, 0, BlockOp::Read, 2, false)
+                    }
+                    _ => fail("gpt-repair-step", u64::from(phase)),
+                };
+                // Bounds proof at the sink: every write
+                // lands on the primary header or entry
+                // array sectors only.
+                if op == BlockOp::Write && !(1..2 + array_sectors).contains(&lba) {
+                    fail("gpt-repair-bounds", lba);
+                }
+                if !submit_op(
+                    context,
+                    session_backed,
+                    op,
+                    lba,
+                    has_payload.then(|| &install_workspace().sector),
+                ) {
+                    context.io = Some(Operation::GptRepair {
+                        phase: next_phase,
+                        index: next_index,
+                        crc,
+                    });
+                    contain_io_failure(context, "gpt-repair-submit", EIO);
+                    return;
+                }
+                context.io_tracker.begin(
+                    if op == BlockOp::Flush {
+                        IoClass::StoreFlush
+                    } else {
+                        IoClass::StoreWrite
+                    },
+                    now(),
+                );
+                context.io = Some(Operation::GptRepair {
+                    phase: next_phase,
+                    index: next_index,
+                    crc,
                 });
                 return;
             }

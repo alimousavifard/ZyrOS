@@ -109,6 +109,12 @@ pub enum OperatorCommand {
     /// identity and refuses every mismatch zero-write.
     /// Code appends after FabricKey.
     InstallFormat,
+    /// STO-17 (ADR-150): `repair-gpt REPAIR GPT
+    /// <8 lower-hex suffix>` is the only execution
+    /// surface for consent-gated primary-GPT repair
+    /// from a validated backup. Code appends after
+    /// InstallFormat.
+    RepairGpt,
     Unknown,
     Empty,
 }
@@ -169,6 +175,7 @@ impl OperatorCommand {
             Self::Dns => 42,
             Self::FabricKey => 43,
             Self::InstallFormat => 44,
+            Self::RepairGpt => 45,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -222,6 +229,7 @@ impl OperatorCommand {
             Self::Dns => "dns",
             Self::FabricKey => "fabric-key",
             Self::InstallFormat => "install-format",
+            Self::RepairGpt => "repair-gpt",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -419,7 +427,17 @@ const fn svc_command(op: ServiceControlOp, service: u64) -> OperatorCommand {
 /// STO-07: the 8 lowercase hex suffix of an exact
 /// `install INSTALL ZYROS <suffix>` consent line.
 pub fn install_suffix(line: &[u8]) -> Option<&[u8]> {
-    let suffix = line.strip_prefix(b"install INSTALL ZYROS ".as_slice())?;
+    consent_suffix(line, b"install INSTALL ZYROS ")
+}
+
+/// STO-17: the 8 lowercase hex suffix of an exact
+/// `repair-gpt REPAIR GPT <suffix>` consent line.
+pub fn repair_suffix(line: &[u8]) -> Option<&[u8]> {
+    consent_suffix(line, b"repair-gpt REPAIR GPT ")
+}
+
+fn consent_suffix<'a>(line: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    let suffix = line.strip_prefix(prefix)?;
     if suffix.len() != 8
         || !suffix
             .iter()
@@ -473,6 +491,7 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         _ if dns_name(trimmed).is_some() => OperatorCommand::Dns,
         _ if fabric_key_hex(trimmed).is_some() => OperatorCommand::FabricKey,
         _ if install_suffix(trimmed).is_some() => OperatorCommand::InstallFormat,
+        _ if repair_suffix(trimmed).is_some() => OperatorCommand::RepairGpt,
         _ if note_text(trimmed).is_some() => OperatorCommand::WriteNote,
         _ if fs_put_parts(trimmed).is_some() => OperatorCommand::FsPut,
         _ if fs_name_arg(trimmed, b"fs get ").is_some() => OperatorCommand::FsGet,

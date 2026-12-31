@@ -1,9 +1,12 @@
 # ZyrOS ABI & SDK (AD-09)
 
-The user/kernel contract is **frozen at ABI v0.21**
+The user/kernel contract is **frozen at ABI v0.22**
 (ADR-107, appended by ADR-112, ADR-113, ADR-115,
-ADR-116, ADR-118, ADR-119, ADR-120, ADR-122, ADR-124
-and ADR-140). STO-07 appends no syscall number: it adds
+ADR-116, ADR-118, ADR-119, ADR-120, ADR-122, ADR-124,
+ADR-140 and ADR-150). STO-17 appends no syscall number:
+it adds the `STORE_GPT_REPAIR` (8) op to `store`
+(consent-gated primary-GPT repair, init-only). STO-07
+appends no syscall number: it adds
 the `STORE_INSTALL_FORMAT` (7) op to `store`
 (consent-gated journaled data-partition format,
 init-only). STO-01 appends no syscall number: it adds
@@ -31,7 +34,7 @@ Rust init (`userspace/init`) runs entirely on the SDK. The single source of trut
 every ring-3 program compile against the same
 constants, so the two sides cannot drift. The
 `zyros-abi` package version tracks the ABI minor
-(`0.21.0` for ABI v0.21, ADR-126); every append
+(`0.22.0` for ABI v0.22, ADR-126); every append
 bumps the package version and this document
 together.
 
@@ -42,8 +45,8 @@ Four distinct numbers; do not conflate them:
 | Number | Value | Source of truth |
 |---|---|---|
 | Kernel package | `0.4.1` | root `Cargo.toml` |
-| ABI protocol | v0.21 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
-| `zyros-abi` package | `0.21.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
+| ABI protocol | v0.22 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
+| `zyros-abi` package | `0.22.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
 | Entry ABI | v1 | `ENTRY_ABI_VERSION` in `crates/zyros-abi/src/numbers.rs` |
 
 ## Compatibility rules
@@ -160,6 +163,18 @@ zero-write; contained device failure is
 `-EIO`/`-ETIMEDOUT` and consent may retry the intent.
 The operator surface is the exact
 `install INSTALL ZYROS <suffix>` line.
+
+STO-17 `store` op (ABI v0.22, ADR-150):
+`STORE_GPT_REPAIR` 8, init-only, rsi = ptr to the
+8-byte identity confirmation suffix, rdx = 8. Only a
+ready backup-recovered plan with the exact repair
+consent executes the entry-copy/flush/header/flush/
+readback sequence before returning 0. Blocked plan or
+wrong suffix refuses `-EPERM` zero-write; an already
+valid primary refuses `-EBUSY` zero-write; contained
+device failure is `-EIO`/`-ETIMEDOUT` and consent may
+retry. The operator surface is the exact
+`repair-gpt REPAIR GPT <suffix>` line.
 
 ## SDK
 

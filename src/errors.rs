@@ -134,6 +134,8 @@ const PREFIX_RULES: &[(&str, ErrorDomain)] = &[
     ("storage-", ErrorDomain::Storage),
     // STO-07 journal format invariant sites.
     ("install-format-", ErrorDomain::Storage),
+    // STO-17 GPT repair invariant sites.
+    ("gpt-repair-", ErrorDomain::Storage),
     // Devices: the NIC, the interrupt controller and
     // generic device/virtio bring-up. `net-dma-claim`
     // stays Device (the device cannot be degraded

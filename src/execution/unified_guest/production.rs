@@ -45,7 +45,7 @@ enum GptOutcome {
     /// agrees with the readable primary fields.
     /// Discovery proceeds read-only; format execution
     /// is refused on a recovered layout.
-    Recovered(crate::gpt::Gpt, crate::gpt::GptError),
+    Recovered(crate::gpt::Gpt, crate::gpt::GptError, crate::gpt::Header),
     Invalid(crate::gpt::GptError),
 }
 
@@ -471,7 +471,7 @@ fn recover_backup_gpt(
         return GptOutcome::Invalid(crate::gpt::GptError::BackupMismatch);
     }
     match validate_gpt_entries(reader, header, sector) {
-        Ok(gpt) => GptOutcome::Recovered(gpt, primary_error),
+        Ok(gpt) => GptOutcome::Recovered(gpt, primary_error, header),
         Err(_) => invalid,
     }
 }
@@ -497,9 +497,14 @@ fn discover_partitioned(
         },
         Err(error) => recover_backup_gpt(reader, second, error, sector),
     };
-    let plan_builder_ready = matches!(outcome, GptOutcome::Valid(_) | GptOutcome::Recovered(_, _));
+    let plan_builder_ready = matches!(
+        outcome,
+        GptOutcome::Valid(_) | GptOutcome::Recovered(_, _, _)
+    );
     let esp_outcome = match &outcome {
-        GptOutcome::Valid(gpt) | GptOutcome::Recovered(gpt, _) => inspect_esp(reader, gpt, sector),
+        GptOutcome::Valid(gpt) | GptOutcome::Recovered(gpt, _, _) => {
+            inspect_esp(reader, gpt, sector)
+        }
         _ => EspOutcome::None,
     };
     (outcome, esp_outcome, plan_builder_ready)
@@ -515,8 +520,9 @@ fn finish_install_plan(
     esp_outcome: &EspOutcome,
     plan_builder_ready: bool,
 ) -> Option<crate::install::Plan> {
+    install_workspace().repair_pending = None;
     match (gpt_outcome, plan_builder_ready) {
-        (GptOutcome::Valid(gpt), true) | (GptOutcome::Recovered(gpt, _), true) => {
+        (GptOutcome::Valid(gpt), true) | (GptOutcome::Recovered(gpt, _, _), true) => {
             let boot = match esp_outcome {
                 EspOutcome::Valid {
                     boot: BootOutcome::Valid { size, digest, .. },
@@ -536,7 +542,16 @@ fn finish_install_plan(
             let mut plan = install_workspace().builder.finish(Some(gpt.count), &boot);
             // STO-10: recovered layouts may mount an
             // existing formatted store but never format.
-            plan.recovered = matches!(gpt_outcome, GptOutcome::Recovered(_, _));
+            plan.recovered = matches!(gpt_outcome, GptOutcome::Recovered(_, _, _));
+            // STO-17: stage the validated backup header
+            // for consent-gated primary repair; the
+            // caller moves it into its source slot.
+            if let GptOutcome::Recovered(_, _, backup) = gpt_outcome {
+                install_workspace().repair_pending = Some(RepairInfo {
+                    identity: plan.identity,
+                    backup: *backup,
+                });
+            }
             Some(plan)
         }
         _ => None,
@@ -609,6 +624,9 @@ fn readonly_discovery(
     let (gpt_outcome, esp_outcome, plan_builder_ready) =
         discover_partitioned(reader, second, sector);
     let plan = finish_install_plan(&gpt_outcome, &esp_outcome, plan_builder_ready);
+    // STO-17: bind repair facts to this source slot.
+    let slot = if source == "ahci" { 1 } else { 2 };
+    install_workspace().repair[slot] = install_workspace().repair_pending.take();
     print_readonly_discovery(source, class, &gpt_outcome, &esp_outcome, plan);
     plan
 }
@@ -627,7 +645,7 @@ fn print_readonly_discovery(
 ) {
     match gpt_outcome {
         GptOutcome::NotGpt => {}
-        GptOutcome::Valid(gpt) | GptOutcome::Recovered(gpt, _) => {
+        GptOutcome::Valid(gpt) | GptOutcome::Recovered(gpt, _, _) => {
             serial::write_str("[INFO] GPT source=");
             serial::write_str(source);
             serial::write_str(" partitions=");
@@ -642,7 +660,7 @@ fn print_readonly_discovery(
                 serial::write_str("-");
                 serial::write_dec_u64(partition.last_lba);
             }
-            if let GptOutcome::Recovered(_, primary_error) = gpt_outcome {
+            if let GptOutcome::Recovered(_, primary_error, _) = gpt_outcome {
                 serial::write_str(" gpt=backup-recovered class=");
                 serial::write_str(primary_error.as_str());
             }
@@ -965,12 +983,16 @@ fn session_install_state<S: InstallSession>(
         serial::write_str(store_state.mount_state.as_str());
         serial::write_str("\r\n");
     }
+    // STO-17: a ready recovered plan also keeps the
+    // session for consent-gated primary-GPT repair,
+    // even when no store mounted; every other state
+    // closes it with zero writes.
     let keep = mounted
-        || (!plan.recovered
-            && matches!(
-                state,
-                crate::install::FormatState::None | crate::install::FormatState::Intent { .. }
-            ));
+        || plan.recovered
+        || matches!(
+            state,
+            crate::install::FormatState::None | crate::install::FormatState::Intent { .. }
+        );
     (state, keep, mounted)
 }
 
@@ -1546,6 +1568,8 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     // boot facts. STO-07: execution exists only behind
     // the explicit operator consent command.
     let install_plan = finish_install_plan(&gpt_outcome, &esp_outcome, plan_builder_ready);
+    // STO-17: bind repair facts to the virtio slot.
+    install_workspace().repair[0] = install_workspace().repair_pending.take();
     // STO-07 (ADR-140): read-only journal classification
     // for a ready plan. Boot never writes: intent and
     // corrupt states are reported, and only the exact
@@ -1629,7 +1653,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     // partitioned mount refuses every append/format.
     match gpt_outcome {
         GptOutcome::NotGpt => {}
-        GptOutcome::Valid(gpt) | GptOutcome::Recovered(gpt, _) => {
+        GptOutcome::Valid(gpt) | GptOutcome::Recovered(gpt, _, _) => {
             serial::write_str("[INFO] GPT partitions=");
             serial::write_dec_u64(u64::from(gpt.count));
             for partition in gpt.reported[..gpt.reported_len].iter().flatten() {
@@ -1642,7 +1666,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                 serial::write_str("-");
                 serial::write_dec_u64(partition.last_lba);
             }
-            if let GptOutcome::Recovered(_, primary_error) = gpt_outcome {
+            if let GptOutcome::Recovered(_, primary_error, _) = gpt_outcome {
                 serial::write_str(" gpt=backup-recovered class=");
                 serial::write_str(primary_error.as_str());
             }
