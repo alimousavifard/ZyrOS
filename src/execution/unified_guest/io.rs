@@ -156,6 +156,12 @@ fn contain_io_failure(context: &mut UnifiedContext, class: &str, errno: i64) {
         // the same generation. Nothing is committed.
         context.install_state = crate::install::FormatState::Intent {
             generation: *generation,
+            slot_capacity: match &op {
+                Operation::InstallFormat { plan, .. } => {
+                    crate::install::derived_slot_capacity(plan)
+                }
+                _ => crate::storage::SLOT_COUNT as u32,
+            },
         };
     }
     context.store_queue.abandon();
@@ -308,7 +314,7 @@ pub(super) enum Operation {
     InstallFormat {
         plan: crate::install::Plan,
         generation: u64,
-        step: u8,
+        step: u16,
         // The readback sector lives in the static
         // install workspace, not in this enum: a
         // 512-byte variant inflated the by-value
@@ -317,21 +323,16 @@ pub(super) enum Operation {
     },
 }
 
-pub(super) const INSTALL_WRITE_INTENT_A: u8 = 0;
-pub(super) const INSTALL_FLUSH_INTENT: u8 = 1;
-// STO-08: steps 2..18 erase the 16 store slots after
-// the intent is durable and before any committed
-// header, so stale records can never resurrect at
-// mount; power loss here stays intent-classifiable.
-pub(super) const INSTALL_ERASE_FIRST: u8 = 2;
-pub(super) const INSTALL_FLUSH_ERASE: u8 = 18;
-pub(super) const INSTALL_WRITE_COMMITTED_B: u8 = 19;
-pub(super) const INSTALL_FLUSH_COMMITTED_B: u8 = 20;
-pub(super) const INSTALL_READ_A: u8 = 21;
-pub(super) const INSTALL_READ_B: u8 = 22;
-pub(super) const INSTALL_WRITE_COMMITTED_A: u8 = 23;
-pub(super) const INSTALL_FLUSH_COMMITTED_A: u8 = 24;
-pub(super) const INSTALL_READBACK_A: u8 = 25;
+pub(super) const INSTALL_WRITE_INTENT_A: u16 = 0;
+pub(super) const INSTALL_FLUSH_INTENT: u16 = 1;
+// STO-08/18: steps 2..2+capacity erase every store
+// slot after the intent is durable and before any
+// committed header, so stale records can never
+// resurrect at mount; power loss here stays
+// intent-classifiable. Capacity is journal-recorded
+// (legacy 16, capped 1024), so steps are u16 and the
+// tail steps derive from the plan capacity.
+pub(super) const INSTALL_ERASE_FIRST: u16 = 2;
 
 /// STO-07: start a consent-gated journaled format.
 /// The syscall layer has already checked the ready
@@ -362,7 +363,7 @@ pub(super) fn start_install_format(
         if let Some(session) = install_workspace().session.as_mut() {
             session.arm_write_window(
                 data.first_lba,
-                data.first_lba + 2 + crate::storage::SLOT_COUNT as u64,
+                data.first_lba + 2 + u64::from(crate::install::derived_slot_capacity(&plan)),
             );
         }
     }
@@ -373,7 +374,10 @@ pub(super) fn start_install_format(
         data.first_lba,
         Some(&sector),
     ) {
-        context.install_state = crate::install::FormatState::Intent { generation };
+        context.install_state = crate::install::FormatState::Intent {
+            generation,
+            slot_capacity: crate::install::derived_slot_capacity(&plan),
+        };
         let mount = context.store.note_io_failure();
         serial::write_str("[INFO] install-format result=error class=submit generation=");
         serial::write_dec_u64(generation);
@@ -704,8 +708,17 @@ pub(super) fn service(context: &mut UnifiedContext) {
     // completion copies into; every other operation is
     // write/flush only.
     let read_out = match &context.io {
-        Some(Operation::InstallFormat { step, .. })
-            if matches!(*step, INSTALL_READ_A | INSTALL_READ_B | INSTALL_READBACK_A) =>
+        Some(Operation::InstallFormat { plan, step, .. })
+            if {
+                let cap =
+                    u16::try_from(crate::install::derived_slot_capacity(plan)).unwrap_or(u16::MAX);
+                matches!(
+                    *step,
+                    s if s == INSTALL_ERASE_FIRST + cap + 3
+                        || s == INSTALL_ERASE_FIRST + cap + 4
+                        || s == INSTALL_ERASE_FIRST + cap + 7
+                )
+            } =>
         {
             Some(&mut install_workspace().sector)
         }
@@ -754,7 +767,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
     let outcome = match context.io.take().expect("pending I/O") {
         Operation::Erasing { record, slot } => {
             context.io_tracker.complete(now());
-            if slot + 1 < crate::storage::SLOT_COUNT as u64 {
+            if slot + 1 < u64::from(context.store.slot_capacity) {
                 if !submit_op(
                     context,
                     install_workspace().session_store,
@@ -899,40 +912,46 @@ pub(super) fn service(context: &mut UnifiedContext) {
         } => {
             context.io_tracker.complete(now());
             let data = plan.data.expect("ready plan has data");
-            // Verify readback steps before advancing:
-            // intent A, then committed B, then final A.
-            // Expected header encoded into the static
-            // workspace: no 512-byte stack temporary in
-            // the dispatcher service frame.
-            let has_expected = match step {
-                INSTALL_READ_A => {
-                    install_workspace().expected = crate::install::encode_format_header(
-                        &plan,
-                        crate::install::FormatSlotState::Intent,
-                        0,
-                        generation,
-                    );
-                    true
-                }
-                INSTALL_READ_B => {
-                    install_workspace().expected = crate::install::encode_format_header(
-                        &plan,
-                        crate::install::FormatSlotState::Committed,
-                        1,
-                        generation,
-                    );
-                    true
-                }
-                INSTALL_READBACK_A => {
-                    install_workspace().expected = crate::install::encode_format_header(
-                        &plan,
-                        crate::install::FormatSlotState::Committed,
-                        0,
-                        generation,
-                    );
-                    true
-                }
-                _ => false,
+            // STO-18: tail steps derive from the recorded
+            // capacity: erase 2..2+cap, then flush,
+            // committed B, flush, read A, read B,
+            // committed A, flush, readback A.
+            let capacity = crate::install::derived_slot_capacity(&plan);
+            let cap = u16::try_from(capacity).unwrap_or(u16::MAX);
+            let flush_erase = INSTALL_ERASE_FIRST + cap;
+            let write_b = flush_erase + 1;
+            let flush_b = flush_erase + 2;
+            let read_a = flush_erase + 3;
+            let read_b = flush_erase + 4;
+            let write_a = flush_erase + 5;
+            let flush_a = flush_erase + 6;
+            let readback_a = flush_erase + 7;
+            let has_expected = if step == read_a {
+                install_workspace().expected = crate::install::encode_format_header(
+                    &plan,
+                    crate::install::FormatSlotState::Intent,
+                    0,
+                    generation,
+                );
+                true
+            } else if step == read_b {
+                install_workspace().expected = crate::install::encode_format_header(
+                    &plan,
+                    crate::install::FormatSlotState::Committed,
+                    1,
+                    generation,
+                );
+                true
+            } else if step == readback_a {
+                install_workspace().expected = crate::install::encode_format_header(
+                    &plan,
+                    crate::install::FormatSlotState::Committed,
+                    0,
+                    generation,
+                );
+                true
+            } else {
+                false
             };
             if has_expected {
                 let workspace = install_workspace();
@@ -941,35 +960,29 @@ pub(super) fn service(context: &mut UnifiedContext) {
                     return;
                 }
             }
-            if step == INSTALL_READBACK_A {
-                context.install_state = crate::install::FormatState::Formatted { generation };
-                // STO-08: mount the freshly erased store
-                // region in this boot too, in place (no
-                // MountScan/StoreState stack temporaries);
-                // counters carry over; STO-09 provisions
-                // the plan identity as the store identity,
-                // persisted by the first append.
+            if step == readback_a {
+                context.install_state = crate::install::FormatState::Formatted {
+                    generation,
+                    slot_capacity: capacity,
+                };
                 install_workspace().scan.reset();
                 context.store.mount_at_into(
                     &install_workspace().scan,
                     data.first_lba + 2,
                     data.last_lba + 1,
+                    capacity,
                 );
                 context.store.formats += 1;
                 context.store.record.node_id = plan.identity;
                 install_workspace().store_base_lba = data.first_lba + 2;
                 install_workspace().store_end_lba = data.last_lba + 1;
-                // STO-15/16: a session format mounts the
-                // store from the retained session in this
-                // boot; narrow the sink window to the
-                // store slots so headers can never be
-                // rewritten.
+                install_workspace().store_capacity = capacity;
                 if plan.ahci_source || plan.nvme_source {
                     install_workspace().session_store = true;
                     if let Some(session) = install_workspace().session.as_mut() {
                         session.arm_write_window(
                             data.first_lba + 2,
-                            data.first_lba + 2 + crate::storage::SLOT_COUNT as u64,
+                            data.first_lba + 2 + u64::from(capacity),
                         );
                     }
                 }
@@ -979,71 +992,65 @@ pub(super) fn service(context: &mut UnifiedContext) {
                 serial::write_hex_u64(plan.identity);
                 serial::write_str(" data=p");
                 serial::write_dec_u64(u64::from(data.index));
+                serial::write_str(" slots=");
+                serial::write_dec_u64(u64::from(capacity));
                 serial::write_str(" readback=ok store=mounted-data store-identity=provisioned\r\n");
                 count_flush = false;
                 0
             } else {
-                if matches!(
-                    step,
-                    INSTALL_FLUSH_INTENT
-                        | INSTALL_FLUSH_ERASE
-                        | INSTALL_FLUSH_COMMITTED_B
-                        | INSTALL_FLUSH_COMMITTED_A
-                ) {
+                if step == INSTALL_FLUSH_INTENT
+                    || step == flush_erase
+                    || step == flush_b
+                    || step == flush_a
+                {
                     context.store.flushes += 1;
                 }
-                if matches!(
-                    step,
-                    INSTALL_WRITE_INTENT_A | INSTALL_WRITE_COMMITTED_B | INSTALL_WRITE_COMMITTED_A
-                ) || (INSTALL_ERASE_FIRST..INSTALL_FLUSH_ERASE).contains(&step)
+                if step == INSTALL_WRITE_INTENT_A
+                    || step == write_b
+                    || step == write_a
+                    || (INSTALL_ERASE_FIRST..flush_erase).contains(&step)
                 {
                     context.store.writes += 1;
                 }
                 let next = step + 1;
-                // Write payload staged in the static
-                // workspace sector, not a 512-byte stack
-                // temporary in the service frame.
-                let (op, lba, has_payload) = match next {
-                    INSTALL_FLUSH_INTENT
-                    | INSTALL_FLUSH_ERASE
-                    | INSTALL_FLUSH_COMMITTED_B
-                    | INSTALL_FLUSH_COMMITTED_A => (BlockOp::Flush, 0, false),
-                    INSTALL_ERASE_FIRST..INSTALL_FLUSH_ERASE => {
-                        install_workspace().sector = [0u8; crate::storage::SECTOR_BYTES];
-                        (
-                            BlockOp::Write,
-                            data.first_lba + 2 + u64::from(next - INSTALL_ERASE_FIRST),
-                            true,
-                        )
-                    }
-                    INSTALL_WRITE_COMMITTED_B => {
-                        install_workspace().sector = crate::install::encode_format_header(
-                            &plan,
-                            crate::install::FormatSlotState::Committed,
-                            1,
-                            generation,
-                        );
-                        (BlockOp::Write, data.first_lba + 1, true)
-                    }
-                    INSTALL_READ_A | INSTALL_READBACK_A => (BlockOp::Read, data.first_lba, false),
-                    INSTALL_READ_B => (BlockOp::Read, data.first_lba + 1, false),
-                    INSTALL_WRITE_COMMITTED_A => {
-                        install_workspace().sector = crate::install::encode_format_header(
-                            &plan,
-                            crate::install::FormatSlotState::Committed,
-                            0,
-                            generation,
-                        );
-                        (BlockOp::Write, data.first_lba, true)
-                    }
-                    _ => fail("install-format-step", u64::from(next)),
+                let (op, lba, has_payload) = if next == INSTALL_FLUSH_INTENT
+                    || next == flush_erase
+                    || next == flush_b
+                    || next == flush_a
+                {
+                    (BlockOp::Flush, 0, false)
+                } else if (INSTALL_ERASE_FIRST..flush_erase).contains(&next) {
+                    install_workspace().sector = [0u8; crate::storage::SECTOR_BYTES];
+                    (
+                        BlockOp::Write,
+                        data.first_lba + 2 + u64::from(next - INSTALL_ERASE_FIRST),
+                        true,
+                    )
+                } else if next == write_b {
+                    install_workspace().sector = crate::install::encode_format_header(
+                        &plan,
+                        crate::install::FormatSlotState::Committed,
+                        1,
+                        generation,
+                    );
+                    (BlockOp::Write, data.first_lba + 1, true)
+                } else if next == read_a || next == readback_a {
+                    (BlockOp::Read, data.first_lba, false)
+                } else if next == read_b {
+                    (BlockOp::Read, data.first_lba + 1, false)
+                } else if next == write_a {
+                    install_workspace().sector = crate::install::encode_format_header(
+                        &plan,
+                        crate::install::FormatSlotState::Committed,
+                        0,
+                        generation,
+                    );
+                    (BlockOp::Write, data.first_lba, true)
+                } else {
+                    fail("install-format-step", u64::from(next))
                 };
-                // Bounds proof at the sink: every write
-                // lands on a header or store-slot sector
-                // strictly inside the data partition.
                 if op == BlockOp::Write
-                    && !(data.first_lba..data.first_lba + 2 + crate::storage::SLOT_COUNT as u64)
-                        .contains(&lba)
+                    && !(data.first_lba..data.first_lba + 2 + u64::from(capacity)).contains(&lba)
                 {
                     fail("install-format-bounds", lba);
                 }
@@ -1133,7 +1140,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
                                 let base = install_workspace().store_base_lba;
                                 session.arm_write_window(
                                     base,
-                                    base + crate::storage::SLOT_COUNT as u64,
+                                    base + u64::from(install_workspace().store_capacity),
                                 );
                             } else {
                                 session.arm_write_window(0, 0);

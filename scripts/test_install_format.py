@@ -58,6 +58,7 @@ def header(state, slot, generation=1):
     struct.pack_into("<H", sector, 44, 0)
     struct.pack_into("<I", sector, 46, BOOT_SIZE)
     struct.pack_into("<Q", sector, 50, fnv1a64(pe_bytes()))
+    struct.pack_into("<I", sector, 58, 1024)  # STO-18 recorded capacity
     struct.pack_into(
         "<I", sector, 508, zlib.crc32(bytes(sector[:508])) & 0xFFFFFFFF)
     return bytes(sector)

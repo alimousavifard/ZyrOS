@@ -362,6 +362,8 @@ struct InstallWorkspace {
     /// formatted data partition store region.
     store_base_lba: u64,
     store_end_lba: u64,
+    /// STO-18: mounted slot capacity for sink bounds.
+    store_capacity: u32,
     /// STO-08 mount scan, off the bootstrap stack.
     scan: crate::storage::MountScan,
     /// STO-12/14 discovered plan (AHCI first, then
@@ -433,6 +435,7 @@ static INSTALL_WORKSPACE: SyncCell<InstallWorkspace> =
         expected: [0; crate::storage::SECTOR_BYTES],
         store_base_lba: 0,
         store_end_lba: crate::storage::SLOT_COUNT as u64,
+        store_capacity: crate::storage::SLOT_COUNT as u32,
         scan: crate::storage::MountScan::new(),
         readonly_plan: None,
         session: None,
@@ -443,8 +446,13 @@ static INSTALL_WORKSPACE: SyncCell<InstallWorkspace> =
     }));
 fn store_slot_lba(slot: usize) -> u64 {
     let workspace = install_workspace();
-    crate::storage::StoreState::slot_lba(workspace.store_base_lba, workspace.store_end_lba, slot)
-        .unwrap_or(u64::MAX)
+    crate::storage::StoreState::slot_lba(
+        workspace.store_base_lba,
+        workspace.store_end_lba,
+        workspace.store_capacity,
+        slot,
+    )
+    .unwrap_or(u64::MAX)
 }
 fn install_workspace() -> &'static mut InstallWorkspace {
     // SAFETY: see SyncCell note; single BSP, IF clear or

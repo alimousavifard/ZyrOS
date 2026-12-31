@@ -929,7 +929,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                         serial::write_str("[RT-STORE-FORMAT] result=start mount=");
                         serial::write_str(context.store.mount_state.as_str());
                         serial::write_str(" slots=");
-                        serial::write_dec_u64(crate::storage::SLOT_COUNT as u64);
+                        serial::write_dec_u64(u64::from(context.store.slot_capacity));
                         serial::write_str("\r\n");
                         if let Some(errno) = io::start_format(context, id, frame, record) {
                             frame.rax = (-errno) as u64;

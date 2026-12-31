@@ -533,6 +533,12 @@ fn check_phrase_consent(plan: &Plan, phrase: &[u8], wanted: &[u8], suffix: &[u8]
 pub const FORMAT_MAGIC: &[u8; 8] = b"ZYROSDAT";
 pub const FORMAT_VERSION: u16 = 1;
 pub const FORMAT_SECTOR_BYTES: usize = 512;
+/// STO-18: legacy recorded capacity (zero field) and
+/// the hard cap; mirrors `storage::SLOT_COUNT` /
+/// `storage::MAX_SLOT_COUNT` so this model stays
+/// standalone host-testable.
+pub const LEGACY_SLOT_CAPACITY: u32 = 16;
+pub const MAX_SLOT_CAPACITY: u32 = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FormatSlotState {
@@ -556,6 +562,9 @@ pub struct FormatHeader {
     pub state: FormatSlotState,
     pub slot: u8,
     pub generation: u64,
+    /// STO-18: recorded store slot capacity; a legacy
+    /// header (zero field) reads as 16.
+    pub slot_capacity: u32,
 }
 
 /// Power-loss classification of the two header slots.
@@ -567,9 +576,11 @@ pub enum FormatState {
     None,
     Intent {
         generation: u64,
+        slot_capacity: u32,
     },
     Formatted {
         generation: u64,
+        slot_capacity: u32,
     },
     Corrupt {
         reason: &'static str,
@@ -590,7 +601,16 @@ impl FormatState {
     }
     pub const fn generation(self) -> u64 {
         match self {
-            Self::Intent { generation } | Self::Formatted { generation } => generation,
+            Self::Intent { generation, .. } | Self::Formatted { generation, .. } => generation,
+            _ => 0,
+        }
+    }
+    /// STO-18: recorded capacity (0 when no journal).
+    pub const fn slot_capacity(self) -> u32 {
+        match self {
+            Self::Intent { slot_capacity, .. } | Self::Formatted { slot_capacity, .. } => {
+                slot_capacity
+            }
             _ => 0,
         }
     }
@@ -606,6 +626,19 @@ fn crc32(bytes: &[u8]) -> u32 {
         }
     }
     !crc
+}
+
+/// STO-18: capacity a consent format of this plan
+/// records: partition size minus the two headers,
+/// capped (see `storage::MAX_SLOT_COUNT`).
+pub fn derived_slot_capacity(plan: &Plan) -> u32 {
+    match plan.data {
+        Some(data) => data
+            .size_sectors()
+            .saturating_sub(2)
+            .min(u64::from(MAX_SLOT_CAPACITY)) as u32,
+        None => 0,
+    }
 }
 
 /// Encode one 512-byte journal header sector for a
@@ -634,6 +667,7 @@ pub fn encode_format_header(
     sector[44..46].copy_from_slice(&esp.index.to_le_bytes());
     sector[46..50].copy_from_slice(&plan.boot_size.to_le_bytes());
     sector[50..58].copy_from_slice(&plan.boot_digest.to_le_bytes());
+    sector[58..62].copy_from_slice(&derived_slot_capacity(plan).to_le_bytes());
     let crc = crc32(&sector[..508]);
     sector[508..512].copy_from_slice(&crc.to_le_bytes());
     sector
@@ -668,13 +702,14 @@ fn parse_format_slot(plan: &Plan, sector: &[u8; FORMAT_SECTOR_BYTES], slot: u8) 
     let esp_index = u16::from_le_bytes([sector[44], sector[45]]);
     let boot_size = u32::from_le_bytes(sector[46..50].try_into().unwrap());
     let boot_digest = u64::from_le_bytes(sector[50..58].try_into().unwrap());
+    let recorded_capacity = u32::from_le_bytes(sector[58..62].try_into().unwrap());
     let (Some(esp), Some(data)) = (plan.esp, plan.data) else {
         return SlotParse::Corrupt("header-fields");
     };
     if version != FORMAT_VERSION
         || sector[11] != slot
         || generation == 0
-        || sector[58..508].iter().any(|&byte| byte != 0)
+        || sector[62..508].iter().any(|&byte| byte != 0)
     {
         return SlotParse::Corrupt("header-fields");
     }
@@ -687,10 +722,26 @@ fn parse_format_slot(plan: &Plan, sector: &[u8; FORMAT_SECTOR_BYTES], slot: u8) 
     {
         return SlotParse::Corrupt("identity-mismatch");
     }
+    // STO-18: zero is a legacy 16-slot header; any
+    // other recorded capacity must be in range and fit
+    // the partition it claims, else corrupt. It is
+    // never reinterpreted upward.
+    let slot_capacity = if recorded_capacity == 0 {
+        LEGACY_SLOT_CAPACITY
+    } else {
+        recorded_capacity
+    };
+    if slot_capacity < LEGACY_SLOT_CAPACITY
+        || slot_capacity > MAX_SLOT_CAPACITY
+        || u64::from(slot_capacity) > data.size_sectors().saturating_sub(2)
+    {
+        return SlotParse::Corrupt("capacity");
+    }
     SlotParse::Header(FormatHeader {
         state,
         slot,
         generation,
+        slot_capacity,
     })
 }
 
@@ -719,9 +770,11 @@ pub fn classify_format(
         | (SlotParse::Absent, SlotParse::Header(header)) => match header.state {
             FormatSlotState::Intent => FormatState::Intent {
                 generation: header.generation,
+                slot_capacity: header.slot_capacity,
             },
             FormatSlotState::Committed => FormatState::Formatted {
                 generation: header.generation,
+                slot_capacity: header.slot_capacity,
             },
         },
         (SlotParse::Header(first), SlotParse::Header(second)) => {
@@ -730,12 +783,19 @@ pub fn classify_format(
                     reason: "generation-mismatch",
                 };
             }
+            if first.slot_capacity != second.slot_capacity {
+                return FormatState::Corrupt {
+                    reason: "capacity-mismatch",
+                };
+            }
             match (first.state, second.state) {
                 (FormatSlotState::Intent, FormatSlotState::Intent) => FormatState::Intent {
                     generation: first.generation,
+                    slot_capacity: first.slot_capacity,
                 },
                 _ => FormatState::Formatted {
                     generation: first.generation,
+                    slot_capacity: first.slot_capacity,
                 },
             }
         }
@@ -749,7 +809,7 @@ pub fn classify_format(
 pub fn format_generation(state: FormatState) -> Option<u64> {
     match state {
         FormatState::None => Some(1),
-        FormatState::Intent { generation } => Some(generation),
+        FormatState::Intent { generation, .. } => Some(generation),
         _ => None,
     }
 }
@@ -1030,24 +1090,39 @@ mod tests {
         let intent_a = encode_format_header(&plan, FormatSlotState::Intent, 0, 1);
         assert_eq!(
             classify_format(&plan, &intent_a, &zero),
-            FormatState::Intent { generation: 1 }
+            FormatState::Intent {
+                generation: 1,
+                slot_capacity: 1024,
+            }
         );
         assert_eq!(
-            format_generation(FormatState::Intent { generation: 7 }),
+            format_generation(FormatState::Intent {
+                generation: 7,
+                slot_capacity: 1024,
+            }),
             Some(7)
         );
         let committed_b = encode_format_header(&plan, FormatSlotState::Committed, 1, 1);
         assert_eq!(
             classify_format(&plan, &intent_a, &committed_b),
-            FormatState::Formatted { generation: 1 }
+            FormatState::Formatted {
+                generation: 1,
+                slot_capacity: 1024,
+            }
         );
         let committed_a = encode_format_header(&plan, FormatSlotState::Committed, 0, 1);
         assert_eq!(
             classify_format(&plan, &committed_a, &committed_b),
-            FormatState::Formatted { generation: 1 }
+            FormatState::Formatted {
+                generation: 1,
+                slot_capacity: 1024,
+            }
         );
         assert_eq!(
-            format_generation(FormatState::Formatted { generation: 1 }),
+            format_generation(FormatState::Formatted {
+                generation: 1,
+                slot_capacity: 1024,
+            }),
             None
         );
     }
@@ -1101,5 +1176,46 @@ mod tests {
             FormatState::Blocked
         );
         assert_eq!(format_generation(FormatState::Blocked), None);
+    }
+    #[test]
+    fn sto18_recorded_capacity_and_legacy_header() {
+        let plan = evaluate(&disk(2), &[esp(), data()], &boot());
+        // 64 MiB data partition derives the 1024 cap.
+        assert_eq!(derived_slot_capacity(&plan), 1024);
+        let zero = [0u8; FORMAT_SECTOR_BYTES];
+        // Legacy header: zero capacity field, valid CRC,
+        // mounts as exactly 16 and is never widened.
+        let mut legacy = encode_format_header(&plan, FormatSlotState::Committed, 0, 1);
+        legacy[58..62].copy_from_slice(&0u32.to_le_bytes());
+        let crc = crc32(&legacy[..508]);
+        legacy[508..512].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(
+            classify_format(&plan, &legacy, &zero),
+            FormatState::Formatted {
+                generation: 1,
+                slot_capacity: 16,
+            }
+        );
+        // Out-of-range recorded capacity is corrupt.
+        let mut bad = encode_format_header(&plan, FormatSlotState::Committed, 0, 1);
+        bad[58..62].copy_from_slice(&2048u32.to_le_bytes());
+        let crc = crc32(&bad[..508]);
+        bad[508..512].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(
+            classify_format(&plan, &bad, &zero),
+            FormatState::Corrupt { reason: "capacity" }
+        );
+        // Slots disagreeing on capacity are corrupt.
+        let a = encode_format_header(&plan, FormatSlotState::Committed, 0, 1);
+        let mut legacy_b = encode_format_header(&plan, FormatSlotState::Committed, 1, 1);
+        legacy_b[58..62].copy_from_slice(&0u32.to_le_bytes());
+        let crc = crc32(&legacy_b[..508]);
+        legacy_b[508..512].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(
+            classify_format(&plan, &a, &legacy_b),
+            FormatState::Corrupt {
+                reason: "capacity-mismatch"
+            }
+        );
     }
 }
