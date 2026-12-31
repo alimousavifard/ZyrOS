@@ -375,9 +375,12 @@ pub fn decode_chunk(sector: &[u8; SECTOR_BYTES]) -> Option<ChunkInfo> {
         return None;
     }
     let stored = u32::from_le_bytes(sector[28..32].try_into().ok()?);
-    let mut zeroed = *sector;
-    zeroed[28..32].fill(0);
-    if stored != crc32_update(0, &zeroed) {
+    // CRC over the sector with the CRC field zeroed,
+    // chained in place: no 512-byte stack copy in the
+    // mount-scan call chain (bootstrap-stack gate).
+    let crc = crc32_update(0, &sector[..28]);
+    let crc = crc32_update(crc, &[0u8; 4]);
+    if stored != crc32_update(crc, &sector[32..]) {
         return None;
     }
     let generation = u64::from_le_bytes(sector[8..16].try_into().ok()?);

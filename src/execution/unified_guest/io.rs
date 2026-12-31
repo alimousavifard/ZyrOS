@@ -561,26 +561,33 @@ fn contain_install_readback(context: &mut UnifiedContext, generation: u64) {
 
 /// STO-19: stage chunk `index` of the pattern payload
 /// into the workspace sector.
+#[inline(never)]
 fn stage_big_chunk(append: &PendingAppend, index: usize) {
+    // Build the chunk sector in place in the static
+    // workspace: no payload/sector temporaries on the
+    // dispatcher stack (bootstrap-stack gate).
     let descriptor = append
         .record
         .big_object()
         .expect("big put carries descriptor");
     let len = descriptor.chunk_len(index);
-    let mut data = [0u8; crate::storage::CHUNK_DATA_BYTES];
+    let sector = &mut install_workspace().sector;
+    sector.fill(0);
+    sector[..8].copy_from_slice(crate::storage::CHUNK_MAGIC);
+    sector[8..16].copy_from_slice(&descriptor.generation.to_le_bytes());
+    sector[16] = index as u8;
+    sector[17] = descriptor.chunk_count as u8;
+    sector[18..20].copy_from_slice(&(len as u16).to_le_bytes());
+    sector[20..22].copy_from_slice(&(descriptor.total_len as u16).to_le_bytes());
     for offset in 0..len {
-        data[offset] = crate::storage::big_pattern_byte(
-            descriptor.name[0],
-            index * crate::storage::CHUNK_DATA_BYTES + offset,
-        );
+        sector[crate::storage::CHUNK_HEADER_BYTES + offset] =
+            crate::storage::big_pattern_byte(
+                descriptor.name[0],
+                index * crate::storage::CHUNK_DATA_BYTES + offset,
+            );
     }
-    install_workspace().sector = crate::storage::encode_chunk(
-        descriptor.generation,
-        index,
-        descriptor.chunk_count,
-        descriptor.total_len,
-        &data[..len],
-    );
+    let crc = crate::storage::crc32_update(0, sector);
+    sector[28..32].copy_from_slice(&crc.to_le_bytes());
 }
 
 /// STO-19: start a multi-sector object put: chunk 0
