@@ -1,3 +1,17 @@
+## Store capacity scaling (STO-18, ADR-151, candidate)
+
+Consent format records slot capacity in the journal
+header (partition sectors minus headers, capped 1024),
+erases every recorded slot, and mount/scan/append wrap
+at that capacity on virtio, AHCI and NVMe with armed
+windows sized to match. Legacy zero-field headers mount
+as exactly 16 slots, never widened; out-of-range or
+disagreeing recorded capacities are corrupt and block
+writes. Legacy raw store and demo counters unchanged.
+Acceptance after exact-commit CI; guest proof
+`scripts/test_store_capacity.py` CI wiring rides the
+pending manual workflow package.
+
 ## Primary GPT repair (STO-17, ADR-150, candidate)
 
 A ready backup-recovered layout (primary invalid, backup

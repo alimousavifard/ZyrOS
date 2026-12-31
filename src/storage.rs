@@ -40,8 +40,27 @@
 
 /// Sector size of the block layer (virtio-blk logical block).
 pub const SECTOR_BYTES: usize = 512;
-/// Append slots in the tiny filesystem (sectors 0..16).
+/// Legacy append slots (sectors 0..16): raw disks and
+/// pre-STO-18 formatted data partitions, whose journal
+/// headers record no capacity, mount with exactly this.
 pub const SLOT_COUNT: usize = 16;
+/// STO-18 (ADR-151): hard cap on data-partition store
+/// slots. Capacity derives from partition size and is
+/// recorded in the journal header; scan, format-erase
+/// and session budgets stay bounded by this cap.
+pub const MAX_SLOT_COUNT: u32 = 1024;
+
+/// STO-18: slot capacity for a data partition of
+/// `size_sectors` (two journal header sectors first),
+/// bounded by `MAX_SLOT_COUNT`.
+pub const fn slot_capacity_for_partition(size_sectors: u64) -> u32 {
+    let usable = size_sectors.saturating_sub(2);
+    if usable > MAX_SLOT_COUNT as u64 {
+        MAX_SLOT_COUNT
+    } else {
+        usable as u32
+    }
+}
 /// Maximum note length in bytes.
 pub const NOTE_MAX_BYTES: usize = 64;
 /// Bounded block request queue depth. The guest executes one
@@ -891,6 +910,9 @@ impl BlockDevice for RamDisk {
 pub struct StoreState {
     pub record: Record,
     pub next_slot: usize,
+    /// STO-18: mounted slot capacity (legacy 16, or the
+    /// journal-recorded data-partition capacity).
+    pub slot_capacity: u32,
     pub mount_state: MountState,
     pub valid_slots: u64,
     pub corrupt_slots: u64,
@@ -920,6 +942,7 @@ impl StoreState {
             Some((slot, record)) => Self {
                 record,
                 next_slot: (slot + 1) % SLOT_COUNT,
+                slot_capacity: SLOT_COUNT as u32,
                 mount_state: scan.mount_state(),
                 valid_slots: scan.valid_slots,
                 corrupt_slots: scan.corrupt_slots,
@@ -934,6 +957,7 @@ impl StoreState {
             None => Self {
                 record: Record::EMPTY,
                 next_slot: 0,
+                slot_capacity: SLOT_COUNT as u32,
                 mount_state: scan.mount_state(),
                 valid_slots: scan.valid_slots,
                 corrupt_slots: scan.corrupt_slots,
@@ -956,6 +980,7 @@ impl StoreState {
         Self {
             record: Record::EMPTY,
             next_slot: 0,
+            slot_capacity: SLOT_COUNT as u32,
             mount_state: MountState::Partitioned,
             valid_slots: 0,
             corrupt_slots: 0,
@@ -976,6 +1001,7 @@ impl StoreState {
         Self {
             record: Record::EMPTY,
             next_slot: 0,
+            slot_capacity: SLOT_COUNT as u32,
             mount_state: MountState::Absent,
             valid_slots: 0,
             corrupt_slots: 0,
@@ -996,9 +1022,9 @@ impl StoreState {
     /// The region itself lives in the guest's static
     /// install workspace, not in this state, so the
     /// dispatcher context does not grow (STO-07 lesson).
-    pub fn mount_at(scan: &MountScan, base_lba: u64, end_lba: u64) -> Self {
+    pub fn mount_at(scan: &MountScan, base_lba: u64, end_lba: u64, slot_capacity: u32) -> Self {
         let mut state = Self::partitioned();
-        state.mount_at_into(scan, base_lba, end_lba);
+        state.mount_at_into(scan, base_lba, end_lba, slot_capacity);
         state.reads = 0;
         state.writes = 0;
         state.flushes = 0;
@@ -1014,8 +1040,17 @@ impl StoreState {
     /// enlarged the production/service frames). I/O
     /// counters are preserved, so a same-boot remount
     /// after install-format keeps its accounting.
-    pub fn mount_at_into(&mut self, scan: &MountScan, base_lba: u64, end_lba: u64) {
-        if end_lba < base_lba.saturating_add(SLOT_COUNT as u64) {
+    pub fn mount_at_into(
+        &mut self,
+        scan: &MountScan,
+        base_lba: u64,
+        end_lba: u64,
+        slot_capacity: u32,
+    ) {
+        if slot_capacity < SLOT_COUNT as u32
+            || slot_capacity > MAX_SLOT_COUNT
+            || end_lba < base_lba.saturating_add(u64::from(slot_capacity))
+        {
             self.record = Record::EMPTY;
             self.next_slot = 0;
             self.mount_state = MountState::Partitioned;
@@ -1023,12 +1058,14 @@ impl StoreState {
             self.corrupt_slots = 0;
             self.unsupported_slots = 0;
             self.note_at_boot = false;
+            self.slot_capacity = SLOT_COUNT as u32;
             return;
         }
+        self.slot_capacity = slot_capacity;
         match scan.best {
             Some((slot, record)) => {
                 self.record = record;
-                self.next_slot = (slot + 1) % SLOT_COUNT;
+                self.next_slot = (slot + 1) % slot_capacity as usize;
                 self.note_at_boot = record.note_len > 0;
             }
             None => {
@@ -1073,8 +1110,8 @@ impl StoreState {
 
     /// Absolute LBA for `slot`, checked against the
     /// mounted region. Every write sink uses this.
-    pub fn slot_lba(base_lba: u64, end_lba: u64, slot: usize) -> Option<u64> {
-        if slot >= SLOT_COUNT {
+    pub fn slot_lba(base_lba: u64, end_lba: u64, slot_capacity: u32, slot: usize) -> Option<u64> {
+        if slot >= slot_capacity as usize {
             return None;
         }
         let lba = base_lba.checked_add(slot as u64)?;
@@ -1114,7 +1151,7 @@ impl StoreState {
     pub fn commit_format(&mut self, record: Record) {
         self.formats += 1;
         self.record = record;
-        self.next_slot = 1 % SLOT_COUNT;
+        self.next_slot = 1 % (self.slot_capacity.max(1) as usize);
         self.mount_state = MountState::Healthy;
         self.valid_slots = 1;
         self.corrupt_slots = 0;
@@ -1320,7 +1357,7 @@ impl StoreState {
     /// append cursor advances (wrapping over the oldest).
     pub fn commit_append(&mut self, record: Record) {
         self.record = record;
-        self.next_slot = (self.next_slot + 1) % SLOT_COUNT;
+        self.next_slot = (self.next_slot + 1) % (self.slot_capacity.max(1) as usize);
     }
 }
 
@@ -2000,19 +2037,26 @@ mod tests {
     #[test]
     fn sto08_mount_at_bounds_slots_inside_partition() {
         let scan = scan_slots(&[[0; SECTOR_BYTES]; SLOT_COUNT]);
-        let state = StoreState::mount_at(&scan, 1002, 2000);
+        let state = StoreState::mount_at(&scan, 1002, 2000, 64);
         assert_eq!(state.mount_state, MountState::Fresh);
-        assert_eq!(StoreState::slot_lba(1002, 2000, 0), Some(1002));
-        assert_eq!(StoreState::slot_lba(1002, 2000, 15), Some(1017));
-        assert_eq!(StoreState::slot_lba(1002, 2000, 16), None);
+        assert_eq!(StoreState::slot_lba(1002, 2000, 64, 0), Some(1002));
+        assert_eq!(StoreState::slot_lba(1002, 2000, 64, 15), Some(1017));
+        assert_eq!(StoreState::slot_lba(1002, 2000, 64, 63), Some(1065));
+        assert_eq!(StoreState::slot_lba(1002, 2000, 64, 64), None);
         // Region too small for every slot: refused.
-        let small = StoreState::mount_at(&scan, 1002, 1010);
+        let small = StoreState::mount_at(&scan, 1002, 1010, 64);
         assert_eq!(small.mount_state, MountState::Partitioned);
         assert!(!small.writable());
         // Legacy region is the raw-disk 0..16.
         let _legacy = StoreState::mount(&scan);
-        assert_eq!(StoreState::slot_lba(0, SLOT_COUNT as u64, 0), Some(0));
-        assert_eq!(StoreState::slot_lba(0, SLOT_COUNT as u64, 15), Some(15));
+        assert_eq!(
+            StoreState::slot_lba(0, SLOT_COUNT as u64, SLOT_COUNT as u32, 0),
+            Some(0)
+        );
+        assert_eq!(
+            StoreState::slot_lba(0, SLOT_COUNT as u64, SLOT_COUNT as u32, 15),
+            Some(15)
+        );
         // In-place remount preserves I/O counters and a
         // reset scan mounts fresh (same-boot install).
         let mut scan = scan;
@@ -2020,12 +2064,12 @@ mod tests {
         let mut state = StoreState::partitioned();
         state.writes = 19;
         state.flushes = 4;
-        state.mount_at_into(&scan, 1002, 2000);
+        state.mount_at_into(&scan, 1002, 2000, 64);
         assert_eq!(state.mount_state, MountState::Fresh);
         assert_eq!(state.writes, 19);
         assert_eq!(state.flushes, 4);
         // Too-small region refuses in place too.
-        state.mount_at_into(&scan, 1002, 1010);
+        state.mount_at_into(&scan, 1002, 1010, 64);
         assert_eq!(state.mount_state, MountState::Partitioned);
         assert!(!state.writable());
     }
@@ -2071,5 +2115,23 @@ mod tests {
         future[0][CRC_OFFSET..CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         let scan = scan_slots(&future);
         assert_eq!(scan.store_identity(PLAN), StoreIdentity::Unsupported);
+    }
+    #[test]
+    fn sto18_capacity_derivation_and_wrap() {
+        assert_eq!(slot_capacity_for_partition(18), 16);
+        assert_eq!(slot_capacity_for_partition(66), 64);
+        assert_eq!(slot_capacity_for_partition(131_072), MAX_SLOT_COUNT);
+        assert_eq!(slot_capacity_for_partition(0), 0);
+        // Append cursor wraps at the recorded capacity,
+        // not the legacy 16.
+        let scan = scan_slots(&[[0; SECTOR_BYTES]; SLOT_COUNT]);
+        let mut state = StoreState::mount_at(&scan, 1002, 2000, 64);
+        assert_eq!(state.slot_capacity, 64);
+        state.next_slot = 63;
+        state.commit_append(record(1, 1, b""));
+        assert_eq!(state.next_slot, 0);
+        // Out-of-range capacity refuses partitioned.
+        let bad = StoreState::mount_at(&scan, 1002, 9000, MAX_SLOT_COUNT + 1);
+        assert_eq!(bad.mount_state, MountState::Partitioned);
     }
 }

@@ -147,6 +147,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [148](ADR-148-ahci-format.md) | AHCI consent-gated journal format and store mount behind a sink-enforced write window | Candidate |
 | [149](ADR-149-nvme-format.md) | NVMe consent-gated journal format and store mount behind a sink-enforced write window | Candidate |
 | [150](ADR-150-gpt-repair.md) | Consent-gated primary-GPT repair from backup, header last, ABI v0.22 | Candidate |
+| [151](ADR-151-store-capacity.md) | Store capacity scaling: journal-recorded slots up to 1024, legacy 16 exact | Candidate |
 | [142](ADR-142-store-identity.md) | Provision the store identity from the install-plan identity; idempotent reuse, mismatch/duplicate fail closed | Candidate |
 | [141](ADR-141-data-store-mount.md) | Mount the named-object store on the formatted data partition; checked slot-to-LBA region, slot erase inside the format journal | Candidate |
 | [140](ADR-140-install-format.md) | Consent-gated journaled data-partition format inside the partitioned mount; exact consent line, two header sectors, power-loss classification, ABI v0.21 | Candidate |

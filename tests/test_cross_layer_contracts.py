@@ -794,13 +794,14 @@ class FsContractTests(unittest.TestCase):
         self.assertIn("io::start_install_format", syscall)
         io = read("src/execution/unified_guest/io.rs")
         for name in ("INSTALL_WRITE_INTENT_A",
-                     "INSTALL_WRITE_COMMITTED_B",
-                     "INSTALL_READBACK_A",
+                     "INSTALL_ERASE_FIRST",
+                     "derived_slot_capacity",
                      "install-format-bounds"):
             self.assertIn(name, io)
         install = read("src/install.rs")
         for name in ("ZYROSDAT", "classify_format",
-                     "format_generation", "identity-mismatch"):
+                     "format_generation", "identity-mismatch",
+                     "capacity-mismatch", "MAX_SLOT_CAPACITY"):
             self.assertIn(name, install)
 
     def test_gpt_repair_contract_across_layers(self):

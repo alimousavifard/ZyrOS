@@ -9,7 +9,7 @@ and no virtio-blk store:
 1. wrong consent suffix: refused, disk byte-identical;
 2. exact consent: journal format executes over AHCI
    WRITE DMA EXT + FLUSH, only the two header sectors
-   and the 16 store slots may change, the store mounts
+   and the recorded store slots may change, the store mounts
    in the same boot and note/object writes land inside
    the data partition;
 3. reboot: journal `formatted`, store identity reused,
@@ -29,7 +29,7 @@ from test_storage_recovery_guest import boot, shutdown
 
 HEADER_FIRST = DATA_FIRST
 STORE_FIRST = DATA_FIRST + 2
-STORE_END = STORE_FIRST + 16
+STORE_END = STORE_FIRST + 1024  # STO-18 recorded capacity
 
 
 def run(build, name, image, commands, markers):

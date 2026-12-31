@@ -30,6 +30,12 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- Store capacity scaling candidate (STO-18, ADR-151):
+  journal-recorded slot capacity up to 1024 derived
+  from the data partition, format erases all recorded
+  slots, legacy 16-slot headers mount exact and are
+  never widened. Candidate until exact-commit CI.
+
 - Primary GPT repair candidate (STO-17, ADR-150):
   consent-gated repair of the primary GPT from a
   validated backup on virtio/AHCI/NVMe, entries first

@@ -20,7 +20,7 @@ from test_install_format import DATA_FIRST, SUFFIX, ready_disk
 from test_storage_recovery_guest import boot, shutdown
 
 STORE_FIRST = DATA_FIRST + 2
-STORE_END = STORE_FIRST + 16
+STORE_END = STORE_FIRST + 1024  # STO-18 recorded capacity
 
 
 def run(build, name, image, commands, markers):

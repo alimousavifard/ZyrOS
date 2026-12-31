@@ -897,8 +897,9 @@ fn session_install_state<S: InstallSession>(
     let mut identity = None;
     if matches!(state, crate::install::FormatState::Formatted { .. }) {
         let base = data.first_lba + 2;
+        let capacity = state.slot_capacity();
         install_workspace().scan.reset();
-        for index in 0..crate::storage::SLOT_COUNT {
+        for index in 0..capacity as usize {
             if session
                 .read_sector(base + index as u64, &mut install_workspace().sector)
                 .is_err()
@@ -908,7 +909,7 @@ fn session_install_state<S: InstallSession>(
             let workspace = install_workspace();
             workspace.scan.observe(index, &workspace.sector);
         }
-        store_state.mount_at_into(&install_workspace().scan, base, data.last_lba + 1);
+        store_state.mount_at_into(&install_workspace().scan, base, data.last_lba + 1, capacity);
         if store_state.mount_state != crate::storage::MountState::Partitioned {
             let classified = install_workspace().scan.store_identity(plan.identity);
             identity = Some(classified);
@@ -917,15 +918,17 @@ fn session_install_state<S: InstallSession>(
                 // Arm the sink to the store slots only,
                 // then the boot append (provision or
                 // reuse identity, boot_count increments).
-                session.arm_write_window(base, base + crate::storage::SLOT_COUNT as u64);
+                session.arm_write_window(base, base + u64::from(capacity));
                 install_workspace().store_base_lba = base;
                 install_workspace().store_end_lba = data.last_lba + 1;
+                install_workspace().store_capacity = capacity;
                 install_workspace().session_store = true;
                 mounted = true;
                 if let Some(record) = store_state.boot_record_with_identity(plan.identity) {
                     let slot = crate::storage::StoreState::slot_lba(
                         base,
                         data.last_lba + 1,
+                        capacity,
                         store_state.next_slot,
                     )
                     .unwrap_or(u64::MAX);
@@ -959,6 +962,8 @@ fn session_install_state<S: InstallSession>(
         } => "mismatch",
         _ => "unknown",
     });
+    serial::write_str(" slots=");
+    serial::write_dec_u64(u64::from(state.slot_capacity()));
     if let crate::install::FormatState::Corrupt { reason } = state {
         serial::write_str(" class=");
         serial::write_str(reason);
@@ -1621,8 +1626,9 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     {
         let data = plan.data.expect("ready plan has data");
         let base = data.first_lba + 2;
+        let capacity = install_state.slot_capacity();
         install_workspace().scan.reset();
-        for index in 0..crate::storage::SLOT_COUNT {
+        for index in 0..capacity as usize {
             if !store_execute(
                 &mut store_dev,
                 &mut store_queue,
@@ -1639,13 +1645,14 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         }
         store_valid_slots = install_workspace().scan.valid_slots;
         store_corrupt_slots = install_workspace().scan.corrupt_slots;
-        store_state.mount_at_into(&install_workspace().scan, base, data.last_lba + 1);
+        store_state.mount_at_into(&install_workspace().scan, base, data.last_lba + 1, capacity);
         if store_state.mount_state != crate::storage::MountState::Partitioned {
             let identity = install_workspace().scan.store_identity(plan.identity);
             store_identity = Some(identity);
             store_state.apply_store_identity(identity, plan.identity);
             install_workspace().store_base_lba = base;
             install_workspace().store_end_lba = data.last_lba + 1;
+            install_workspace().store_capacity = capacity;
         }
     }
     // STO-02: bounded GPT discovery record before the
@@ -1809,6 +1816,8 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             } => "mismatch",
             _ => "unknown",
         });
+        serial::write_str(" slots=");
+        serial::write_dec_u64(u64::from(install_state.slot_capacity()));
         if let crate::install::FormatState::Corrupt { reason } = install_state {
             serial::write_str(" class=");
             serial::write_str(reason);
@@ -1888,7 +1897,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         (" dma_frames=", store_dma_frames),
         (" buddy_free_before=", store_buddy_before),
         (" buddy_free_after=", store_buddy_after),
-        (" slots=", crate::storage::SLOT_COUNT as u64),
+        (" slots=", u64::from(store_state.slot_capacity)),
         (" valid_slots=", store_valid_slots),
         (" corrupt_slots=", store_corrupt_slots),
         (" boot_count=", store_state.record.boot_count),
