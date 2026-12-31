@@ -94,6 +94,11 @@ pub enum GptError {
     EntryRange,
     EntryOverlap,
     Truncated,
+    /// STO-10: backup header disagrees with the
+    /// readable primary fields (alternate LBA or disk
+    /// GUID), so the backup cannot be trusted as this
+    /// disk's other copy.
+    BackupMismatch,
 }
 
 impl GptError {
@@ -114,6 +119,7 @@ impl GptError {
             Self::EntryRange => "entry-range",
             Self::EntryOverlap => "entry-overlap",
             Self::Truncated => "truncated",
+            Self::BackupMismatch => "backup-mismatch",
         }
     }
 }
@@ -181,6 +187,10 @@ impl Gpt {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {
     pub disk_guid: [u8; 16],
+    /// STO-10: this header's own LBA (1 primary,
+    /// capacity-1 backup) and the alternate header LBA.
+    pub my_lba: u64,
+    pub alternate_lba: u64,
     pub entries_lba: u64,
     pub entry_count: u32,
     pub entry_size: u32,
@@ -231,14 +241,66 @@ pub fn protective_mbr(sector: &[u8; SECTOR_BYTES]) -> bool {
     (0..4).any(|entry| sector[446 + entry * 16 + 4] == 0xee)
 }
 
-/// Validate the GPT header at LBA 1 against the disk
-/// capacity. The protective MBR must already have been
-/// confirmed by the caller (or is re-checked here when
-/// `mbr` is supplied through `parse`).
+/// Validate the primary GPT header at LBA 1 against
+/// the disk capacity. The protective MBR must already
+/// have been confirmed by the caller (or is re-checked
+/// here when `mbr` is supplied through `parse`).
 pub fn parse_header(
     sector: &[u8; SECTOR_BYTES],
     capacity_sectors: u64,
 ) -> Result<Header, GptError> {
+    parse_header_at(sector, capacity_sectors, false)
+}
+
+/// STO-10 (ADR-143): validate the backup GPT header at
+/// the last LBA. Same bounded checks as the primary,
+/// mirrored: `my_lba` must be the last sector,
+/// `alternate_lba` must point back at LBA 1, and the
+/// entry array must sit after the last usable LBA and
+/// end at or before the backup header, never inside
+/// the usable range a partition could claim.
+pub fn parse_backup_header(
+    sector: &[u8; SECTOR_BYTES],
+    capacity_sectors: u64,
+) -> Result<Header, GptError> {
+    parse_header_at(sector, capacity_sectors, true)
+}
+
+/// STO-10: cross-check a validated backup header
+/// against whatever primary fields are still readable.
+/// A primary sector without the GPT signature carries
+/// no usable claim and is skipped; a signed primary
+/// whose alternate-LBA or disk GUID disagrees with the
+/// backup means the two copies describe different
+/// disks/layouts, so recovery refuses instead of
+/// guessing which copy is current.
+pub fn backup_consistent(
+    primary: &[u8; SECTOR_BYTES],
+    backup: &Header,
+    capacity_sectors: u64,
+) -> Result<(), GptError> {
+    if &primary[0..8] != HEADER_SIGNATURE {
+        return Ok(());
+    }
+    let my_lba = read_u64(primary, 24);
+    let alternate_lba = read_u64(primary, 32);
+    if (my_lba != 0 && my_lba != 1)
+        || (alternate_lba != 0 && alternate_lba != capacity_sectors.saturating_sub(1))
+        || (primary[56..72] != [0; 16] && primary[56..72] != backup.disk_guid)
+    {
+        return Err(GptError::BackupMismatch);
+    }
+    Ok(())
+}
+
+fn parse_header_at(
+    sector: &[u8; SECTOR_BYTES],
+    capacity_sectors: u64,
+    backup: bool,
+) -> Result<Header, GptError> {
+    if capacity_sectors < 3 {
+        return Err(GptError::HeaderLba);
+    }
     if &sector[0..8] != HEADER_SIGNATURE {
         return Err(GptError::HeaderSignature);
     }
@@ -258,7 +320,12 @@ pub fn parse_header(
     }
     let my_lba = read_u64(sector, 24);
     let alternate_lba = read_u64(sector, 32);
-    if my_lba != 1 || alternate_lba >= capacity_sectors || alternate_lba <= my_lba {
+    let lba_ok = if backup {
+        my_lba == capacity_sectors - 1 && alternate_lba == 1
+    } else {
+        my_lba == 1 && alternate_lba < capacity_sectors && alternate_lba > my_lba
+    };
+    if !lba_ok {
         return Err(GptError::HeaderLba);
     }
     let first_usable_lba = read_u64(sector, 40);
@@ -289,19 +356,22 @@ pub fn parse_header(
     }
     if entry_count > 0 {
         let array_sectors = array_bytes.div_ceil(SECTOR_BYTES as u64);
-        // The array must sit after the header, end inside
-        // the disk, and not overlap the usable range's
-        // start claim check below via partition ranges.
-        if entries_lba < 2
-            || entries_lba
-                .checked_add(array_sectors)
-                .is_none_or(|end| end > capacity_sectors)
-        {
+        let end = entries_lba.checked_add(array_sectors);
+        let bounds_ok = if backup {
+            // Backup array: after the usable range, ending
+            // at or before the backup header itself.
+            entries_lba > last_usable_lba && end.is_some_and(|end| end <= my_lba)
+        } else {
+            entries_lba >= 2 && end.is_some_and(|end| end <= capacity_sectors)
+        };
+        if !bounds_ok {
             return Err(GptError::EntryArrayBounds);
         }
     }
     Ok(Header {
         disk_guid: sector[56..72].try_into().unwrap_or([0; 16]),
+        my_lba,
+        alternate_lba,
         entries_lba,
         entry_count,
         entry_size,
@@ -721,5 +791,97 @@ mod tests {
         let gpt = validator.finish().unwrap();
         assert_eq!(gpt.count, 2);
         assert_eq!(gpt.reported[1].unwrap().class, PartitionClass::Data);
+    }
+    fn backup_table(entries: &[[u8; 128]]) -> ([u8; SECTOR_BYTES], Vec<u8>) {
+        // Mirror layout: array in the 32 sectors before
+        // the backup header at the last LBA.
+        let (mut header, array) = table(entries);
+        header[24..32].copy_from_slice(&(CAPACITY - 1).to_le_bytes());
+        header[32..40].copy_from_slice(&1u64.to_le_bytes());
+        header[72..80].copy_from_slice(&(CAPACITY - 33).to_le_bytes());
+        fix_header_crc(&mut header);
+        (header, array)
+    }
+
+    #[test]
+    fn backup_header_and_entries_validate() {
+        let (header, array) = backup_table(&[
+            entry(ESP_GUID, 2048, 18431, 1),
+            entry(LINUX_DATA_GUID, 18432, 30719, 2),
+        ]);
+        let parsed = parse_backup_header(&header, CAPACITY).unwrap();
+        assert_eq!(parsed.my_lba, CAPACITY - 1);
+        assert_eq!(parsed.alternate_lba, 1);
+        assert_eq!(parsed.entries_lba, CAPACITY - 33);
+        let gpt = parse_entries(parsed, &array, CAPACITY).unwrap();
+        assert_eq!(gpt.count, 2);
+        assert_eq!(gpt.esp.unwrap().index, 0);
+        // The same sector is not a primary header.
+        assert_eq!(parse_header(&header, CAPACITY), Err(GptError::HeaderLba));
+    }
+
+    #[test]
+    fn backup_header_rejections_are_classed() {
+        let (mut header, _) = backup_table(&[entry(ESP_GUID, 2048, 18431, 1)]);
+        header[40] ^= 1;
+        assert_eq!(
+            parse_backup_header(&header, CAPACITY),
+            Err(GptError::HeaderCrc)
+        );
+        // Alternate must point back at the primary.
+        let (mut header, _) = backup_table(&[]);
+        header[32..40].copy_from_slice(&2u64.to_le_bytes());
+        fix_header_crc(&mut header);
+        assert_eq!(
+            parse_backup_header(&header, CAPACITY),
+            Err(GptError::HeaderLba)
+        );
+        // Entry array inside the usable range refuses.
+        let (mut header, _) = backup_table(&[]);
+        header[72..80].copy_from_slice(&2048u64.to_le_bytes());
+        fix_header_crc(&mut header);
+        assert_eq!(
+            parse_backup_header(&header, CAPACITY),
+            Err(GptError::EntryArrayBounds)
+        );
+        // Entry array running into the header refuses.
+        let (mut header, _) = backup_table(&[]);
+        header[72..80].copy_from_slice(&(CAPACITY - 16).to_le_bytes());
+        fix_header_crc(&mut header);
+        assert_eq!(
+            parse_backup_header(&header, CAPACITY),
+            Err(GptError::EntryArrayBounds)
+        );
+    }
+
+    #[test]
+    fn backup_consistency_cross_checks_primary() {
+        let (primary, _) = table(&[entry(ESP_GUID, 2048, 18431, 1)]);
+        let (backup_sector, _) = backup_table(&[entry(ESP_GUID, 2048, 18431, 1)]);
+        let backup = parse_backup_header(&backup_sector, CAPACITY).unwrap();
+        // Corrupt-CRC primary still cross-checks clean:
+        // signature, alternate LBA and GUID agree.
+        let mut corrupt = primary;
+        corrupt[40] ^= 1;
+        assert_eq!(backup_consistent(&corrupt, &backup, CAPACITY), Ok(()));
+        // Unsigned primary carries no claim to check.
+        assert_eq!(
+            backup_consistent(&[0; SECTOR_BYTES], &backup, CAPACITY),
+            Ok(())
+        );
+        // Foreign disk GUID in the primary refuses.
+        let mut foreign = primary;
+        foreign[56] ^= 0xff;
+        assert_eq!(
+            backup_consistent(&foreign, &backup, CAPACITY),
+            Err(GptError::BackupMismatch)
+        );
+        // Alternate pointing elsewhere refuses.
+        let mut elsewhere = primary;
+        elsewhere[32..40].copy_from_slice(&999u64.to_le_bytes());
+        assert_eq!(
+            backup_consistent(&elsewhere, &backup, CAPACITY),
+            Err(GptError::BackupMismatch)
+        );
     }
 }
