@@ -899,6 +899,7 @@ fn session_install_state<S: InstallSession>(
         let base = data.first_lba + 2;
         let capacity = state.slot_capacity();
         install_workspace().scan.reset();
+        install_workspace().big_cache.reset();
         for index in 0..capacity as usize {
             if session
                 .read_sector(base + index as u64, &mut install_workspace().sector)
@@ -908,6 +909,7 @@ fn session_install_state<S: InstallSession>(
             }
             let workspace = install_workspace();
             workspace.scan.observe(index, &workspace.sector);
+            workspace.big_cache.observe(&workspace.sector);
         }
         store_state.mount_at_into(&install_workspace().scan, base, data.last_lba + 1, capacity);
         if store_state.mount_state != crate::storage::MountState::Partitioned {
@@ -924,7 +926,10 @@ fn session_install_state<S: InstallSession>(
                 install_workspace().store_capacity = capacity;
                 install_workspace().session_store = true;
                 mounted = true;
-                if let Some(record) = store_state.boot_record_with_identity(plan.identity) {
+                if let Some(record) = store_state
+                    .boot_record_with_identity(plan.identity)
+                    .filter(|_| store_state.prepare_append(1).is_some())
+                {
                     let slot = crate::storage::StoreState::slot_lba(
                         base,
                         data.last_lba + 1,
@@ -1015,6 +1020,7 @@ fn mount_store(
     bool,
 ) {
     let mut scan = crate::storage::MountScan::new();
+    install_workspace().big_cache.reset();
     let mut sector = [0u8; crate::storage::SECTOR_BYTES];
     let mut first = [0u8; crate::storage::SECTOR_BYTES];
     let mut second = [0u8; crate::storage::SECTOR_BYTES];
@@ -1035,6 +1041,7 @@ fn mount_store(
             second = sector;
         }
         scan.observe(index, &sector);
+        install_workspace().big_cache.observe(&sector);
     }
     // STO-02: a legacy store disk announces itself with
     // the record magic in sector 0 and is never treated
@@ -1047,6 +1054,7 @@ fn mount_store(
     // primary takes no extra reads.
     if &first[0..8] != crate::storage::RECORD_MAGIC && crate::gpt::protective_mbr(&first) {
         let mut reader = SectorReader::Virtio { dev, queue };
+        install_workspace().big_cache.reset();
         let (outcome, esp_outcome, plan_builder_ready) =
             discover_partitioned(&mut reader, &second, &mut sector);
         return (
@@ -1126,7 +1134,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     arena_bytes: usize,
     stack_window_base: u64,
     publish_stacks: &mut dyn FnMut(&[u64; 4]) -> bool,
-    init_frames: [u64; 15],
+    init_frames: [u64; 16],
     production_root: u64,
     arm_timer: &mut dyn FnMut() -> bool,
     close_timer: &mut dyn FnMut() -> bool,
@@ -1222,7 +1230,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     // (magic/pid/boot-flags slots), guard, 16 KiB stack
     // RW/NX. Frames are caller-claimed, zeroed and
     // retained: root, PDPT, PD, PT, segment pages,
-    // data, stack[4] -- 15 in total (INIT_FRAMES), and
+    // data, stack[4] -- 16 in total (INIT_FRAMES), and
     // the loader quota (24 frames) is enforced on init
     // exactly as on a child, so an over-quota init image
     // fails closed here instead of booting.
@@ -1240,9 +1248,9 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         fail("init-elf", init_elf.child_frames());
     }
     let init_entry = init_elf.entry;
-    let [root, pdpt, pd, pt, seg0, seg1, seg2, seg3, seg4, seg5, data, stack0, stack1, stack2, stack3] =
+    let [root, pdpt, pd, pt, seg0, seg1, seg2, seg3, seg4, seg5, seg6, data, stack0, stack1, stack2, stack3] =
         init_frames;
-    let segment_frames = [seg0, seg1, seg2, seg3, seg4, seg5];
+    let segment_frames = [seg0, seg1, seg2, seg3, seg4, seg5, seg6];
     let stacks = [stack0, stack1, stack2, stack3];
     for physical in init_frames {
         if physical == 0 || physical % PAGE_BYTES != 0 {
@@ -1251,7 +1259,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     }
     // Leaf plan, mirroring the spawn loader: segment
     // pages in page-plan order, then data, then stack.
-    let mut leaves = [(0u64, 0u64, 0u64); 11];
+    let mut leaves = [(0u64, 0u64, 0u64); 12];
     let mut leaf_count = 0usize;
     for (index, (page, flags)) in init_elf.page_plan()[..init_elf.page_count() as usize]
         .iter()
@@ -1314,7 +1322,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             user_leaves += 1;
         }
     }
-    if user_leaves != 11 || nonzero != 12 {
+    if user_leaves != 12 || nonzero != 13 {
         fail("init-clone", user_leaves);
     }
     for (va, physical, flags) in leaves {
@@ -1432,7 +1440,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     serial::write_hex_u64(root);
     serial::write_str(" production_root=");
     serial::write_hex_u64(production_root);
-    serial::write_str(" frames=15 user_leaves=11 guard=1 kernel_half_equal=1 image=13 entry=");
+    serial::write_str(" frames=16 user_leaves=12 guard=1 kernel_half_equal=1 image=13 entry=");
     serial::write_hex_u64(init_entry);
     serial::write_str(" segments=");
     serial::write_dec_u64(init_elf.segment_count as u64);
@@ -1628,6 +1636,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         let base = data.first_lba + 2;
         let capacity = install_state.slot_capacity();
         install_workspace().scan.reset();
+        install_workspace().big_cache.reset();
         for index in 0..capacity as usize {
             if !store_execute(
                 &mut store_dev,
@@ -1642,6 +1651,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             // Disjoint fields: no sector copy on stack.
             let workspace = install_workspace();
             workspace.scan.observe(index, &workspace.sector);
+            workspace.big_cache.observe(&workspace.sector);
         }
         store_valid_slots = install_workspace().scan.valid_slots;
         store_corrupt_slots = install_workspace().scan.corrupt_slots;
@@ -2482,7 +2492,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     serial::write_dec_u64(workers + 1);
     serial::write_str(" kind=user_process pid=1 root=");
     serial::write_hex_u64(root);
-    serial::write_str(" user_leaves=11 guard=1 frames=15 kernel_half_equal=1\r\n");
+    serial::write_str(" user_leaves=12 guard=1 frames=16 kernel_half_equal=1\r\n");
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_LOAD\r\n");
 
     // SAFETY: clone kernel half is byte-exact shared tables;

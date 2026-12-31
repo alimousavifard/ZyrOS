@@ -637,6 +637,9 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
             // exact `repair-gpt REPAIR GPT <suffix>`
             // line; kernel checks suffix/state zero-write.
             45 => repair_gpt_command(),
+            // STO-19 multi-sector object commands (46/47).
+            46 => fs_putbig_command(),
+            47 => fs_getbig_command(),
             _ => bad(),
         }
     }
@@ -1191,10 +1194,85 @@ fn fs_get_command() {
     }
 }
 
+fn fs_putbig_command() {
+    // "fs putbig <name> <len>": kernel materialises the
+    // deterministic pattern payload chunk by chunk.
+    let total = line_len();
+    let mut split = 10usize;
+    while split < total && line()[split] != b' ' {
+        split += 1;
+    }
+    if split >= total || split == 10 {
+        bad();
+    }
+    let mut name = [0u8; 16];
+    let name_len = split - 10;
+    if name_len > name.len() {
+        bad();
+    }
+    name[..name_len].copy_from_slice(&line()[10..split]);
+    if &name[..name_len] == FABRIC_KEY_OBJECT {
+        reply(REPLY_FS_REFUSED);
+        return;
+    }
+    let mut len = 0usize;
+    for &digit in &line()[split + 1..total] {
+        if !digit.is_ascii_digit() {
+            bad();
+        }
+        len = len * 10 + usize::from(digit - b'0');
+    }
+    match sdk::store_fs_put_big(out(), &name[..name_len], len) {
+        Ok(written) if written == len => reply(REPLY_FS_STORED),
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+fn fs_getbig_command() {
+    // "fs getbig <name>": kernel validates the chain
+    // and returns len/crc/chunks in the reply buffer.
+    let total = line_len();
+    if total <= 10 {
+        bad();
+    }
+    let mut name = [0u8; 16];
+    let name_len = total - 10;
+    if name_len > name.len() {
+        bad();
+    }
+    name[..name_len].copy_from_slice(&line()[10..total]);
+    if &name[..name_len] == FABRIC_KEY_OBJECT {
+        reply(REPLY_FS_REFUSED);
+        return;
+    }
+    match sdk::store_fs_get_big(out(), &name[..name_len]) {
+        Ok(len) if (1..=3840).contains(&len) => {
+            let crc = u32::from_le_bytes(out()[2..6].try_into().unwrap());
+            let chunks = out()[6];
+            let mut cursor = push_bytes(0, b"fs: ");
+            cursor = push_bytes(cursor, &name[..name_len]);
+            cursor = push_bytes(cursor, b" len=");
+            cursor = push_dec(cursor, len as u32);
+            cursor = push_bytes(cursor, b" crc=");
+            for shift in (0..8).rev() {
+                out()[cursor] = hex_digit((crc >> (shift * 4)) as u8 & 15);
+                cursor += 1;
+            }
+            cursor = push_bytes(cursor, b" chunks=");
+            cursor = push_dec(cursor, u32::from(chunks));
+            out()[cursor] = b'\n';
+            write_exact(&out()[..cursor + 1]);
+        }
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
 fn fs_list_command() {
     match sdk::store_fs_list(out()) {
         Ok(0) => reply(REPLY_FS_EMPTY),
-        Ok(len) if len <= 167 => {
+        Ok(len) if len <= 190 => {
             out().copy_within(0..len, 4);
             out()[..4].copy_from_slice(b"fs: ");
             out()[4 + len] = b'\n';

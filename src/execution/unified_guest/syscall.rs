@@ -1106,7 +1106,12 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 return;
             } else if matches!(
                 op,
-                STORE_FS_PUT | STORE_FS_GET | STORE_FS_LIST | STORE_FS_DELETE
+                STORE_FS_PUT
+                    | STORE_FS_GET
+                    | STORE_FS_LIST
+                    | STORE_FS_DELETE
+                    | STORE_FS_PUT_BIG
+                    | STORE_FS_GET_BIG
             ) {
                 // FS-01 (ADR-118) named objects, init-only
                 // like the note: put/delete append one
@@ -1121,6 +1126,8 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     STORE_FS_PUT => "put",
                     STORE_FS_GET => "get",
                     STORE_FS_LIST => "list",
+                    STORE_FS_PUT_BIG => "putbig",
+                    STORE_FS_GET_BIG => "getbig",
                     _ => "delete",
                 };
                 let input_len = frame.rdx;
@@ -1131,6 +1138,8 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                         as u64)
                         .contains(&input_len),
                     STORE_FS_LIST => input_len == 0,
+                    STORE_FS_PUT_BIG => (4..=(3 + crate::storage::OBJECT_NAME_MAX_BYTES) as u64)
+                        .contains(&input_len),
                     _ => (1..=crate::storage::OBJECT_NAME_MAX_BYTES as u64).contains(&input_len),
                 };
                 if !shape_ok {
@@ -1159,11 +1168,12 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 // copied input; an invalid shape is EINVAL
                 // and the unvalidated name never reaches
                 // the serial log.
-                let (name_len, data_range) = if op == STORE_FS_PUT {
+                let (name_len, data_range) = if op == STORE_FS_PUT || op == STORE_FS_PUT_BIG {
                     let name_len = usize::from(input[0]);
                     if name_len == 0
                         || name_len > crate::storage::OBJECT_NAME_MAX_BYTES
                         || 1 + name_len > input_len as usize
+                        || (op == STORE_FS_PUT_BIG && input_len as usize != 3 + name_len)
                     {
                         frame.rax = (-EINVAL) as u64;
                         resume(context, id, slot, frame);
@@ -1173,7 +1183,11 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 } else {
                     (input_len as usize, 0..0)
                 };
-                let name_offset = if op == STORE_FS_PUT { 1 } else { 0 };
+                let name_offset = if op == STORE_FS_PUT || op == STORE_FS_PUT_BIG {
+                    1
+                } else {
+                    0
+                };
                 let mut name = [0u8; crate::storage::OBJECT_NAME_MAX_BYTES];
                 name[..name_len].copy_from_slice(&input[name_offset..name_offset + name_len]);
                 let name_valid = crate::storage::object_name_is_valid(&name[..name_len]);
@@ -1256,6 +1270,127 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                             resume(context, id, slot, frame);
                         }
                         return;
+                    }
+                    STORE_FS_PUT_BIG => {
+                        let total_len = usize::from(u16::from_le_bytes([
+                            input[1 + name_len],
+                            input[2 + name_len],
+                        ]));
+                        let chunks = total_len.div_ceil(crate::storage::CHUNK_DATA_BYTES);
+                        let start =
+                            if total_len == 0 || total_len > crate::storage::BIG_OBJECT_MAX_BYTES {
+                                None
+                            } else {
+                                context.store.alloc_span(1 + chunks)
+                            };
+                        let outcome = match start {
+                            Some(start) => {
+                                context
+                                    .store
+                                    .fs_put_big_record(&name[..name_len], total_len, start)
+                            }
+                            None if total_len == 0
+                                || total_len > crate::storage::BIG_OBJECT_MAX_BYTES =>
+                            {
+                                Err(crate::storage::FsError::InvalidData)
+                            }
+                            None => Err(crate::storage::FsError::Full),
+                        };
+                        let record = match outcome {
+                            Ok(record) => record,
+                            Err(error) => {
+                                let (class, errno) = match error {
+                                    crate::storage::FsError::ReadOnly => ("read-only", EPERM),
+                                    crate::storage::FsError::InvalidName
+                                    | crate::storage::FsError::InvalidData => ("invalid", EINVAL),
+                                    crate::storage::FsError::Full => ("full", ENOSPC),
+                                    crate::storage::FsError::SequenceExhausted => {
+                                        ("exhausted", ENOSPC)
+                                    }
+                                    crate::storage::FsError::NotFound => ("missing", ENOENT),
+                                };
+                                let mount = (error == crate::storage::FsError::ReadOnly)
+                                    .then_some(context.store.mount_state.as_str());
+                                log_fs_refused(op_name, class, errno, mount);
+                                frame.rax = (-errno) as u64;
+                                resume(context, id, slot, frame);
+                                return;
+                            }
+                        };
+                        if !context.quotas.admit_storage_write(
+                            exceptions::userpreempt::tick_cell(),
+                            total_len as u64,
+                        ) {
+                            log_fs_refused(op_name, "quota-storage", EAGAIN, None);
+                            frame.rax = (-EAGAIN) as u64;
+                            resume(context, id, slot, frame);
+                            return;
+                        }
+                        let start = start.expect("allocated");
+                        if context.store.prepare_append(1 + chunks) != Some(start) {
+                            fail("store-big-alloc", start as u64);
+                        }
+                        let append = io::PendingAppend {
+                            record,
+                            kind: io::AppendKind::FsPutBig {
+                                name,
+                                name_len,
+                                data_len: total_len,
+                            },
+                        };
+                        if let Some(errno) = io::start_big(context, id, frame, append, start) {
+                            frame.rax = (-errno) as u64;
+                            resume(context, id, slot, frame);
+                        }
+                        return;
+                    }
+                    STORE_FS_GET_BIG => {
+                        if !context
+                            .quotas
+                            .admit_storage_read(exceptions::userpreempt::tick_cell())
+                        {
+                            log_fs_refused(op_name, "quota-storage", EAGAIN, None);
+                            frame.rax = (-EAGAIN) as u64;
+                            resume(context, id, slot, frame);
+                            return;
+                        }
+                        context.store.reads += 1;
+                        let descriptor = context
+                            .store
+                            .record
+                            .big_object()
+                            .filter(|big| big.name_bytes() == &name[..name_len]);
+                        match descriptor {
+                            Some(big) if install_workspace().big_cache.validates(&big) => {
+                                let mut out = [0u8; 7];
+                                out[..2].copy_from_slice(&(big.total_len as u16).to_le_bytes());
+                                out[2..6].copy_from_slice(&big.total_crc.to_le_bytes());
+                                out[6] = big.chunk_count as u8;
+                                copyout(context, root, frame.rsi, &out);
+                                serial::write_str("[RT-STORE-FS] op=getbig result=ok seq=");
+                                serial::write_dec_u64(context.store.record.seq);
+                                serial::write_str(" name=");
+                                serial::write_str(
+                                    core::str::from_utf8(&name[..name_len]).unwrap_or("?"),
+                                );
+                                serial::write_str(" len=");
+                                serial::write_dec_u64(big.total_len as u64);
+                                serial::write_str(" chunks=");
+                                serial::write_dec_u64(big.chunk_count as u64);
+                                serial::write_str(" crc=");
+                                serial::write_hex_u64(u64::from(big.total_crc));
+                                serial::write_str("\r\n");
+                                frame.rax = big.total_len as u64;
+                            }
+                            Some(_) => {
+                                log_fs_refused(op_name, "corrupt", EIO, None);
+                                frame.rax = (-EIO) as u64;
+                            }
+                            None => {
+                                log_fs_refused(op_name, "missing", ENOENT, None);
+                                frame.rax = (-ENOENT) as u64;
+                            }
+                        }
                     }
                     STORE_FS_GET => {
                         if !context
@@ -1341,8 +1476,33 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                             len += entry_name.len();
                             listing[len] = b':';
                             len += 1;
-                            let mut digits = [0u8; 3];
+                            let mut digits = [0u8; 4];
                             let mut value = entry_data.len();
+                            let mut count = 0usize;
+                            loop {
+                                digits[count] = b'0' + (value % 10) as u8;
+                                count += 1;
+                                value /= 10;
+                                if value == 0 {
+                                    break;
+                                }
+                            }
+                            for digit in (0..count).rev() {
+                                listing[len] = digits[digit];
+                                len += 1;
+                            }
+                        }
+                        if let Some(big) = context.store.record.big_object() {
+                            if len > 0 {
+                                listing[len] = b' ';
+                                len += 1;
+                            }
+                            listing[len..len + big.name_len].copy_from_slice(big.name_bytes());
+                            len += big.name_len;
+                            listing[len] = b':';
+                            len += 1;
+                            let mut digits = [0u8; 4];
+                            let mut value = big.total_len;
                             let mut count = 0usize;
                             loop {
                                 digits[count] = b'0' + (value % 10) as u8;

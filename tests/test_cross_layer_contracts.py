@@ -771,7 +771,7 @@ class FsContractTests(unittest.TestCase):
         self.assertIn("VirtioBlk::absent()", production)
 
     def test_install_format_contract_across_layers(self):
-        # STO-07: exact consent line (44), ABI v0.22
+        # STO-07: exact consent line (44), ABI v0.23
         # store op, kernel consent/state gate zero-write,
         # journal io sequence, init reply surface.
         operator = read("src/process/operator.rs")
@@ -787,7 +787,7 @@ class FsContractTests(unittest.TestCase):
         self.assertEqual(abi["STORE_INSTALL_FORMAT"], 7)
         self.assertEqual(
             (abi["ABI_VERSION_MAJOR"], abi["ABI_VERSION_MINOR"]),
-            (0, 22))
+            (0, 23))
         syscall = read("src/execution/unified_guest/syscall.rs")
         self.assertIn("op == STORE_INSTALL_FORMAT", syscall)
         self.assertIn("check_consent", syscall)
@@ -828,6 +828,34 @@ class FsContractTests(unittest.TestCase):
             self.assertIn(name, io)
         gpt = read("src/gpt.rs")
         self.assertIn("primary_header_sector", gpt)
+
+    def test_big_object_contract_across_layers(self):
+        # STO-19: putbig/getbig lines (46/47), ABI v0.23
+        # store ops, chunk-first io sequence, init reply.
+        operator = read("src/process/operator.rs")
+        self.assertIn("Self::FsPutBig => 46,", operator)
+        self.assertIn("Self::FsGetBig => 47,", operator)
+        self.assertIn("fs_putbig_parts(trimmed)", operator)
+        init = init_source()
+        self.assertIn("46 => fs_putbig_command(),", init)
+        self.assertIn("47 => fs_getbig_command(),", init)
+        self.assertIn("sdk::store_fs_put_big", init)
+        self.assertIn("sdk::store_fs_get_big", init)
+        abi = abi_consts()
+        self.assertEqual(
+            (abi["STORE_FS_PUT_BIG"], abi["STORE_FS_GET_BIG"]), (9, 10))
+        syscall = read("src/execution/unified_guest/syscall.rs")
+        self.assertIn("STORE_FS_PUT_BIG", syscall)
+        self.assertIn("io::start_big", syscall)
+        io = read("src/execution/unified_guest/io.rs")
+        for name in ("Operation::BigPut", "stage_big_chunk",
+                     "store-big-readback"):
+            self.assertIn(name, io)
+        storage = read("src/storage.rs")
+        for name in ("RECORD_VERSION_V4", "ZYROSOB1",
+                     "fn fs_put_big_record", "fn alloc_span",
+                     "struct BigObjectCache"):
+            self.assertIn(name, storage)
 
 
 class SdkAbiContractTests(unittest.TestCase):

@@ -352,6 +352,11 @@ pub(crate) fn store_append(
     base_lba: u64,
     end_lba: u64,
 ) -> bool {
+    // STO-19: boot appends never overwrite live
+    // big-object chunks or the last-good header.
+    if state.prepare_append(1).is_none() {
+        return false;
+    }
     let sector = crate::storage::encode_record(&record);
     let Some(slot) = crate::storage::StoreState::slot_lba(
         base_lba,

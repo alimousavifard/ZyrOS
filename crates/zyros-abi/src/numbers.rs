@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.22. STO-17 appends
+//! Append-only user/kernel ABI v0.23. STO-19 appends
 //! the `STORE_GPT_REPAIR` store op; STO-07 appends
 //! the `STORE_INSTALL_FORMAT` store op; STO-01 appends
 //! the `STORE_FORMAT` store op (below); FAB-02 appends
@@ -32,7 +32,7 @@
 #[allow(dead_code)]
 pub const ABI_VERSION_MAJOR: u64 = 0;
 #[allow(dead_code)]
-pub const ABI_VERSION_MINOR: u64 = 22;
+pub const ABI_VERSION_MINOR: u64 = 23;
 /// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
 /// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
 /// publishes magic at `DATA_VA` and pid at
@@ -147,6 +147,31 @@ pub const STORE_INSTALL_FORMAT: u64 = 7;
 /// device failure `-EIO`/`-ETIMEDOUT` (the layout stays
 /// backup-recoverable and repair may retry).
 pub const STORE_GPT_REPAIR: u64 = 8;
+/// STO-19 (ADR-152): multi-sector named object ops,
+/// init-only. The operator input surface is one
+/// 256-byte line, so PUT_BIG materialises the
+/// deterministic generated pattern (byte i =
+/// name[0] + i*31 + (i>>8), wrapping) kernel-side:
+/// buffer is `[name_len u8][name][total_len u16 LE]`,
+/// total_len 1..=3840 (8 chunk sectors x 480 payload
+/// bytes). Chunk sectors are written and flushed
+/// first, the v4 header record last, flushed and read
+/// back before returning total_len; a torn put leaves
+/// the previous last-good record/object intact. One
+/// big object coexists with the small packed objects;
+/// replacing a different big name, a small-name
+/// collision, or a span that cannot avoid the live
+/// chunks plus last-good header is `-ENOSPC`.
+/// GET_BIG buffer is the name; on success the buffer
+/// holds `[total_len u16 LE][total_crc u32 LE]
+/// [chunk_count u8]` and returns total_len, after the
+/// cached chain validates exactly against the
+/// descriptor CRCs. Missing `-ENOENT`, torn/corrupt
+/// chain `-EIO`, recovery mount put `-EPERM`.
+pub const STORE_FS_PUT_BIG: u64 = 9;
+pub const STORE_FS_GET_BIG: u64 = 10;
+#[allow(dead_code)]
+pub const BIG_OBJECT_MAX_BYTES: usize = 3840;
 pub const FS_BUFFER_BYTES: usize = 256;
 #[allow(dead_code)]
 pub const OBJECT_NAME_MAX_BYTES: usize = 16;

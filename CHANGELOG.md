@@ -30,6 +30,12 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- Multi-sector named objects candidate (STO-19,
+  ADR-152): one big object up to 3840 bytes over 8
+  chunk sectors, v4 descriptor, chunks flushed before
+  the header record, CRC-validated get, ABI v0.23.
+  Candidate until exact-commit CI.
+
 - Store capacity scaling candidate (STO-18, ADR-151):
   journal-recorded slot capacity up to 1024 derived
   from the data partition, format erases all recorded

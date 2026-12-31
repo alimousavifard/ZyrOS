@@ -142,6 +142,7 @@ fn contain_io_failure(context: &mut UnifiedContext, class: &str, errno: i64) {
     };
     let seq = match &op {
         Operation::Writing(append) | Operation::Flushing(append) => append.record.seq,
+        Operation::BigPut { append, .. } => append.record.seq,
         // STO-01: format steps carry the fresh record.
         Operation::Erasing { record, .. } | Operation::EraseFlushing { record } => record.seq,
         Operation::InstallFormat { generation, .. } => *generation,
@@ -225,6 +226,7 @@ pub(super) fn check_overdue(context: &mut UnifiedContext) {
     };
     let seq = match context.io.as_ref() {
         Some(Operation::Writing(append) | Operation::Flushing(append)) => append.record.seq,
+        Some(Operation::BigPut { append, .. }) => append.record.seq,
         Some(Operation::Erasing { record, .. } | Operation::EraseFlushing { record }) => record.seq,
         Some(Operation::InstallFormat { generation, .. }) => *generation,
         Some(Operation::GptRepair { .. }) => {
@@ -262,6 +264,14 @@ pub(super) enum AppendKind {
     FsDelete {
         name: [u8; crate::storage::OBJECT_NAME_MAX_BYTES],
         name_len: usize,
+    },
+    /// STO-19: multi-sector object put; the payload is
+    /// the deterministic generated pattern (seed = first
+    /// name byte), materialised chunk by chunk.
+    FsPutBig {
+        name: [u8; crate::storage::OBJECT_NAME_MAX_BYTES],
+        name_len: usize,
+        data_len: usize,
     },
     /// STO-01: the fresh record written after a
     /// confirmed format erased every slot; completion
@@ -310,6 +320,16 @@ pub(super) enum Operation {
         phase: u8,
         index: u8,
         crc: u32,
+    },
+    /// STO-19: multi-sector object put steps: chunk
+    /// writes (step < chunk_count), flush, header
+    /// write, flush, header readback. The header record
+    /// lands last, so power loss before it leaves the
+    /// previous last-good record and object intact.
+    BigPut {
+        append: PendingAppend,
+        start_slot: u16,
+        step: u8,
     },
     InstallFormat {
         plan: crate::install::Plan,
@@ -539,6 +559,91 @@ fn contain_install_readback(context: &mut UnifiedContext, generation: u64) {
     }
 }
 
+/// STO-19: stage chunk `index` of the pattern payload
+/// into the workspace sector.
+#[inline(never)]
+fn stage_big_chunk(append: &PendingAppend, index: usize) {
+    // Build the chunk sector in place in the static
+    // workspace: no payload/sector temporaries on the
+    // dispatcher stack (bootstrap-stack gate).
+    let descriptor = append
+        .record
+        .big_object()
+        .expect("big put carries descriptor");
+    let len = descriptor.chunk_len(index);
+    let sector = &mut install_workspace().sector;
+    sector.fill(0);
+    sector[..8].copy_from_slice(crate::storage::CHUNK_MAGIC);
+    sector[8..16].copy_from_slice(&descriptor.generation.to_le_bytes());
+    sector[16] = index as u8;
+    sector[17] = descriptor.chunk_count as u8;
+    sector[18..20].copy_from_slice(&(len as u16).to_le_bytes());
+    sector[20..22].copy_from_slice(&(descriptor.total_len as u16).to_le_bytes());
+    for offset in 0..len {
+        sector[crate::storage::CHUNK_HEADER_BYTES + offset] = crate::storage::big_pattern_byte(
+            descriptor.name[0],
+            index * crate::storage::CHUNK_DATA_BYTES + offset,
+        );
+    }
+    let crc = crate::storage::crc32_update(0, sector);
+    sector[28..32].copy_from_slice(&crc.to_le_bytes());
+}
+
+/// STO-19: start a multi-sector object put: chunk 0
+/// first, header last (see `Operation::BigPut`).
+pub(super) fn start_big(
+    context: &mut UnifiedContext,
+    id: u64,
+    frame: UserFrame,
+    append: PendingAppend,
+    start_slot: usize,
+) -> Option<i64> {
+    if id != context.table.workers() + 1 || context.io.is_some() {
+        fail("io-owner", id);
+    }
+    stage_big_chunk(&append, 0);
+    let capacity = context.store.slot_capacity as usize;
+    let slot = (start_slot + 1) % capacity;
+    if !submit_op(
+        context,
+        install_workspace().session_store,
+        BlockOp::Write,
+        store_slot_lba(slot),
+        Some(&install_workspace().sector),
+    ) {
+        let mount = context.store.note_io_failure();
+        serial::write_str("[RT-STORE-IO-FAIL] class=store-big-submit seq=");
+        serial::write_dec_u64(append.record.seq);
+        serial::write_str(" errno=");
+        serial::write_dec_u64(EIO as u64);
+        serial::write_str(" mount=");
+        serial::write_str(mount.as_str());
+        serial::write_str(" io_failures=");
+        serial::write_dec_u64(context.store.io_failures);
+        serial::write_str(" abandoned=");
+        serial::write_dec_u64(context.store_queue.abandoned());
+        serial::write_str(" retained=0\r\n");
+        record_contained(
+            context,
+            "store-big-submit",
+            crate::unified::RecoveryAction::ReadonlyRecovery,
+            append.record.seq,
+        );
+        return Some(EIO);
+    }
+    context.io_tracker.begin(IoClass::StoreWrite, now());
+    context.user_frames[0] = frame;
+    context.io = Some(Operation::BigPut {
+        append,
+        start_slot: start_slot as u16,
+        step: 0,
+    });
+    if context.table.block_io(id).is_err() {
+        fail("io-block", id);
+    }
+    None
+}
+
 /// STO-01: start a confirmed format. Erases slot 0
 /// first; `service` walks the remaining slots, flushes,
 /// then writes/flushes/commits the fresh record through
@@ -604,6 +709,11 @@ pub(super) fn start(
         fail("io-owner", id);
     }
     let op = if let Some(append) = append {
+        // STO-19: never overwrite live big-object chunks
+        // or the last-good header with an ordinary append.
+        if context.store.prepare_append(1).is_none() {
+            return Some(ENOSPC);
+        }
         let record = append.record;
         if !submit_op(
             context,
@@ -732,6 +842,14 @@ pub(super) fn service(context: &mut UnifiedContext) {
         {
             Some(&mut install_workspace().sector)
         }
+        Some(Operation::BigPut { append, step, .. })
+            if append
+                .record
+                .big_object()
+                .is_some_and(|big| usize::from(*step) == big.chunk_count + 3) =>
+        {
+            Some(&mut install_workspace().sector)
+        }
         _ => None,
     };
     let session_op = match &context.io {
@@ -755,6 +873,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
                 Operation::Erasing { .. } => "store-format-erase-failed",
                 Operation::EraseFlushing { .. } => "store-format-flush-uncertain",
                 Operation::InstallFormat { .. } => "install-format-failed",
+                Operation::BigPut { .. } => "store-big-failed",
                 Operation::GptRepair { .. } => "gpt-repair-failed",
                 Operation::Stopping => "store-stop-flush-failed",
             };
@@ -842,6 +961,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
                 .mark(crate::unified::Phase::StoreWriteComplete, now());
             let record = append.record;
             if matches!(append.kind, AppendKind::Format) {
+                install_workspace().big_cache.reset();
                 context.store.commit_format(record);
             } else {
                 context.store.commit_append(record);
@@ -893,6 +1013,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
                     serial::write_str(" flushed=1\r\n");
                     0
                 }
+                AppendKind::FsPutBig { data_len, .. } => data_len as u64,
                 AppendKind::FsDelete { name, name_len } => {
                     serial::write_str("[RT-STORE-FS] op=delete result=ok seq=");
                     serial::write_dec_u64(context.store.record.seq);
@@ -966,6 +1087,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
                     slot_capacity: capacity,
                 };
                 install_workspace().scan.reset();
+                install_workspace().big_cache.reset();
                 context.store.mount_at_into(
                     &install_workspace().scan,
                     data.first_lba + 2,
@@ -1247,6 +1369,115 @@ pub(super) fn service(context: &mut UnifiedContext) {
                     phase: next_phase,
                     index: next_index,
                     crc,
+                });
+                return;
+            }
+        }
+        Operation::BigPut {
+            append,
+            start_slot,
+            step,
+        } => {
+            context.io_tracker.complete(now());
+            let descriptor = append
+                .record
+                .big_object()
+                .expect("big put carries descriptor");
+            let chunks = descriptor.chunk_count;
+            let step = usize::from(step);
+            if step < chunks {
+                context.store.writes += 1;
+            }
+            if step == chunks || step == chunks + 2 {
+                context.store.flushes += 1;
+            }
+            if step == chunks + 3 {
+                // Readback: header byte-exact or contained.
+                install_workspace().expected = encode_record(&append.record);
+                let workspace = install_workspace();
+                if workspace.sector != workspace.expected {
+                    context.io = Some(Operation::BigPut {
+                        append,
+                        start_slot,
+                        step: step as u8,
+                    });
+                    contain_io_failure(context, "store-big-readback", EIO);
+                    return;
+                }
+                let span = 1 + chunks;
+                context
+                    .store
+                    .commit_append_span(append.record, usize::from(start_slot), span);
+                install_workspace()
+                    .big_cache
+                    .store_pattern(&descriptor, descriptor.name[0]);
+                let (name, name_len, data_len) = match append.kind {
+                    AppendKind::FsPutBig {
+                        name,
+                        name_len,
+                        data_len,
+                    } => (name, name_len, data_len),
+                    _ => ([0u8; crate::storage::OBJECT_NAME_MAX_BYTES], 0, 0),
+                };
+                serial::write_str("[RT-STORE-FS] op=putbig result=ok seq=");
+                serial::write_dec_u64(context.store.record.seq);
+                serial::write_str(" name=");
+                serial::write_str(core::str::from_utf8(&name[..name_len]).unwrap_or("?"));
+                serial::write_str(" len=");
+                serial::write_dec_u64(data_len as u64);
+                serial::write_str(" chunks=");
+                serial::write_dec_u64(chunks as u64);
+                serial::write_str(" crc=");
+                serial::write_hex_u64(u64::from(descriptor.total_crc));
+                serial::write_str(" flushed=1 readback=ok\r\n");
+                count_flush = false;
+                data_len as u64
+            } else {
+                let capacity = context.store.slot_capacity as usize;
+                let start = usize::from(start_slot);
+                let next = step + 1;
+                let (op, lba, has_payload) = if next < chunks {
+                    stage_big_chunk(&append, next);
+                    (
+                        BlockOp::Write,
+                        store_slot_lba((start + 1 + next) % capacity),
+                        true,
+                    )
+                } else if next == chunks || next == chunks + 2 {
+                    (BlockOp::Flush, 0, false)
+                } else if next == chunks + 1 {
+                    install_workspace().sector = encode_record(&append.record);
+                    (BlockOp::Write, store_slot_lba(start), true)
+                } else {
+                    (BlockOp::Read, store_slot_lba(start), false)
+                };
+                if !submit_op(
+                    context,
+                    install_workspace().session_store,
+                    op,
+                    lba,
+                    has_payload.then(|| &install_workspace().sector),
+                ) {
+                    context.io = Some(Operation::BigPut {
+                        append,
+                        start_slot,
+                        step: next as u8,
+                    });
+                    contain_io_failure(context, "store-big-submit", EIO);
+                    return;
+                }
+                context.io_tracker.begin(
+                    if op == BlockOp::Flush {
+                        IoClass::StoreFlush
+                    } else {
+                        IoClass::StoreWrite
+                    },
+                    now(),
+                );
+                context.io = Some(Operation::BigPut {
+                    append,
+                    start_slot,
+                    step: next as u8,
                 });
                 return;
             }

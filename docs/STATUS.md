@@ -1,3 +1,18 @@
+## Multi-sector named objects (STO-19, ADR-152, candidate)
+
+One big object up to 3840 bytes (8 chunk sectors x 480)
+coexists with the packed small objects: v4 descriptor in
+the packed-region tail, chunks written and flushed
+before the header record, header flushed and read back,
+span allocation never overwrites last-good or live
+chunks, torn chain classed corrupt with last-good
+serving. ABI v0.23 `STORE_FS_PUT_BIG`/`STORE_FS_GET_BIG`,
+operator codes 46/47, generated-pattern payload.
+Legacy records decode unchanged. Acceptance after
+exact-commit CI; guest proof
+`scripts/test_big_object.py` CI wiring rides the
+pending manual workflow package.
+
 ## Store capacity scaling (STO-18, ADR-151, candidate)
 
 Consent format records slot capacity in the journal
