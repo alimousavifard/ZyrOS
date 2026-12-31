@@ -27,3 +27,7 @@ Legacy v1/v2/v3 records decode unchanged; older kernels
 class v4 unsupported and never overwrite it (FIX-02).
 Guest proof: `scripts/test_big_object.py` (not yet
 CI-wired; STATUS candidate).
+
+Chunk staging and CRC validation run in place in the static
+workspace with no sector-sized stack temporaries, keeping the
+bootstrap-stack headroom gate intact.
