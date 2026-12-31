@@ -4,7 +4,7 @@ mod inventory;
 use crate::arch::x86_64::port_io::{port_in32, port_out32};
 /// PCI configuration mechanism #1 read (0xCF8/0xCFC),
 /// bus 0 only, dword-aligned offsets.
-fn pci_read(device: u64, function: u64, offset: u64) -> u32 {
+pub(crate) fn pci_read(device: u64, function: u64, offset: u64) -> u32 {
     let address = 0x8000_0000u32
         | ((device as u32) << 11)
         | ((function as u32) << 8)
@@ -13,7 +13,7 @@ fn pci_read(device: u64, function: u64, offset: u64) -> u32 {
     port_in32(0xcfc)
 }
 
-fn pci_write(device: u64, function: u64, offset: u64, value: u32) {
+pub(crate) fn pci_write(device: u64, function: u64, offset: u64, value: u32) {
     let address = 0x8000_0000u32
         | ((device as u32) << 11)
         | ((function as u32) << 8)

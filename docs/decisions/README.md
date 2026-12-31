@@ -140,6 +140,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [138](ADR-138-install-plan.md) | Target identity and dry-run install plan inside the partitioned mount; classed blockers, consent model, no execution | Candidate |
 | [139](ADR-139-streamed-install-plan.md) | Streamed install-plan inputs over all 128 GPT entries, reserved partition class, identity v2, late-ESP tracking | Candidate |
 | [143](ADR-143-backup-gpt-recovery.md) | Recover discovery from the backup GPT read-only; cross-checked, format refused on recovered layouts | Candidate |
+| [144](ADR-144-ahci-readonly.md) | AHCI read-only data path: bounded discovery, IDENTIFY and sector classification, no writes | Candidate |
 | [142](ADR-142-store-identity.md) | Provision the store identity from the install-plan identity; idempotent reuse, mismatch/duplicate fail closed | Candidate |
 | [141](ADR-141-data-store-mount.md) | Mount the named-object store on the formatted data partition; checked slot-to-LBA region, slot erase inside the format journal | Candidate |
 | [140](ADR-140-install-format.md) | Consent-gated journaled data-partition format inside the partitioned mount; exact consent line, two header sectors, power-loss classification, ABI v0.21 | Candidate |

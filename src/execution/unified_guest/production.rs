@@ -1544,6 +1544,77 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     serial::write_str(" transitions=0 tick=0\r\n");
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_NET_BASE\r\n");
 
+    // STO-11 (ADR-144): AHCI read-only probe. Discovery
+    // is config/MMIO reads only; a DMA frame is claimed
+    // (and retained) only when an ATA disk port exists,
+    // so diskless boots keep exact Buddy accounting.
+    // IDENTIFY + sector 0/1 classification, port stopped
+    // afterwards, no write command exists in the driver.
+    {
+        use crate::drivers::ahci::{self, AhciClass};
+        let mapped = |abar: u64| {
+            walk_leaf(hhdm_offset, root, hhdm_offset + abar).is_some_and(|entry| entry & 1 != 0)
+        };
+        match ahci::discover(hhdm_offset, mapped) {
+            Err(class) => {
+                serial::write_str("[INFO] ahci class=");
+                serial::write_str(class.as_str());
+                serial::write_str(" writes=refused\r\n");
+            }
+            Ok(controller) => {
+                let claimed = manager.allocate(0, None);
+                match claimed {
+                    Ok(Some(allocation)) if allocation.frame_count() == 1 => {
+                        let dma = DeviceDma::new([allocation]);
+                        let dma_phys = dma.address(0);
+                        let outcome = ahci::identify_and_classify(
+                            hhdm_offset,
+                            &controller,
+                            dma_phys,
+                            &mut install_workspace().sector,
+                        );
+                        dma.retain_until_reset();
+                        match outcome {
+                            Ok((identify, boot_class)) => {
+                                serial::write_str("[INFO] ahci class=ok slot=");
+                                serial::write_dec_u64(u64::from(controller.slot));
+                                serial::write_str(" function=");
+                                serial::write_dec_u64(u64::from(controller.function));
+                                serial::write_str(" port=");
+                                serial::write_dec_u64(u64::from(controller.port));
+                                serial::write_str(" abar=");
+                                serial::write_hex_u64(controller.abar);
+                                serial::write_str(" model=");
+                                let model = &identify.model;
+                                let end = model
+                                    .iter()
+                                    .rposition(|byte| *byte != b' ')
+                                    .map_or(0, |index| index + 1);
+                                serial::write_bytes(&model[..end]);
+                                serial::write_str(" capacity_sectors=");
+                                serial::write_dec_u64(identify.capacity_sectors);
+                                serial::write_str(" boot=");
+                                serial::write_str(boot_class);
+                                serial::write_str(" writes=refused\r\n");
+                            }
+                            Err(class) => {
+                                serial::write_str("[INFO] ahci class=");
+                                serial::write_str(class.as_str());
+                                serial::write_str(" port=");
+                                serial::write_dec_u64(u64::from(controller.port));
+                                serial::write_str(" writes=refused\r\n");
+                            }
+                        }
+                        let _ = AhciClass::Ok;
+                    }
+                    _ => {
+                        serial::write_str("[INFO] ahci class=dma-claim writes=refused\r\n");
+                    }
+                }
+            }
+        }
+    }
+
     // One queue: validation workers 1-4 then init id 5, or
     // operational init alone as id 1, Ready before the
     // single arming.
