@@ -1,3 +1,23 @@
+## Backup GPT recovery (STO-10, ADR-143, candidate)
+
+A protective-MBR disk whose primary GPT header or entry
+array fails validation is discovered through the backup
+GPT at the last LBA: same bounded parser mirrored
+(my/alternate LBA, entry array after the usable range),
+cross-checked against readable primary alternate-LBA and
+disk GUID (`backup-mismatch` refuses), boot record
+`gpt=backup-recovered class=<primary class>`. ESP, plan
+and journal flow proceed as from a valid primary,
+including mounting an existing formatted store under
+STO-08/09 identity rules; consent format execution is
+refused zero-write (`class=gpt-recovered`) until the
+primary is repaired. Both copies invalid keeps the
+primary class and byte-identical refusal; valid primary
+takes no extra reads. Dispatcher context unchanged.
+Acceptance after exact-commit CI; guest proof
+`scripts/test_backup_gpt.py` CI wiring rides the pending
+manual workflow package.
+
 ## Store identity provisioning (STO-09, ADR-142, candidate)
 
 A ready plan with a formatted, identity-matching journal

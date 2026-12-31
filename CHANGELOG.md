@@ -30,6 +30,13 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- Backup GPT recovery candidate (STO-10, ADR-143):
+  read-only discovery through the backup GPT when the
+  primary does not validate, cross-checked against the
+  readable primary fields; an existing formatted store
+  may mount, but consent format is refused on a recovered
+  layout. Candidate until exact-commit CI.
+
 - Store identity provisioning candidate (STO-09, ADR-142):
   first boot on the formatted data store provisions the
   install-plan identity as the store identity; reuse is

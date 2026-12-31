@@ -166,6 +166,13 @@ impl Blocker {
 pub struct Plan {
     pub identity: u64,
     pub ready: bool,
+    /// STO-10 (ADR-143): layout came from the backup
+    /// GPT because the primary did not validate. A
+    /// recovered plan may mount an existing formatted
+    /// store (identity/journal must still match) but
+    /// format execution is refused until the primary
+    /// GPT is repaired. Packs into existing padding.
+    pub recovered: bool,
     pub esp: Option<Partition>,
     /// The single eligible data candidate, when exactly
     /// one exists.
@@ -406,6 +413,7 @@ impl PlanBuilder {
         Plan {
             identity: digest.0,
             ready: blockers_len == 0,
+            recovered: false,
             esp: self.esp,
             data: if self.eligible_data_count == 1 {
                 self.data

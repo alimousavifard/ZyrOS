@@ -982,6 +982,19 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     return;
                 }
                 let plan = plan.expect("consent implies plan");
+                // STO-10 (ADR-143): a layout recovered
+                // from the backup GPT may mount an
+                // existing formatted store, but format
+                // execution is refused zero-write until
+                // the primary GPT is repaired.
+                if plan.recovered {
+                    serial::write_str(
+                        "[INFO] install-format result=refused class=gpt-recovered writes=0\r\n",
+                    );
+                    frame.rax = (-EBUSY) as u64;
+                    resume(context, id, slot, frame);
+                    return;
+                }
                 let Some(generation) = crate::install::format_generation(context.install_state)
                 else {
                     serial::write_str("[INFO] install-format result=refused class=");

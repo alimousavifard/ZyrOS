@@ -39,6 +39,13 @@ use super::*;
 enum GptOutcome {
     NotGpt,
     Valid(crate::gpt::Gpt),
+    /// STO-10 (ADR-143): primary GPT did not validate
+    /// (class carried for the boot record) but the
+    /// backup GPT at the last LBA validated fully and
+    /// agrees with the readable primary fields.
+    /// Discovery proceeds read-only; format execution
+    /// is refused on a recovered layout.
+    Recovered(crate::gpt::Gpt, crate::gpt::GptError),
     Invalid(crate::gpt::GptError),
 }
 
@@ -383,6 +390,102 @@ fn inspect_esp(
     }
 }
 
+/// STO-06/10: stream one validated header's entry
+/// array into the bounded install-plan builder (reset
+/// in the static workspace first) and finish the GPT
+/// validation. The builder is discarded by the caller
+/// unless this returns Ok: a later entries-CRC failure
+/// invalidates everything streamed. `inline(never)`
+/// keeps the validator's range array out of the
+/// mount/production frames (bootstrap-stack gate).
+#[cfg(zyros_runtime)]
+#[inline(never)]
+fn validate_gpt_entries(
+    dev: &mut VirtioBlk,
+    queue: &mut crate::storage::RequestQueue,
+    header: crate::gpt::Header,
+    sector: &mut [u8; crate::storage::SECTOR_BYTES],
+) -> Result<crate::gpt::Gpt, crate::gpt::GptError> {
+    let mut validator = crate::gpt::EntriesValidator::new(header, dev.capacity_sectors);
+    install_workspace()
+        .builder
+        .reset(dev.capacity_sectors, header.disk_guid);
+    for offset in 0..header.entry_array_sectors() {
+        if !store_execute(
+            dev,
+            queue,
+            crate::storage::BlockOp::Read,
+            header.entries_lba + offset,
+            None,
+            Some(sector),
+        ) {
+            return Err(crate::gpt::GptError::Truncated);
+        }
+        validator.feed_observed(sector, &mut |partition| {
+            install_workspace()
+                .builder
+                .observe(crate::install::Partition {
+                    index: partition.index,
+                    class: match partition.class {
+                        crate::gpt::PartitionClass::Esp => crate::install::Class::Esp,
+                        crate::gpt::PartitionClass::Data => crate::install::Class::Data,
+                        crate::gpt::PartitionClass::Reserved => crate::install::Class::Reserved,
+                        crate::gpt::PartitionClass::Other => crate::install::Class::Other,
+                    },
+                    first_lba: partition.first_lba,
+                    last_lba: partition.last_lba,
+                    type_guid: partition.type_guid,
+                    unique_guid: partition.unique_guid,
+                });
+        });
+    }
+    validator.finish()
+}
+
+/// STO-10 (ADR-143): read-only backup GPT recovery.
+/// Only attempted when the primary header or its entry
+/// array did not validate. The backup header must sit
+/// at the last LBA, point back at LBA 1, validate with
+/// the same bounded parser, and agree with the
+/// readable primary fields; any failure keeps the
+/// original primary error class and the partitioned
+/// refusal, byte-identical media.
+#[cfg(zyros_runtime)]
+#[inline(never)]
+fn recover_backup_gpt(
+    dev: &mut VirtioBlk,
+    queue: &mut crate::storage::RequestQueue,
+    primary: &[u8; crate::storage::SECTOR_BYTES],
+    primary_error: crate::gpt::GptError,
+    sector: &mut [u8; crate::storage::SECTOR_BYTES],
+) -> GptOutcome {
+    let invalid = GptOutcome::Invalid(primary_error);
+    if dev.capacity_sectors < 3 {
+        return invalid;
+    }
+    if !store_execute(
+        dev,
+        queue,
+        crate::storage::BlockOp::Read,
+        dev.capacity_sectors - 1,
+        None,
+        Some(sector),
+    ) {
+        return invalid;
+    }
+    let header = match crate::gpt::parse_backup_header(sector, dev.capacity_sectors) {
+        Ok(header) => header,
+        Err(_) => return invalid,
+    };
+    if crate::gpt::backup_consistent(primary, &header, dev.capacity_sectors).is_err() {
+        return GptOutcome::Invalid(crate::gpt::GptError::BackupMismatch);
+    }
+    match validate_gpt_entries(dev, queue, header, sector) {
+        Ok(gpt) => GptOutcome::Recovered(gpt, primary_error),
+        Err(_) => invalid,
+    }
+}
+
 #[cfg(zyros_runtime)]
 #[inline(never)]
 fn mount_store(
@@ -424,74 +527,23 @@ fn mount_store(
     // partitioned (or claims to be): validate the GPT
     // read-only and refuse the raw store either way, so
     // boot appends can never overwrite GPT structures.
+    // STO-10: a primary that does not validate falls
+    // back to the backup GPT, read-only; a valid
+    // primary takes no extra reads.
     if &first[0..8] != crate::storage::RECORD_MAGIC && crate::gpt::protective_mbr(&first) {
-        let mut plan_builder_ready = false;
         let outcome = match crate::gpt::parse_header(&second, dev.capacity_sectors) {
-            Err(error) => GptOutcome::Invalid(error),
-            Ok(header) => {
-                let mut validator = crate::gpt::EntriesValidator::new(header, dev.capacity_sectors);
-                // STO-06: stream every validated entry
-                // into the bounded install-plan builder
-                // as sectors are read; all 128 entries
-                // count, not just the reported four. The
-                // builder is discarded unless the whole
-                // table (entries CRC included) validates.
-                // STO-07: builder lives in the static
-                // install workspace, reset in place; its
-                // range array never touches the boot stack.
-                install_workspace()
-                    .builder
-                    .reset(dev.capacity_sectors, header.disk_guid);
-                let mut read_ok = true;
-                for offset in 0..header.entry_array_sectors() {
-                    if !store_execute(
-                        dev,
-                        queue,
-                        crate::storage::BlockOp::Read,
-                        header.entries_lba + offset,
-                        None,
-                        Some(&mut sector),
-                    ) {
-                        read_ok = false;
-                        break;
-                    }
-                    validator.feed_observed(&sector, &mut |partition| {
-                        install_workspace()
-                            .builder
-                            .observe(crate::install::Partition {
-                                index: partition.index,
-                                class: match partition.class {
-                                    crate::gpt::PartitionClass::Esp => crate::install::Class::Esp,
-                                    crate::gpt::PartitionClass::Data => crate::install::Class::Data,
-                                    crate::gpt::PartitionClass::Reserved => {
-                                        crate::install::Class::Reserved
-                                    }
-                                    crate::gpt::PartitionClass::Other => {
-                                        crate::install::Class::Other
-                                    }
-                                },
-                                first_lba: partition.first_lba,
-                                last_lba: partition.last_lba,
-                                type_guid: partition.type_guid,
-                                unique_guid: partition.unique_guid,
-                            });
-                    });
-                }
-                if read_ok {
-                    match validator.finish() {
-                        Ok(gpt) => {
-                            plan_builder_ready = true;
-                            GptOutcome::Valid(gpt)
-                        }
-                        Err(error) => GptOutcome::Invalid(error),
-                    }
-                } else {
-                    GptOutcome::Invalid(crate::gpt::GptError::Truncated)
-                }
-            }
+            Ok(header) => match validate_gpt_entries(dev, queue, header, &mut sector) {
+                Ok(gpt) => GptOutcome::Valid(gpt),
+                Err(error) => recover_backup_gpt(dev, queue, &second, error, &mut sector),
+            },
+            Err(error) => recover_backup_gpt(dev, queue, &second, error, &mut sector),
         };
+        let plan_builder_ready =
+            matches!(outcome, GptOutcome::Valid(_) | GptOutcome::Recovered(_, _));
         let esp_outcome = match &outcome {
-            GptOutcome::Valid(gpt) => inspect_esp(dev, queue, gpt, &mut sector),
+            GptOutcome::Valid(gpt) | GptOutcome::Recovered(gpt, _) => {
+                inspect_esp(dev, queue, gpt, &mut sector)
+            }
             _ => EspOutcome::None,
         };
         return (
@@ -969,7 +1021,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     // boot facts. STO-07: execution exists only behind
     // the explicit operator consent command.
     let install_plan = match (&gpt_outcome, plan_builder_ready) {
-        (GptOutcome::Valid(gpt), true) => {
+        (GptOutcome::Valid(gpt), true) | (GptOutcome::Recovered(gpt, _), true) => {
             let boot = match &esp_outcome {
                 EspOutcome::Valid {
                     boot: BootOutcome::Valid { size, digest, .. },
@@ -986,7 +1038,11 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                 },
                 _ => crate::install::Boot::UNVERIFIED,
             };
-            Some(install_workspace().builder.finish(Some(gpt.count), &boot))
+            let mut plan = install_workspace().builder.finish(Some(gpt.count), &boot);
+            // STO-10: recovered layouts may mount an
+            // existing formatted store but never format.
+            plan.recovered = matches!(gpt_outcome, GptOutcome::Recovered(_, _));
+            Some(plan)
         }
         _ => None,
     };
@@ -1073,7 +1129,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     // partitioned mount refuses every append/format.
     match gpt_outcome {
         GptOutcome::NotGpt => {}
-        GptOutcome::Valid(gpt) => {
+        GptOutcome::Valid(gpt) | GptOutcome::Recovered(gpt, _) => {
             serial::write_str("[INFO] GPT partitions=");
             serial::write_dec_u64(u64::from(gpt.count));
             for partition in gpt.reported[..gpt.reported_len].iter().flatten() {
@@ -1085,6 +1141,10 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                 serial::write_dec_u64(partition.first_lba);
                 serial::write_str("-");
                 serial::write_dec_u64(partition.last_lba);
+            }
+            if let GptOutcome::Recovered(_, primary_error) = gpt_outcome {
+                serial::write_str(" gpt=backup-recovered class=");
+                serial::write_str(primary_error.as_str());
             }
             serial::write_str(" store=refused\r\n");
         }

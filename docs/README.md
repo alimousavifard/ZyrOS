@@ -17,6 +17,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [EARLY_BOOT_PANEL.md](EARLY_BOOT_PANEL.md) | Early framebuffer memory-map/ACPI diagnostic panel |
 | [LOCAL_KEYBOARD.md](LOCAL_KEYBOARD.md) | Opt-in q35 PS/2 operator keyboard contract and test |
 | [GPT_PARTITION_DISCOVERY.md](GPT_PARTITION_DISCOVERY.md) | Read-only GPT discovery and partitioned-disk store refusal |
+| [BACKUP_GPT_RECOVERY.md](BACKUP_GPT_RECOVERY.md) | Read-only backup GPT recovery when the primary does not validate; format refused on recovered layouts |
 | [ESP_FAT_INSPECTION.md](ESP_FAT_INSPECTION.md) | Read-only FAT32 ESP inspection and bounded root listing |
 | [ESP_BOOT_FILE.md](ESP_BOOT_FILE.md) | Read-only EFI/BOOT/BOOTX64.EFI verification: bounded stream, FNV-1a digest, PE check |
 | [INSTALL_PLAN.md](INSTALL_PLAN.md) | Target-disk identity and install plan: classed blockers, consent suffix |
