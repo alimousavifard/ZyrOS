@@ -1,3 +1,25 @@
+## NVMe consent-gated install format (STO-16, ADR-149, candidate)
+
+The NVMe session now carries bounded single-block Write
++ Flush behind an armed write window enforced at the
+sink (header sectors + store slots during the consent
+format, store slots only once mounted; GPT/ESP/reserved
+never writable, hard write budget, latched classified
+failures, Flush only with a volatile write cache). The
+exact consent command on an NVMe plan (installed only
+with no virtio or AHCI plan) runs the STO-07 journal
+sequence, provisions the STO-09 identity and mounts the
+store in the same boot; later boots mount a formatted
+NVMe store under the STO-08/09 identity rules with boot
+append and note/object writes bounded inside the data
+partition. Wrong suffix, blocked, recovered, formatted
+and corrupt states refuse zero-write. Acceptance after
+exact-commit CI; guest proof
+`scripts/test_nvme_format.py` (wrong suffix
+byte-identical, consent format window, reboot identity
+reuse and note persistence) CI wiring rides the pending
+manual workflow package.
+
 ## AHCI consent-gated install format (STO-15, ADR-148, candidate)
 
 The AHCI session now carries bounded single-sector
