@@ -144,6 +144,27 @@ pub enum OperatorCommand {
     FsChown,
     AsRead,
     AsWrite,
+    /// SHL-01 (ADR-156): interactive shell session.
+    /// `shell` enters; pwd/cd/ls/cat/echo/mkdir/
+    /// rmdir/rm/mv/stat/whoami/su/history/exit are
+    /// session commands (init holds cwd/user/history
+    /// and refuses them outside a session). Identity
+    /// remains operator-selected, never authenticated.
+    Shell,
+    ShellPwd,
+    ShellCd,
+    ShellLs,
+    ShellCat,
+    ShellEcho,
+    ShellMkdir,
+    ShellRmdir,
+    ShellRm,
+    ShellMv,
+    ShellStat,
+    ShellWhoami,
+    ShellSu,
+    ShellHistory,
+    ShellExit,
     Unknown,
     Empty,
 }
@@ -218,6 +239,21 @@ impl OperatorCommand {
             Self::FsChown => 56,
             Self::AsRead => 57,
             Self::AsWrite => 58,
+            Self::Shell => 59,
+            Self::ShellPwd => 60,
+            Self::ShellCd => 61,
+            Self::ShellLs => 62,
+            Self::ShellCat => 63,
+            Self::ShellEcho => 64,
+            Self::ShellMkdir => 65,
+            Self::ShellRmdir => 66,
+            Self::ShellRm => 67,
+            Self::ShellMv => 68,
+            Self::ShellStat => 69,
+            Self::ShellWhoami => 70,
+            Self::ShellSu => 71,
+            Self::ShellHistory => 72,
+            Self::ShellExit => 73,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -285,6 +321,21 @@ impl OperatorCommand {
             Self::FsChown => "fs-chown",
             Self::AsRead => "as-read",
             Self::AsWrite => "as-write",
+            Self::Shell => "shell",
+            Self::ShellPwd => "sh-pwd",
+            Self::ShellCd => "sh-cd",
+            Self::ShellLs => "sh-ls",
+            Self::ShellCat => "sh-cat",
+            Self::ShellEcho => "sh-echo",
+            Self::ShellMkdir => "sh-mkdir",
+            Self::ShellRmdir => "sh-rmdir",
+            Self::ShellRm => "sh-rm",
+            Self::ShellMv => "sh-mv",
+            Self::ShellStat => "sh-stat",
+            Self::ShellWhoami => "sh-whoami",
+            Self::ShellSu => "sh-su",
+            Self::ShellHistory => "sh-history",
+            Self::ShellExit => "sh-exit",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -447,6 +498,73 @@ pub fn as_parts(line: &[u8], write: bool) -> Option<AsParts<'_>> {
         }
         Some(_) => None,
     }
+}
+
+/// SHL-01: a shell path token: absolute, or relative
+/// components resolved by init against the session
+/// cwd. `.`/`..` are lexical components here (the
+/// VFS itself still only ever sees absolute paths);
+/// at most 63 bytes and 8 components, no empty
+/// component or trailing slash except root itself.
+pub fn shell_path_is_valid(path: &[u8]) -> bool {
+    if path == b"/" || path == b"." || path == b".." {
+        return true;
+    }
+    if path.is_empty() || path.len() > 63 || path.last() == Some(&b'/') {
+        return false;
+    }
+    let body = if path[0] == b'/' { &path[1..] } else { path };
+    if body.is_empty() {
+        return false;
+    }
+    let mut depth = 0usize;
+    for component in body.split(|&byte| byte == b'/') {
+        depth += 1;
+        if depth > 8
+            || !(component == b"." || component == b".." || object_name_is_valid(component))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// The path of a one-argument shell command.
+pub fn shell_path_arg<'a>(line: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    let path = line.strip_prefix(prefix)?;
+    shell_path_is_valid(path).then_some(path)
+}
+
+/// The (from, to) of `mv <from> <to>` in the shell.
+pub fn shell_mv_parts(line: &[u8]) -> Option<(&[u8], &[u8])> {
+    let rest = line.strip_prefix(b"mv ".as_slice())?;
+    let split = rest.iter().position(|&byte| byte == b' ')?;
+    let (from, to) = (&rest[..split], &rest[split + 1..]);
+    (shell_path_is_valid(from) && shell_path_is_valid(to)).then_some((from, to))
+}
+
+/// The (text, path) of `echo <text> > <path>` or
+/// `echo <text> ><path>`: bounded printable text,
+/// shell path target.
+pub fn shell_echo_parts(line: &[u8]) -> Option<(&[u8], &[u8])> {
+    let rest = line.strip_prefix(b"echo ".as_slice())?;
+    let at = rest.iter().position(|&byte| byte == b'>')?;
+    if at == 0 || rest[at - 1] != b' ' {
+        return None;
+    }
+    let text = &rest[..at - 1];
+    let path = if rest.get(at + 1) == Some(&b' ') {
+        &rest[at + 2..]
+    } else {
+        &rest[at + 1..]
+    };
+    (!text.is_empty()
+        && text.len() <= 96
+        && text.iter().all(|&byte| (0x20..=0x7e).contains(&byte))
+        && text.first() != Some(&b' ')
+        && text.last() != Some(&b' ')
+        && shell_path_is_valid(path))
+    .then_some((text, path))
 }
 
 /// A name or absolute path argument (FS-01 flat name
@@ -693,6 +811,13 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         b"kill net" => OperatorCommand::KillNet,
         b"udp" => OperatorCommand::Udp,
         b"fs ls" => OperatorCommand::FsList,
+        b"shell" => OperatorCommand::Shell,
+        b"pwd" => OperatorCommand::ShellPwd,
+        b"cd" => OperatorCommand::ShellCd,
+        b"ls" => OperatorCommand::ShellLs,
+        b"whoami" => OperatorCommand::ShellWhoami,
+        b"history" => OperatorCommand::ShellHistory,
+        b"exit" => OperatorCommand::ShellExit,
         b"user list" => OperatorCommand::UserList,
         b"device" => OperatorCommand::Device,
         b"agent" => OperatorCommand::Agent,
@@ -740,6 +865,16 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         _ if fs_chown_parts(trimmed).is_some() => OperatorCommand::FsChown,
         _ if as_parts(trimmed, false).is_some() => OperatorCommand::AsRead,
         _ if as_parts(trimmed, true).is_some() => OperatorCommand::AsWrite,
+        _ if shell_path_arg(trimmed, b"cd ").is_some() => OperatorCommand::ShellCd,
+        _ if shell_path_arg(trimmed, b"ls ").is_some() => OperatorCommand::ShellLs,
+        _ if shell_path_arg(trimmed, b"cat ").is_some() => OperatorCommand::ShellCat,
+        _ if shell_echo_parts(trimmed).is_some() => OperatorCommand::ShellEcho,
+        _ if shell_path_arg(trimmed, b"mkdir ").is_some() => OperatorCommand::ShellMkdir,
+        _ if shell_path_arg(trimmed, b"rmdir ").is_some() => OperatorCommand::ShellRmdir,
+        _ if shell_path_arg(trimmed, b"rm ").is_some() => OperatorCommand::ShellRm,
+        _ if shell_mv_parts(trimmed).is_some() => OperatorCommand::ShellMv,
+        _ if shell_path_arg(trimmed, b"stat ").is_some() => OperatorCommand::ShellStat,
+        _ if user_name_arg(trimmed, b"su ").is_some() => OperatorCommand::ShellSu,
         _ if fs_put_parts(trimmed).is_some() => OperatorCommand::FsPut,
         _ if fs_target_arg(trimmed, b"fs get ").is_some() => OperatorCommand::FsGet,
         _ if fs_target_arg(trimmed, b"fs rm ").is_some() => OperatorCommand::FsDelete,

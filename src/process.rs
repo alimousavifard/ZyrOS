@@ -1591,7 +1591,11 @@ mod tests {
     fn elf_multi_page_quota_and_proportional_frames() {
         // AD-07: the over-quota twin rejects classed quota
         // (-ENOMEM), before placement would also fail.
-        assert_eq!(parse_elf(&ELF_QUOTA_IMAGE), Err(ElfError::Quota));
+        // SHL-01 raised the mapped-bytes quota to 48 KiB,
+        // so the twin's memsz is pushed past it here.
+        let mut over = ELF_QUOTA_IMAGE;
+        over[104..112].copy_from_slice(&52000u64.to_le_bytes());
+        assert_eq!(parse_elf(&over), Err(ElfError::Quota));
         assert_eq!(ElfError::Quota.as_str(), "quota");
         assert_eq!(ElfError::Quota.errno(), ENOMEM);
         assert_eq!(ElfError::Wx.errno(), EINVAL);
@@ -2446,6 +2450,30 @@ mod tests {
                 OperatorCommand::FsGetBig,
                 47,
             ),
+            (b"shell".as_slice(), OperatorCommand::Shell, 59),
+            (b"pwd".as_slice(), OperatorCommand::ShellPwd, 60),
+            (b"cd ..".as_slice(), OperatorCommand::ShellCd, 61),
+            (b"cd".as_slice(), OperatorCommand::ShellCd, 61),
+            (b"ls docs".as_slice(), OperatorCommand::ShellLs, 62),
+            (b"cat ../note".as_slice(), OperatorCommand::ShellCat, 63),
+            (
+                b"echo hello world > docs/note".as_slice(),
+                OperatorCommand::ShellEcho,
+                64,
+            ),
+            (b"echo hi >note".as_slice(), OperatorCommand::ShellEcho, 64),
+            (b"mkdir docs".as_slice(), OperatorCommand::ShellMkdir, 65),
+            (b"rmdir docs".as_slice(), OperatorCommand::ShellRmdir, 66),
+            (b"rm docs/note".as_slice(), OperatorCommand::ShellRm, 67),
+            (b"mv a b".as_slice(), OperatorCommand::ShellMv, 68),
+            (b"stat .".as_slice(), OperatorCommand::ShellStat, 69),
+            (b"whoami".as_slice(), OperatorCommand::ShellWhoami, 70),
+            (b"su alice".as_slice(), OperatorCommand::ShellSu, 71),
+            (b"history".as_slice(), OperatorCommand::ShellHistory, 72),
+            (b"exit".as_slice(), OperatorCommand::ShellExit, 73),
+            (b"cat a//b".as_slice(), OperatorCommand::Unknown, 0),
+            (b"echo hi >".as_slice(), OperatorCommand::Unknown, 0),
+            (b"su Alice".as_slice(), OperatorCommand::Unknown, 0),
             (b"fs mkdir docs".as_slice(), OperatorCommand::Unknown, 0),
             (b"fs mkdir /a//b".as_slice(), OperatorCommand::Unknown, 0),
             (b"fs mkdir /../a".as_slice(), OperatorCommand::Unknown, 0),

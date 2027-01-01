@@ -179,6 +179,20 @@ static mut REQ: [u8; 8] = [0; 8];
 /// the old address after a lease.
 static mut CFG_IP: [u8; 4] = [10, 0, 2, 15];
 static mut CFG_GATEWAY: [u8; 4] = [10, 0, 2, 2];
+/// SHL-01 shell session state (init-local, never
+/// persisted): active flag, cwd, operator-selected
+/// user and a bounded 8-entry history ring (each
+/// entry truncated to 28 bytes so the whole listing
+/// is one console write).
+static mut SH_ACTIVE: bool = false;
+static mut SH_CWD: [u8; 64] = [0; 64];
+static mut SH_CWD_LEN: usize = 1;
+static mut SH_USER: [u8; 16] = [0; 16];
+static mut SH_USER_LEN: usize = 8;
+static mut SH_HIST: [[u8; 28]; 8] = [[0; 28]; 8];
+static mut SH_HIST_LEN: [usize; 8] = [0; 8];
+static mut SH_HIST_COUNT: usize = 0;
+static mut SH_HIST_NEXT: usize = 0;
 
 fn line() -> &'static mut [u8; 128] {
     // SAFETY: single-threaded ring-3 init; LINE is this
@@ -555,13 +569,29 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
         let code = match sdk::opcmd(line()) {
             Ok(code) => code,
             Err(Error(EINVAL)) => {
-                reply(REPLY_UNKNOWN);
+                if sh_active() {
+                    sh_history_push();
+                    reply(b"sh: unknown\n");
+                    sh_prompt();
+                } else {
+                    reply(REPLY_UNKNOWN);
+                }
                 continue;
             }
             Err(_) => bad(),
         };
         if !demo && matches!(code, 4 | 5 | 6 | 12 | 14..=28) {
             sync_services(services);
+        }
+        if (59..=73).contains(&code) || (sh_active() && code == 1) {
+            shell_command(code);
+            continue;
+        }
+        if sh_active() {
+            sh_history_push();
+            reply(b"sh: unknown\n");
+            sh_prompt();
+            continue;
         }
         match code {
             1 => reply(REPLY_HELP),
@@ -1461,6 +1491,10 @@ fn big_reply(path: &[u8], len: usize, crc: u32, chunks: u8) {
 /// path): `[returned][entries]` pages streamed with
 /// the prefix on the first page.
 fn paginated_list(prefix: &[u8], path: Option<&[u8]>) {
+    paginated_list_empty(prefix, path, REPLY_FS_EMPTY);
+}
+
+fn paginated_list_empty(prefix: &[u8], path: Option<&[u8]>, empty: &[u8]) {
     let mut offset = 0u8;
     let mut first = true;
     loop {
@@ -1472,7 +1506,7 @@ fn paginated_list(prefix: &[u8], path: Option<&[u8]>) {
             Ok(1) => {
                 if first {
                     if path.is_some() {
-                        reply(REPLY_FS_EMPTY);
+                        reply(empty);
                     } else {
                         bad();
                     }
@@ -1773,6 +1807,651 @@ fn as_write_command() {
                 Ok(_) => bad(),
                 Err(Error(EACCES)) => reply(REPLY_AS_DENIED),
                 Err(error) => fs_error_reply(error),
+            }
+        }
+    }
+}
+
+/// SHL-01 (ADR-156) interactive shell over the
+/// VFS-01 tree with USR-02 mode enforcement. The
+/// session lives in init over the same operator
+/// console line surface (serial and PS/2 both feed
+/// it); cwd/user/history are init-local and never
+/// persisted. Identity is operator-selected (`su`
+/// checks existence/enabled state only): there is
+/// no password or authentication, and root bypasses
+/// mode bits exactly as in USR-02.
+fn sh_active() -> bool {
+    // SAFETY: single-threaded init statics.
+    unsafe { *addr_of_mut!(SH_ACTIVE) }
+}
+
+fn sh_cwd() -> ([u8; 64], usize) {
+    // SAFETY: single-threaded init statics.
+    unsafe { (*addr_of_mut!(SH_CWD), *addr_of_mut!(SH_CWD_LEN)) }
+}
+
+fn sh_user() -> ([u8; 16], usize) {
+    // SAFETY: single-threaded init statics.
+    unsafe { (*addr_of_mut!(SH_USER), *addr_of_mut!(SH_USER_LEN)) }
+}
+
+fn sh_set_cwd(path: &[u8]) {
+    // SAFETY: single-threaded init statics.
+    unsafe {
+        (&mut *addr_of_mut!(SH_CWD))[..path.len()].copy_from_slice(path);
+        *addr_of_mut!(SH_CWD_LEN) = path.len();
+    }
+}
+
+fn sh_set_user(name: &[u8]) {
+    // SAFETY: single-threaded init statics.
+    unsafe {
+        (&mut *addr_of_mut!(SH_USER))[..name.len()].copy_from_slice(name);
+        *addr_of_mut!(SH_USER_LEN) = name.len();
+    }
+}
+
+fn sh_history_push() {
+    let total = line_len().min(28);
+    // SAFETY: single-threaded init statics.
+    unsafe {
+        let next = *addr_of_mut!(SH_HIST_NEXT);
+        (&mut (*addr_of_mut!(SH_HIST))[next])[..total].copy_from_slice(&line()[..total]);
+        (*addr_of_mut!(SH_HIST_LEN))[next] = total;
+        *addr_of_mut!(SH_HIST_NEXT) = (next + 1) % 8;
+        if *addr_of_mut!(SH_HIST_COUNT) < 8 {
+            *addr_of_mut!(SH_HIST_COUNT) += 1;
+        }
+    }
+}
+
+fn sh_prompt() {
+    let (user, user_len) = sh_user();
+    let (cwd, cwd_len) = sh_cwd();
+    let mut cursor = push_bytes(0, &user[..user_len]);
+    out()[cursor] = b'@';
+    cursor += 1;
+    cursor = push_bytes(cursor, &cwd[..cwd_len]);
+    cursor = push_bytes(cursor, b"$ ");
+    write_exact(&out()[..cursor]);
+}
+
+/// Resolve a shell path token against the cwd,
+/// lexically: `.` stays, `..` pops one component
+/// (root stays root). The result is an absolute
+/// VFS path within the 63-byte / 4-component caps,
+/// or `None` when it would exceed them.
+fn sh_resolve(token: &[u8]) -> Option<([u8; 64], usize)> {
+    let mut path = [0u8; 64];
+    let mut len = 0usize;
+    let mut depth = 0usize;
+    if token.first() != Some(&b'/') {
+        let (cwd, cwd_len) = sh_cwd();
+        path[..cwd_len].copy_from_slice(&cwd[..cwd_len]);
+        len = cwd_len;
+        depth = if cwd_len == 1 {
+            0
+        } else {
+            cwd[..cwd_len].iter().filter(|&&b| b == b'/').count()
+        };
+    }
+    for component in token.split(|&byte| byte == b'/') {
+        match component {
+            b"" | b"." => {}
+            b".." => {
+                if len > 1 {
+                    let at = path[..len]
+                        .iter()
+                        .rposition(|&byte| byte == b'/')
+                        .unwrap_or(0);
+                    len = if at == 0 { 1 } else { at };
+                    depth -= 1;
+                }
+            }
+            _ => {
+                depth += 1;
+                let extra = component.len() + usize::from(len > 1);
+                if depth > 4 || len + extra > 63 {
+                    return None;
+                }
+                if len == 0 {
+                    path[0] = b'/';
+                    len = 1;
+                }
+                if len > 1 {
+                    path[len] = b'/';
+                    len += 1;
+                }
+                path[len..len + component.len()].copy_from_slice(component);
+                len += component.len();
+            }
+        }
+    }
+    if len == 0 {
+        path[0] = b'/';
+        len = 1;
+    }
+    Some((path, len))
+}
+
+fn sh_parent(path: &[u8]) -> ([u8; 64], usize) {
+    let mut parent = [0u8; 64];
+    let at = path.iter().rposition(|&byte| byte == b'/').unwrap_or(0);
+    let len = if at == 0 { 1 } else { at };
+    parent[..len].copy_from_slice(&path[..len]);
+    (parent, len)
+}
+
+/// USR-02 access decision for the session user.
+/// `None` after replying the classed error.
+fn sh_access(path: &[u8], write: bool) -> Option<bool> {
+    let (user, user_len) = sh_user();
+    let mut payload = [0u8; 17];
+    payload[0] = u8::from(write);
+    payload[1..1 + user_len].copy_from_slice(&user[..user_len]);
+    match sdk::store_users(out(), USER_OP_CHECK, path, &payload[..1 + user_len]) {
+        Ok(1) => Some(true),
+        Ok(0) => Some(false),
+        Ok(_) => bad(),
+        Err(error) => {
+            fs_error_reply(error);
+            None
+        }
+    }
+}
+
+/// Stat kind for a resolved path: Some(true) dir,
+/// Some(false) file, None after the error reply.
+fn sh_stat_dir(path: &[u8]) -> Option<bool> {
+    match sdk::store_fs_vfs(out(), VFS_OP_STAT, path, &[]) {
+        Ok(len) if len <= 16 => Some(out().starts_with(b"dir:")),
+        Ok(_) => bad(),
+        Err(error) => {
+            fs_error_reply(error);
+            None
+        }
+    }
+}
+
+/// Look a user up in the paginated USER_OP_LIST:
+/// (home, home_len, enabled) or None when absent.
+fn sh_lookup_user(name: &[u8]) -> Option<([u8; 64], usize, bool)> {
+    let mut offset = 0u8;
+    loop {
+        match sdk::store_users(out(), USER_OP_LIST, &[], &[offset]) {
+            Ok(1) => return None,
+            Ok(page_len) if page_len <= 256 => {
+                let returned = out()[0];
+                if returned == 0 {
+                    bad();
+                }
+                let mut page = [0u8; 256];
+                page[..page_len].copy_from_slice(&out()[..page_len]);
+                for entry in page[1..page_len].split(|&byte| byte == b' ') {
+                    // uid:name:home:state
+                    let mut fields = entry.split(|&byte| byte == b':');
+                    let _uid = fields.next()?;
+                    if fields.next()? != name {
+                        continue;
+                    }
+                    let home = fields.next()?;
+                    let state = fields.next()?;
+                    if home.len() > 64 {
+                        bad();
+                    }
+                    let mut buf = [0u8; 64];
+                    buf[..home.len()].copy_from_slice(home);
+                    return Some((buf, home.len(), state == b"enabled"));
+                }
+                offset += returned;
+            }
+            Ok(_) => bad(),
+            Err(_) => return None,
+        }
+    }
+}
+
+/// The single path argument of a shell command line
+/// (`<verb> <path>`), resolved against the cwd.
+fn sh_arg_path(verb_len: usize) -> Option<([u8; 64], usize)> {
+    let total = line_len();
+    if total <= verb_len + 1 {
+        reply(b"sh: missing\n");
+        return None;
+    }
+    let mut token = [0u8; 64];
+    let token_len = total - verb_len - 1;
+    if token_len > token.len() {
+        reply(b"sh: refused\n");
+        return None;
+    }
+    token[..token_len].copy_from_slice(&line()[verb_len + 1..total]);
+    match sh_resolve(&token[..token_len]) {
+        Some(resolved) => Some(resolved),
+        None => {
+            reply(b"sh: refused\n");
+            None
+        }
+    }
+}
+
+fn sh_denied() {
+    reply(b"sh: denied\n");
+}
+
+fn shell_command(code: u64) {
+    if code == 59 {
+        if !sh_active() {
+            // SAFETY: single-threaded init statics.
+            unsafe { *addr_of_mut!(SH_ACTIVE) = true };
+            sh_set_user(b"operator");
+            sh_set_cwd(b"/");
+            reply(b"sh: session (identity operator-selected, no auth)\n");
+        }
+        sh_prompt();
+        return;
+    }
+    if !sh_active() {
+        reply(b"sh: not active\n");
+        return;
+    }
+    sh_history_push();
+    match code {
+        1 => reply(b"sh: pwd cd ls cat echo mkdir rmdir rm mv stat whoami su history help exit\n"),
+        60 => {
+            let (cwd, cwd_len) = sh_cwd();
+            let cursor = push_bytes(0, &cwd[..cwd_len]);
+            out()[cursor] = b'\n';
+            write_exact(&out()[..cursor + 1]);
+        }
+        70 => {
+            let (user, user_len) = sh_user();
+            let cursor = push_bytes(0, &user[..user_len]);
+            out()[cursor] = b'\n';
+            write_exact(&out()[..cursor + 1]);
+        }
+        72 => {
+            // SAFETY: single-threaded init statics.
+            let (count, next) =
+                unsafe { (*addr_of_mut!(SH_HIST_COUNT), *addr_of_mut!(SH_HIST_NEXT)) };
+            let mut cursor = 0usize;
+            for index in 0..count {
+                let slot = (next + 8 - count + index) % 8;
+                // SAFETY: single-threaded init statics.
+                let (entry, entry_len) = unsafe {
+                    (
+                        (*addr_of_mut!(SH_HIST))[slot],
+                        (*addr_of_mut!(SH_HIST_LEN))[slot],
+                    )
+                };
+                cursor = push_dec(cursor, (index + 1) as u32);
+                cursor = push_bytes(cursor, b" ");
+                cursor = push_bytes(cursor, &entry[..entry_len]);
+                out()[cursor] = b'\n';
+                cursor += 1;
+            }
+            write_exact(&out()[..cursor]);
+        }
+        61 => sh_cd(),
+        62 => sh_ls(),
+        63 => sh_cat(),
+        64 => sh_echo(),
+        65 => sh_mkdir(),
+        66 => sh_rmdir(),
+        67 => sh_rm(),
+        68 => sh_mv(),
+        69 => sh_stat(),
+        71 => sh_su(),
+        73 => {
+            // SAFETY: single-threaded init statics.
+            unsafe { *addr_of_mut!(SH_ACTIVE) = false };
+            reply(b"sh: exit\n");
+            return;
+        }
+        _ => reply(b"sh: unknown\n"),
+    }
+    sh_prompt();
+}
+
+fn sh_cd() {
+    let total = line_len();
+    let (path, len) = if total == 2 {
+        let (user, user_len) = sh_user();
+        match sh_lookup_user(&user[..user_len]) {
+            Some((home, home_len, _)) => (home, home_len),
+            None => {
+                reply(b"sh: missing\n");
+                return;
+            }
+        }
+    } else {
+        match sh_arg_path(2) {
+            Some(resolved) => resolved,
+            None => return,
+        }
+    };
+    match sh_stat_dir(&path[..len]) {
+        Some(true) => match sh_access(&path[..len], false) {
+            Some(true) => sh_set_cwd(&path[..len]),
+            Some(false) => sh_denied(),
+            None => {}
+        },
+        Some(false) => reply(b"sh: not-dir\n"),
+        None => {}
+    }
+}
+
+fn sh_ls() {
+    let total = line_len();
+    let (path, len) = if total == 2 {
+        sh_cwd()
+    } else {
+        match sh_arg_path(2) {
+            Some(resolved) => resolved,
+            None => return,
+        }
+    };
+    match sh_stat_dir(&path[..len]) {
+        Some(true) => match sh_access(&path[..len], false) {
+            Some(true) => paginated_list_empty(b"", Some(&path[..len]), b"(empty)\n"),
+            Some(false) => sh_denied(),
+            None => {}
+        },
+        Some(false) => reply(b"sh: not-dir\n"),
+        None => {}
+    }
+}
+
+fn sh_cat() {
+    let Some((path, len)) = sh_arg_path(3) else {
+        return;
+    };
+    if target_basename(&path[..len]) == FABRIC_KEY_OBJECT {
+        reply(b"sh: refused\n");
+        return;
+    }
+    let (user, user_len) = sh_user();
+    match sdk::store_users(out(), USER_OP_READ_AS, &path[..len], &user[..user_len]) {
+        Ok(data_len) if out()[0] == 0 && data_len <= 192 => {
+            let mut data = [0u8; 192];
+            data[..data_len].copy_from_slice(&out()[1..1 + data_len]);
+            out()[..data_len].copy_from_slice(&data[..data_len]);
+            out()[data_len] = b'\n';
+            write_exact(&out()[..data_len + 1]);
+        }
+        Ok(data_len) if out()[0] == 1 && (1..=3840).contains(&data_len) => {
+            let crc = u32::from_le_bytes(out()[3..7].try_into().unwrap());
+            big_reply(&path[..len], data_len, crc, out()[7]);
+        }
+        Ok(_) => bad(),
+        Err(Error(EACCES)) => sh_denied(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+fn sh_echo() {
+    // "echo <text> > <path>" / "echo <text> ><path>"
+    // (kernel validated the shape).
+    let total = line_len();
+    let mut at = 5usize;
+    while at < total && line()[at] != b'>' {
+        at += 1;
+    }
+    if at >= total || at < 7 {
+        bad();
+    }
+    let text_start = 5;
+    let text_end = at - 1;
+    let path_start = if line().get(at + 1) == Some(&b' ') {
+        at + 2
+    } else {
+        at + 1
+    };
+    let mut token = [0u8; 64];
+    let token_len = total - path_start;
+    if token_len == 0 || token_len > token.len() {
+        bad();
+    }
+    token[..token_len].copy_from_slice(&line()[path_start..total]);
+    let Some((path, len)) = sh_resolve(&token[..token_len]) else {
+        reply(b"sh: refused\n");
+        return;
+    };
+    if target_basename(&path[..len]) == FABRIC_KEY_OBJECT {
+        reply(b"sh: refused\n");
+        return;
+    }
+    let (user, user_len) = sh_user();
+    let mut payload = [0u8; 128];
+    payload[0] = user_len as u8;
+    payload[1..1 + user_len].copy_from_slice(&user[..user_len]);
+    payload[1 + user_len..1 + user_len + (text_end - text_start)]
+        .copy_from_slice(&line()[text_start..text_end]);
+    match sdk::store_users(
+        out(),
+        USER_OP_WRITE_AS,
+        &path[..len],
+        &payload[..1 + user_len + (text_end - text_start)],
+    ) {
+        Ok(written) if written == text_end - text_start => reply(b"sh: ok\n"),
+        Ok(_) => bad(),
+        Err(Error(EACCES)) => sh_denied(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+/// Parent-directory write gate shared by the
+/// mutating shell commands.
+fn sh_parent_writable(path: &[u8]) -> bool {
+    let (parent, parent_len) = sh_parent(path);
+    match sh_access(&parent[..parent_len], true) {
+        Some(true) => true,
+        Some(false) => {
+            sh_denied();
+            false
+        }
+        None => false,
+    }
+}
+
+fn sh_mkdir() {
+    let Some((path, len)) = sh_arg_path(5) else {
+        return;
+    };
+    if len == 1 || !sh_parent_writable(&path[..len]) {
+        if len == 1 {
+            reply(b"sh: refused\n");
+        }
+        return;
+    }
+    match sdk::store_fs_vfs(out(), VFS_OP_MKDIR, &path[..len], &[]) {
+        Ok(0) => {
+            // Own the new directory as the session
+            // user (root keeps the legacy default).
+            let (user, user_len) = sh_user();
+            if &user[..user_len] != b"root" {
+                match sdk::store_users(out(), USER_OP_CHOWN, &path[..len], &user[..user_len]) {
+                    Ok(0) => reply(b"sh: ok\n"),
+                    Ok(_) => bad(),
+                    Err(error) => fs_error_reply(error),
+                }
+            } else {
+                reply(b"sh: ok\n");
+            }
+        }
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+fn sh_rmdir() {
+    let Some((path, len)) = sh_arg_path(5) else {
+        return;
+    };
+    if len == 1 {
+        reply(b"sh: refused\n");
+        return;
+    }
+    match sh_stat_dir(&path[..len]) {
+        Some(true) => {}
+        Some(false) => {
+            reply(b"sh: not-dir\n");
+            return;
+        }
+        None => return,
+    }
+    if !sh_parent_writable(&path[..len]) {
+        return;
+    }
+    match sdk::store_fs_vfs(out(), VFS_OP_RMDIR, &path[..len], &[]) {
+        Ok(0) => reply(b"sh: ok\n"),
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+fn sh_rm() {
+    let Some((path, len)) = sh_arg_path(2) else {
+        return;
+    };
+    if target_basename(&path[..len]) == FABRIC_KEY_OBJECT {
+        reply(b"sh: refused\n");
+        return;
+    }
+    match sh_stat_dir(&path[..len]) {
+        Some(false) => {}
+        Some(true) => {
+            reply(b"sh: is-dir\n");
+            return;
+        }
+        None => return,
+    }
+    if !sh_parent_writable(&path[..len]) {
+        return;
+    }
+    match sdk::store_fs_vfs(out(), VFS_OP_DELETE, &path[..len], &[]) {
+        Ok(0) => reply(b"sh: ok\n"),
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+fn sh_mv() {
+    // "mv <from> <to>" (kernel validated the shape);
+    // rename stays within one directory (VFS-01).
+    let total = line_len();
+    let mut split = 3usize;
+    while split < total && line()[split] != b' ' {
+        split += 1;
+    }
+    if split >= total {
+        bad();
+    }
+    let mut from_token = [0u8; 64];
+    let mut to_token = [0u8; 64];
+    let from_len = split - 3;
+    let to_len = total - split - 1;
+    if from_len > 64 || to_len > 64 {
+        bad();
+    }
+    from_token[..from_len].copy_from_slice(&line()[3..split]);
+    to_token[..to_len].copy_from_slice(&line()[split + 1..total]);
+    let (Some((from, from_path_len)), Some((to, to_path_len))) = (
+        sh_resolve(&from_token[..from_len]),
+        sh_resolve(&to_token[..to_len]),
+    ) else {
+        reply(b"sh: refused\n");
+        return;
+    };
+    if target_basename(&from[..from_path_len]) == FABRIC_KEY_OBJECT
+        || target_basename(&to[..to_path_len]) == FABRIC_KEY_OBJECT
+    {
+        reply(b"sh: refused\n");
+        return;
+    }
+    let (from_parent, from_parent_len) = sh_parent(&from[..from_path_len]);
+    let (to_parent, to_parent_len) = sh_parent(&to[..to_path_len]);
+    if from_parent[..from_parent_len] != to_parent[..to_parent_len] {
+        reply(b"sh: refused\n");
+        return;
+    }
+    if !sh_parent_writable(&from[..from_path_len]) {
+        return;
+    }
+    match sdk::store_fs_vfs(
+        out(),
+        VFS_OP_RENAME,
+        &from[..from_path_len],
+        &to[..to_path_len],
+    ) {
+        Ok(0) => reply(b"sh: ok\n"),
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+fn sh_stat() {
+    let Some((path, len)) = sh_arg_path(4) else {
+        return;
+    };
+    match sh_access(&path[..len], false) {
+        Some(true) => {}
+        Some(false) => {
+            sh_denied();
+            return;
+        }
+        None => return,
+    }
+    match sdk::store_fs_vfs(out(), VFS_OP_STAT, &path[..len], &[]) {
+        Ok(reply_len) if reply_len <= 16 => {
+            let mut stat = [0u8; 16];
+            stat[..reply_len].copy_from_slice(&out()[..reply_len]);
+            match sdk::store_users(out(), USER_OP_META, &path[..len], &[]) {
+                Ok(meta_len) if meta_len <= 16 => {
+                    let mut meta = [0u8; 16];
+                    meta[..meta_len].copy_from_slice(&out()[..meta_len]);
+                    let colon = meta[..meta_len]
+                        .iter()
+                        .position(|&byte| byte == b':')
+                        .unwrap_or_else(|| bad());
+                    let mut cursor = push_bytes(0, &path[..len]);
+                    cursor = push_bytes(cursor, b" ");
+                    cursor = push_bytes(cursor, &stat[..reply_len]);
+                    cursor = push_bytes(cursor, b" uid=");
+                    cursor = push_bytes(cursor, &meta[..colon]);
+                    cursor = push_bytes(cursor, b" mode=");
+                    cursor = push_bytes(cursor, &meta[colon + 1..meta_len]);
+                    out()[cursor] = b'\n';
+                    write_exact(&out()[..cursor + 1]);
+                }
+                Ok(_) => bad(),
+                Err(error) => fs_error_reply(error),
+            }
+        }
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+fn sh_su() {
+    let total = line_len();
+    let (name, name_len) = line_arg(3, total);
+    match sh_lookup_user(&name[..name_len]) {
+        None => reply(b"sh: missing\n"),
+        Some((_, _, false)) => sh_denied(),
+        Some((home, home_len, true)) => {
+            sh_set_user(&name[..name_len]);
+            // Land in the home directory when it
+            // exists and is readable; root's home is
+            // `/`. Identity is operator-selected:
+            // no password is asked or checked.
+            let home_ok = matches!(sh_stat_dir(&home[..home_len]), Some(true))
+                && matches!(sh_access(&home[..home_len], false), Some(true));
+            if home_ok {
+                sh_set_cwd(&home[..home_len]);
+            } else {
+                sh_set_cwd(b"/");
             }
         }
     }

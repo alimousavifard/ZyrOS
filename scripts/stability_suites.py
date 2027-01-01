@@ -186,7 +186,7 @@ PING_RE = re.compile(
 RESULT_RE = re.compile(r"^\[RT-RESULT\] terminal=clean (.*)$",
                        re.MULTILINE)
 # Churn retained-frame bound: a clean production boot
-# retains the running services' frames (buddy_delta 92
+# retains the running services' frames (buddy_delta 95
 # in the serial proof); churn cycles must not leak
 # beyond a generous multiple of that.
 CHURN_BUDDY_DELTA_MAX = 512
