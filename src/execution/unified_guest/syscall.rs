@@ -29,6 +29,7 @@ fn fs_error_class(error: crate::storage::FsError) -> (&'static str, i64) {
         FsError::NotDir => ("not-dir", ENOTDIR),
         FsError::IsDir => ("is-dir", EISDIR),
         FsError::NotEmpty => ("not-empty", ENOTEMPTY),
+        FsError::PermissionDenied => ("denied", EACCES),
     }
 }
 
@@ -357,6 +358,330 @@ fn handle_store_vfs(
                     path: stored_path,
                     path_len,
                     result_len: if subop == 6 { payload.len() } else { 0 },
+                },
+            };
+            if let Some(errno) = io::start(context, id, frame, Some(append)) {
+                frame.rax = (-errno) as u64;
+                resume(context, id, slot, frame);
+            }
+        }
+    }
+}
+
+fn user_op_name(subop: u8) -> &'static str {
+    match subop {
+        1 => "create",
+        2 => "list",
+        3 => "disable",
+        4 => "chmod",
+        5 => "chown",
+        6 => "check",
+        7 => "read-as",
+        8 => "write-as",
+        9 => "meta",
+        _ => "users",
+    }
+}
+
+fn log_users_refused(subop: u8, class: &str, errno: i64) {
+    serial::write_str("[RT-USERS] op=");
+    serial::write_str(user_op_name(subop));
+    serial::write_str(" result=refused class=");
+    serial::write_str(class);
+    serial::write_str(" errno=");
+    serial::write_dec_u64(errno as u64);
+    serial::write_str("\r\n");
+}
+
+/// USR-02 (ADR-155): STORE_USERS dispatch. Init-only
+/// is enforced by the caller (pid 1 store gate);
+/// shape, buffer, model class, quota, then device,
+/// mirroring the VFS refusal order. Identity is
+/// operator-selected, never authenticated. Mutations
+/// append one v6 record and flush before returning;
+/// list/check/meta/read-as serve last-good, with
+/// mode-bit enforcement on check/read-as/write-as.
+#[inline(never)]
+fn handle_store_users(
+    context: &mut UnifiedContext,
+    id: u64,
+    slot: usize,
+    root: u64,
+    mut frame: UserFrame,
+) {
+    let input_len = frame.rdx;
+    if !(2..=NODE_LINE_BYTES as u64).contains(&input_len)
+        || !node_buffer_valid(context, root, frame.rsi)
+    {
+        frame.rax = (-EINVAL) as u64;
+        resume(context, id, slot, frame);
+        return;
+    }
+    let Some(input) = copyin256(context, root, frame.rsi, input_len) else {
+        frame.rax = (-EFAULT) as u64;
+        resume(context, id, slot, frame);
+        return;
+    };
+    let subop = input[0];
+    let arg_len = usize::from(input[1]);
+    let total = input_len as usize;
+    if !(1..=9).contains(&subop)
+        || arg_len > crate::storage::VFS_PATH_MAX_BYTES
+        || 2 + arg_len > total
+    {
+        log_users_refused(subop, "invalid", EINVAL);
+        frame.rax = (-EINVAL) as u64;
+        resume(context, id, slot, frame);
+        return;
+    }
+    let mut arg = [0u8; crate::storage::VFS_PATH_MAX_BYTES];
+    arg[..arg_len].copy_from_slice(&input[2..2 + arg_len]);
+    let arg = &arg[..arg_len];
+    let payload = &input[2 + arg_len..total];
+    let path_ok = arg == b"/" || crate::storage::vfs_path_is_valid(arg);
+    let shape_ok = match subop {
+        1 => {
+            crate::storage::user_name_is_valid(arg)
+                && (payload.is_empty() || crate::storage::vfs_path_is_valid(payload))
+        }
+        2 => arg.is_empty() && payload.len() <= 1,
+        3 => crate::storage::user_name_is_valid(arg) && payload.is_empty(),
+        4 => path_ok && payload.len() == 2,
+        5 => path_ok && crate::storage::user_name_is_valid(payload),
+        6 => {
+            path_ok
+                && payload.len() >= 2
+                && payload[0] <= 1
+                && crate::storage::user_name_is_valid(&payload[1..])
+        }
+        7 => path_ok && crate::storage::user_name_is_valid(payload),
+        8 => {
+            crate::storage::vfs_path_is_valid(arg)
+                && !payload.is_empty()
+                && payload[0] > 0
+                && usize::from(payload[0]) < payload.len()
+                && crate::storage::user_name_is_valid(&payload[1..1 + usize::from(payload[0])])
+                && payload.len() - 1 - usize::from(payload[0])
+                    <= crate::storage::OBJECT_DATA_MAX_BYTES
+        }
+        9 => path_ok && payload.is_empty(),
+        _ => false,
+    };
+    if !shape_ok {
+        log_users_refused(subop, "invalid", EINVAL);
+        frame.rax = (-EINVAL) as u64;
+        resume(context, id, slot, frame);
+        return;
+    }
+    let tick = exceptions::userpreempt::tick_cell();
+    match subop {
+        // Read-only subops serve the mounted last-good.
+        2 | 6 | 7 | 9 => {
+            if !context.quotas.admit_storage_read(tick) {
+                log_users_refused(subop, "quota-storage", EAGAIN);
+                frame.rax = (-EAGAIN) as u64;
+                resume(context, id, slot, frame);
+                return;
+            }
+            context.store.reads += 1;
+            let record = &context.store.record;
+            let mut out = [0u8; NODE_LINE_BYTES];
+            let result: Result<usize, i64> = (|| {
+                match subop {
+                    2 => {
+                        let offset = payload.first().copied().unwrap_or(0) as usize;
+                        let mut out_len = 1usize;
+                        let mut returned = 0usize;
+                        for index in offset..record.user_count() {
+                            let user = record.user_at(index).expect("counted");
+                            let state: &[u8] = if user.disabled {
+                                b"disabled"
+                            } else {
+                                b"enabled"
+                            };
+                            // uid (<=5 digits) + 3 colons +
+                            // name + home + state.
+                            let entry_len = 5 + 3 + user.name_len + user.home_len + state.len();
+                            if out_len + entry_len + usize::from(returned > 0) > NODE_LINE_BYTES {
+                                break;
+                            }
+                            if returned > 0 {
+                                out[out_len] = b' ';
+                                out_len += 1;
+                            }
+                            out_len += write_dec(&mut out[out_len..], usize::from(user.uid));
+                            out[out_len] = b':';
+                            out_len += 1;
+                            out[out_len..out_len + user.name_len]
+                                .copy_from_slice(user.name_bytes());
+                            out_len += user.name_len;
+                            out[out_len] = b':';
+                            out_len += 1;
+                            out[out_len..out_len + user.home_len]
+                                .copy_from_slice(user.home_bytes());
+                            out_len += user.home_len;
+                            out[out_len] = b':';
+                            out_len += 1;
+                            out[out_len..out_len + state.len()].copy_from_slice(state);
+                            out_len += state.len();
+                            returned += 1;
+                        }
+                        out[0] = returned as u8;
+                        Ok(out_len)
+                    }
+                    6 => match record.access_check(&payload[1..], arg, payload[0] == 1) {
+                        Ok(allowed) => Ok(usize::from(allowed)),
+                        Err(error) => Err(fs_error_class(error).1),
+                    },
+                    9 => {
+                        let (owner, mode) = record.path_owner_mode(arg).ok_or(ENOENT)?;
+                        let mut out_len = write_dec(&mut out, usize::from(owner));
+                        out[out_len] = b':';
+                        out_len += 1;
+                        for shift in [6, 3, 0] {
+                            out[out_len] = b'0' + ((mode >> shift) & 7) as u8;
+                            out_len += 1;
+                        }
+                        Ok(out_len)
+                    }
+                    _ => {
+                        // read-as: enforcement first, then
+                        // the bytes (small) or the big
+                        // header, prefixed by a kind byte.
+                        match record.access_check(payload, arg, false) {
+                            Ok(true) => {}
+                            Ok(false) => return Err(EACCES),
+                            Err(error) => return Err(fs_error_class(error).1),
+                        }
+                        match record.vfs_stat(arg) {
+                            None => return Err(ENOENT),
+                            Some(stat) if stat.kind == crate::storage::VfsKind::Dir => {
+                                return Err(EISDIR)
+                            }
+                            _ => {}
+                        }
+                        let base = crate::storage::vfs_basename(arg);
+                        if let Some(data) = record.object_get(base) {
+                            out[0] = 0;
+                            out[1..1 + data.len()].copy_from_slice(data);
+                            return Ok(data.len());
+                        }
+                        let big = record
+                            .big_object()
+                            .filter(|big| big.name_bytes() == base)
+                            .ok_or(EIO)?;
+                        if !install_workspace().big_cache.validates(&big) {
+                            return Err(EIO);
+                        }
+                        out[0] = 1;
+                        out[1..3].copy_from_slice(&(big.total_len as u16).to_le_bytes());
+                        out[3..7].copy_from_slice(&big.total_crc.to_le_bytes());
+                        out[7] = big.chunk_count as u8;
+                        Ok(big.total_len)
+                    }
+                }
+            })();
+            match result {
+                Ok(len) => {
+                    // Copy out only the bytes the caller
+                    // reads: list/meta text, read-as
+                    // kind byte + data/header; check
+                    // copies nothing.
+                    let copy_len = match subop {
+                        6 => 0,
+                        7 if out[0] == 1 => 8,
+                        7 => 1 + len,
+                        _ => len,
+                    };
+                    if copy_len > 0 {
+                        copyout(context, root, frame.rsi, &out[..copy_len]);
+                    }
+                    serial::write_str("[RT-USERS] op=");
+                    serial::write_str(user_op_name(subop));
+                    serial::write_str(" result=ok seq=");
+                    serial::write_dec_u64(context.store.record.seq);
+                    serial::write_str(" arg=");
+                    serial::write_str(if arg.is_empty() {
+                        "-"
+                    } else {
+                        core::str::from_utf8(arg).unwrap_or("?")
+                    });
+                    serial::write_str(" len=");
+                    serial::write_dec_u64(len as u64);
+                    serial::write_str("\r\n");
+                    frame.rax = len as u64;
+                }
+                Err(errno) => {
+                    log_users_refused(
+                        subop,
+                        match errno {
+                            ENOENT => "missing",
+                            EACCES => "denied",
+                            EISDIR => "is-dir",
+                            _ => "corrupt",
+                        },
+                        errno,
+                    );
+                    frame.rax = (-errno) as u64;
+                }
+            }
+            resume(context, id, slot, frame);
+        }
+        // Single-append mutations.
+        _ => {
+            let outcome = match subop {
+                1 => context
+                    .store
+                    .user_create_record(arg, (!payload.is_empty()).then_some(payload))
+                    .map(|(record, uid)| (record, usize::from(uid))),
+                3 => context
+                    .store
+                    .user_disable_record(arg)
+                    .map(|record| (record, 0)),
+                4 => context
+                    .store
+                    .chmod_record(arg, u16::from_le_bytes([payload[0], payload[1]]))
+                    .map(|record| (record, 0)),
+                5 => context
+                    .store
+                    .chown_record(arg, payload)
+                    .map(|record| (record, 0)),
+                _ => {
+                    let name_len = usize::from(payload[0]);
+                    context
+                        .store
+                        .write_as_record(&payload[1..1 + name_len], arg, &payload[1 + name_len..])
+                        .map(|record| (record, payload.len() - 1 - name_len))
+                }
+            };
+            let (record, result_len) = match outcome {
+                Ok(pair) => pair,
+                Err(error) => {
+                    let (class, errno) = fs_error_class(error);
+                    log_users_refused(subop, class, errno);
+                    frame.rax = (-errno) as u64;
+                    resume(context, id, slot, frame);
+                    return;
+                }
+            };
+            if !context
+                .quotas
+                .admit_storage_write(tick, (arg_len + payload.len()) as u64)
+            {
+                log_users_refused(subop, "quota-storage", EAGAIN);
+                frame.rax = (-EAGAIN) as u64;
+                resume(context, id, slot, frame);
+                return;
+            }
+            let mut stored_arg = [0u8; crate::storage::VFS_PATH_MAX_BYTES];
+            stored_arg[..arg_len].copy_from_slice(arg);
+            let append = io::PendingAppend {
+                record,
+                kind: io::AppendKind::Users {
+                    subop,
+                    arg: stored_arg,
+                    arg_len,
+                    result_len,
                 },
             };
             if let Some(errno) = io::start(context, id, frame, Some(append)) {
@@ -1477,6 +1802,9 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 return;
             } else if op == STORE_FS_VFS {
                 handle_store_vfs(context, id, slot, root, frame);
+                return;
+            } else if op == STORE_USERS {
+                handle_store_users(context, id, slot, root, frame);
                 return;
             } else if matches!(
                 op,

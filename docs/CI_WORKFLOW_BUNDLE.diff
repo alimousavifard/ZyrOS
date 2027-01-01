@@ -97,6 +97,9 @@ index a828f51..13985d7 100644
 +      - name: VFS directories guest proof (VFS-01)
 +        run: python3 scripts/test_vfs_guest.py
 +
++      - name: Users owner/mode guest proof (USR-02)
++        run: python3 scripts/test_users_guest.py
++
 +      # Keyboard proof needs its own scenario ISO; build
 +      # it last so the serial ISO above stays untouched.
 +      - name: PS/2 keyboard guest proof

@@ -26,8 +26,8 @@ def absent_variant(serial):
     serial = re.sub(
         r"\[RT-NET-BASE\] present=1[^\n]*",
         "[RT-NET-BASE] present=0 class=absent detail=0 "
-        "dma_frames=0 buddy_free_before=64792 "
-        "buddy_free_after=64792 retained=0",
+        "dma_frames=0 buddy_free_before=64791 "
+        "buddy_free_after=64791 retained=0",
         serial)
     serial = re.sub(
         r"\[RT-NET-SELFTEST\] result=ok[^\n]*",
@@ -66,8 +66,8 @@ def absent_variant(serial):
                   "tx_reap_skips"):
         serial = re.sub(field + r"=\d+", field + "=0", serial)
     serial = serial.replace(
-        "buddy_free_after=64774 buddy_delta=125",
-        "buddy_free_after=64790 buddy_delta=109")
+        "buddy_free_after=64773 buddy_delta=126",
+        "buddy_free_after=64789 buddy_delta=110")
     serial = serial.replace(
         "net_present=1 net_tx=21 net_rx=27 net_drops=0 "
         "net_eperm=2 net_status=4 net_mac=2 net_dma_frames=16",
@@ -153,32 +153,32 @@ class NetworkCheckerTests(unittest.TestCase):
             serial = GOOD.replace("rx_queue_size=256", "rx_queue_size=1024")
             serial = serial.replace("tx_queue_size=256", f"tx_queue_size={tx_size}")
             serial = serial.replace("dma_frames=16", "dma_frames=" + frames)
-            serial = serial.replace("buddy_delta=125", f"buddy_delta={125 + extra}")
+            serial = serial.replace("buddy_delta=126", f"buddy_delta={126 + extra}")
             serial = re.sub(
                 r"(buddy_free_(?:before|after)=)(\d+)",
                 lambda m: m.group(1) + str(int(m.group(2)) - extra)
-                if int(m.group(2)) <= 64776 else m.group(0), serial)
-            self.assertEqual(check_runtime(serial)["buddy_delta"], 125 + extra)
+                if int(m.group(2)) <= 64775 else m.group(0), serial)
+            self.assertEqual(check_runtime(serial)["buddy_delta"], 126 + extra)
 
     def test_present_nic_passes(self):
         self.assertEqual(check_network(GOOD, 64899), 1)
         evidence = check_runtime(GOOD)
         self.assertEqual(evidence["net_present"], 1)
-        self.assertEqual(evidence["buddy_delta"], 125)
+        self.assertEqual(evidence["buddy_delta"], 126)
 
     def test_absent_nic_demo_still_passes(self):
         absent = absent_variant(GOOD)
         self.assertEqual(check_network(absent, 64899), 0)
         evidence = check_runtime(absent)
         self.assertEqual(evidence["net_present"], 0)
-        self.assertEqual(evidence["buddy_delta"], 109)
+        self.assertEqual(evidence["buddy_delta"], 110)
 
     def test_mutations_rejected(self):
         mutations = [
             ("mac=52:54:00:12:34:56", "mac=52:54:00:12:34:57"),
             ("dma_frames=16", "dma_frames=10"),
-            ("buddy_free_after=64776 features=mac",
-             "buddy_free_after=64783 features=mac"),
+            ("buddy_free_after=64775 features=mac",
+             "buddy_free_after=64782 features=mac"),
             ("arp_reply=1", "arp_reply=0"),
             ("gateway=10.0.2.2", "gateway=10.0.2.3"),
             ("rx_len=64", "rx_len=65"),
@@ -188,7 +188,7 @@ class NetworkCheckerTests(unittest.TestCase):
             ("net_send_eperm=1", "net_send_eperm=0"),
             ("net_tx=21", "net_tx=20"),
             ("net_dma_frames=16", "net_dma_frames=0"),
-            ("buddy_delta=125", "buddy_delta=110"),
+            ("buddy_delta=126", "buddy_delta=110"),
             ("net_mac=2", "net_mac=1"),
             ("[RT-NET-FRAME] pid=32 dir=rx len=74",
              "[RT-NET-FRAME] pid=32 dir=rx len=73"),
@@ -207,7 +207,7 @@ class NetworkCheckerTests(unittest.TestCase):
         for old, new in [
             ("class=absent detail=0", "class=absent detail=4161"),
             ("result=absent tx=0", "result=absent tx=1"),
-            ("buddy_delta=109", "buddy_delta=125"),
+            ("buddy_delta=110", "buddy_delta=126"),
         ]:
             with self.subTest(old=old):
                 self.assertIn(old, absent)

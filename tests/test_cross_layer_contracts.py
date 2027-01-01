@@ -128,7 +128,7 @@ class KernelInitContractTests(unittest.TestCase):
         self.assertEqual(probed, {"EFAULT", "ENOSYS", "EPERM"})
         expected = {"EPERM", "ENOENT", "ECHILD", "EAGAIN",
                     "ENOMEM", "EINVAL", "EPIPE", "ENOSPC", "EBUSY",
-                    "EEXIST", "ENOTDIR", "EISDIR", "ENOTEMPTY"}
+                    "EEXIST", "ENOTDIR", "EISDIR", "ENOTEMPTY", "EACCES"}
         self.assertEqual(distinguished, expected)
         for name in distinguished | probed:
             self.assertIn(name, abi)
@@ -341,6 +341,17 @@ class SupervisorInitContractTests(unittest.TestCase):
             "REPLY_FS_IS_DIR": "fs: is-dir\n",
             "REPLY_FS_NOT_EMPTY": "fs: not-empty\n",
             "REPLY_FS_RENAMED": "fs: renamed\n",
+            "REPLY_FS_OK": "fs: ok\n",
+            "REPLY_FS_DENIED": "fs: denied\n",
+            "REPLY_USER_DISABLED": "user: disabled\n",
+            "REPLY_USER_EXISTS": "user: exists\n",
+            "REPLY_USER_MISSING": "user: missing\n",
+            "REPLY_USER_DENIED": "user: denied\n",
+            "REPLY_USER_FULL": "user: full\n",
+            "REPLY_USER_REFUSED": "user: refused\n",
+            "REPLY_USER_ERROR": "user: error\n",
+            "REPLY_AS_ALLOWED": "as: allowed\n",
+            "REPLY_AS_DENIED": "as: denied\n",
             "REPLY_FORMAT_CONFIRM":
                 "format: type 'format confirm' to erase disk\n",
             "REPLY_FORMAT_DONE": "format: done\n",
@@ -793,7 +804,7 @@ class FsContractTests(unittest.TestCase):
         self.assertEqual(abi["STORE_INSTALL_FORMAT"], 7)
         self.assertEqual(
             (abi["ABI_VERSION_MAJOR"], abi["ABI_VERSION_MINOR"]),
-            (0, 24))
+            (0, 25))
         syscall = read("src/execution/unified_guest/syscall.rs")
         self.assertIn("op == STORE_INSTALL_FORMAT", syscall)
         self.assertIn("check_consent", syscall)
@@ -889,6 +900,39 @@ class FsContractTests(unittest.TestCase):
         for name in ("RECORD_VERSION_V5", "VFS_TABLE_MARKER",
                      "fn vfs_mkdir_record", "fn vfs_rename_record",
                      "fn vfs_child_at"):
+            self.assertIn(name, storage)
+
+    def test_users_contract_across_layers(self):
+        # USR-02: user/chmod/chown/as lines (52..58),
+        # ABI v0.25 STORE_USERS, v6 user/meta tables.
+        # Identity is operator-selected, never
+        # authenticated: no password surface exists.
+        operator = read("src/process/operator.rs")
+        for pin in ("Self::UserCreate => 52,", "Self::UserList => 53,",
+                    "Self::UserDisable => 54,", "Self::FsChmod => 55,",
+                    "Self::FsChown => 56,", "Self::AsRead => 57,",
+                    "Self::AsWrite => 58,", "fn user_create_parts",
+                    "fn as_parts"):
+            self.assertIn(pin, operator)
+        init = init_source()
+        for pin in ("52 => user_create_command(),",
+                    "58 => as_write_command(),",
+                    "sdk::store_users", "USER_OP_CREATE",
+                    "USER_OP_WRITE_AS"):
+            self.assertIn(pin, init)
+        abi = abi_consts()
+        self.assertEqual(abi["STORE_USERS"], 12)
+        self.assertEqual(abi["EACCES"], 13)
+        self.assertEqual(abi["ABI_VERSION_MINOR"], 25)
+        syscall = read("src/execution/unified_guest/syscall.rs")
+        self.assertIn("op == STORE_USERS", syscall)
+        self.assertIn("handle_store_users", syscall)
+        io = read("src/execution/unified_guest/io.rs")
+        self.assertIn("AppendKind::Users", io)
+        storage = read("src/storage.rs")
+        for name in ("RECORD_VERSION_V6", "USER_TABLE_MARKER",
+                     "META_TABLE_MARKER", "fn user_create_record",
+                     "fn write_as_record", "fn access_allowed"):
             self.assertIn(name, storage)
 
 

@@ -58,6 +58,9 @@ ABI v0.24 `STORE_FS_VFS` (11), init-only; see
 buffer contract. List pages by child offset with
 whole `name:kind:size` entries, never truncated.
 
+`fs stat` also reports owner/mode (`uid=`/`mode=`,
+USR-02; see `docs/USERS.md`).
+
 Guest proof: `scripts/test_vfs_guest.py` (not
 CI-wired yet; STATUS candidate).
 

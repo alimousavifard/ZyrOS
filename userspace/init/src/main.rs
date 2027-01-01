@@ -40,11 +40,13 @@ use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 
 use zyros_abi::sdk::{self, Error};
 use zyros_abi::{
-    DATA_VA, EAGAIN, EBUSY, ECHILD, EEXIST, EINVAL, EISDIR, ENOENT, ENOMEM, ENOSPC, ENOTDIR,
-    ENOTEMPTY, EPERM, EPIPE, INIT_BOOT_FLAG_DEMO, NODE_OP_AGENT, NODE_OP_DEVICE, NODE_OP_HEALTH,
-    NODE_OP_STATUS, POWER_REBOOT, POWER_SHUTDOWN, SVC_CONTROL_RESTART, SVC_CONTROL_START,
-    SVC_CONTROL_STOP, VFS_OP_DELETE, VFS_OP_GET, VFS_OP_GET_BIG, VFS_OP_LIST, VFS_OP_MKDIR,
-    VFS_OP_PUT, VFS_OP_PUT_BIG, VFS_OP_RENAME, VFS_OP_RMDIR, VFS_OP_STAT,
+    DATA_VA, EACCES, EAGAIN, EBUSY, ECHILD, EEXIST, EINVAL, EISDIR, ENOENT, ENOMEM, ENOSPC,
+    ENOTDIR, ENOTEMPTY, EPERM, EPIPE, INIT_BOOT_FLAG_DEMO, NODE_OP_AGENT, NODE_OP_DEVICE,
+    NODE_OP_HEALTH, NODE_OP_STATUS, POWER_REBOOT, POWER_SHUTDOWN, SVC_CONTROL_RESTART,
+    SVC_CONTROL_START, SVC_CONTROL_STOP, USER_OP_CHECK, USER_OP_CHMOD, USER_OP_CHOWN,
+    USER_OP_CREATE, USER_OP_DISABLE, USER_OP_LIST, USER_OP_META, USER_OP_READ_AS, USER_OP_WRITE_AS,
+    VFS_OP_DELETE, VFS_OP_GET, VFS_OP_GET_BIG, VFS_OP_LIST, VFS_OP_MKDIR, VFS_OP_PUT,
+    VFS_OP_PUT_BIG, VFS_OP_RENAME, VFS_OP_RMDIR, VFS_OP_STAT,
 };
 
 /// Operator reply texts, byte-exact with the blob's
@@ -96,6 +98,18 @@ const REPLY_FS_NOT_DIR: &[u8] = b"fs: not-dir\n";
 const REPLY_FS_IS_DIR: &[u8] = b"fs: is-dir\n";
 const REPLY_FS_NOT_EMPTY: &[u8] = b"fs: not-empty\n";
 const REPLY_FS_RENAMED: &[u8] = b"fs: renamed\n";
+/// USR-02 (ADR-155) user/owner/mode replies.
+const REPLY_FS_OK: &[u8] = b"fs: ok\n";
+const REPLY_FS_DENIED: &[u8] = b"fs: denied\n";
+const REPLY_USER_DISABLED: &[u8] = b"user: disabled\n";
+const REPLY_USER_EXISTS: &[u8] = b"user: exists\n";
+const REPLY_USER_MISSING: &[u8] = b"user: missing\n";
+const REPLY_USER_DENIED: &[u8] = b"user: denied\n";
+const REPLY_USER_FULL: &[u8] = b"user: full\n";
+const REPLY_USER_REFUSED: &[u8] = b"user: refused\n";
+const REPLY_USER_ERROR: &[u8] = b"user: error\n";
+const REPLY_AS_ALLOWED: &[u8] = b"as: allowed\n";
+const REPLY_AS_DENIED: &[u8] = b"as: denied\n";
 const REPLY_FORMAT_CONFIRM: &[u8] = b"format: type 'format confirm' to erase disk\n";
 const REPLY_FORMAT_DONE: &[u8] = b"format: done\n";
 const REPLY_FORMAT_REFUSED: &[u8] = b"format: refused\n";
@@ -653,6 +667,14 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
             49 => fs_rmdir_command(),
             50 => fs_stat_command(),
             51 => fs_rename_command(),
+            // USR-02 user/owner/mode commands (52..=58).
+            52 => user_create_command(),
+            53 => user_list_command(),
+            54 => user_disable_command(),
+            55 => fs_chmod_command(),
+            56 => fs_chown_command(),
+            57 => as_read_command(),
+            58 => as_write_command(),
             _ => bad(),
         }
     }
@@ -1134,6 +1156,7 @@ fn fs_error_reply(error: Error) {
         Error(ENOTDIR) => reply(REPLY_FS_NOT_DIR),
         Error(EISDIR) => reply(REPLY_FS_IS_DIR),
         Error(ENOTEMPTY) => reply(REPLY_FS_NOT_EMPTY),
+        Error(EACCES) => reply(REPLY_FS_DENIED),
         _ => reply(REPLY_FS_ERROR),
     }
 }
@@ -1195,15 +1218,32 @@ fn fs_stat_command() {
     let (path, len) = line_arg(8, total);
     match sdk::store_fs_vfs(out(), VFS_OP_STAT, &path[..len], &[]) {
         Ok(reply_len) if reply_len <= 16 => {
-            // Buffer holds `kind:size`; prefix the path.
+            // Buffer holds `kind:size`; USR-02 meta adds
+            // `uid:mode` (mode three octal digits).
             let mut stat = [0u8; 16];
             stat[..reply_len].copy_from_slice(&out()[..reply_len]);
-            let mut cursor = push_bytes(0, b"fs: ");
-            cursor = push_bytes(cursor, &path[..len]);
-            cursor = push_bytes(cursor, b" ");
-            cursor = push_bytes(cursor, &stat[..reply_len]);
-            out()[cursor] = b'\n';
-            write_exact(&out()[..cursor + 1]);
+            match sdk::store_users(out(), USER_OP_META, &path[..len], &[]) {
+                Ok(meta_len) if meta_len <= 16 => {
+                    let mut meta = [0u8; 16];
+                    meta[..meta_len].copy_from_slice(&out()[..meta_len]);
+                    let colon = meta[..meta_len]
+                        .iter()
+                        .position(|&byte| byte == b':')
+                        .unwrap_or_else(|| bad());
+                    let mut cursor = push_bytes(0, b"fs: ");
+                    cursor = push_bytes(cursor, &path[..len]);
+                    cursor = push_bytes(cursor, b" ");
+                    cursor = push_bytes(cursor, &stat[..reply_len]);
+                    cursor = push_bytes(cursor, b" uid=");
+                    cursor = push_bytes(cursor, &meta[..colon]);
+                    cursor = push_bytes(cursor, b" mode=");
+                    cursor = push_bytes(cursor, &meta[colon + 1..meta_len]);
+                    out()[cursor] = b'\n';
+                    write_exact(&out()[..cursor + 1]);
+                }
+                Ok(_) => bad(),
+                Err(error) => fs_error_reply(error),
+            }
         }
         Ok(_) => bad(),
         Err(error) => fs_error_reply(error),
@@ -1392,23 +1432,82 @@ fn fs_getbig_command() {
     match result {
         Ok(len) if (1..=3840).contains(&len) => {
             let crc = u32::from_le_bytes(out()[2..6].try_into().unwrap());
-            let chunks = out()[6];
-            let mut cursor = push_bytes(0, b"fs: ");
-            cursor = push_bytes(cursor, &name[..name_len]);
-            cursor = push_bytes(cursor, b" len=");
-            cursor = push_dec(cursor, len as u32);
-            cursor = push_bytes(cursor, b" crc=");
-            for shift in (0..8).rev() {
-                out()[cursor] = hex_digit((crc >> (shift * 4)) as u8 & 15);
-                cursor += 1;
-            }
-            cursor = push_bytes(cursor, b" chunks=");
-            cursor = push_dec(cursor, u32::from(chunks));
-            out()[cursor] = b'\n';
-            write_exact(&out()[..cursor + 1]);
+            big_reply(&name[..name_len], len, crc, out()[6]);
         }
         Ok(_) => bad(),
         Err(error) => fs_error_reply(error),
+    }
+}
+
+/// Shared `fs: <path> len= crc= chunks=` reply.
+fn big_reply(path: &[u8], len: usize, crc: u32, chunks: u8) {
+    let mut cursor = push_bytes(0, b"fs: ");
+    cursor = push_bytes(cursor, path);
+    cursor = push_bytes(cursor, b" len=");
+    cursor = push_dec(cursor, len as u32);
+    cursor = push_bytes(cursor, b" crc=");
+    for shift in (0..8).rev() {
+        out()[cursor] = hex_digit((crc >> (shift * 4)) as u8 & 15);
+        cursor += 1;
+    }
+    cursor = push_bytes(cursor, b" chunks=");
+    cursor = push_dec(cursor, u32::from(chunks));
+    out()[cursor] = b'\n';
+    write_exact(&out()[..cursor + 1]);
+}
+
+/// Paginated whole-entry list shared by `fs ls
+/// <path>` (path given) and `user list` (USR-02, no
+/// path): `[returned][entries]` pages streamed with
+/// the prefix on the first page.
+fn paginated_list(prefix: &[u8], path: Option<&[u8]>) {
+    let mut offset = 0u8;
+    let mut first = true;
+    loop {
+        let result = match path {
+            Some(path) => sdk::store_fs_vfs(out(), VFS_OP_LIST, path, &[offset]),
+            None => sdk::store_users(out(), USER_OP_LIST, &[], &[offset]),
+        };
+        match result {
+            Ok(1) => {
+                if first {
+                    if path.is_some() {
+                        reply(REPLY_FS_EMPTY);
+                    } else {
+                        bad();
+                    }
+                } else {
+                    reply(b"\n");
+                }
+                return;
+            }
+            Ok(page_len) if page_len <= 256 => {
+                let returned = out()[0];
+                if returned == 0 {
+                    bad();
+                }
+                if first {
+                    out().copy_within(1..page_len, prefix.len());
+                    out()[..prefix.len()].copy_from_slice(prefix);
+                    write_exact(&out()[..page_len + prefix.len() - 1]);
+                } else {
+                    out().copy_within(1..page_len, 2);
+                    out()[1] = b' ';
+                    write_exact(&out()[..page_len + 1]);
+                }
+                first = false;
+                offset += returned;
+            }
+            Ok(_) => bad(),
+            Err(error) => {
+                if path.is_some() {
+                    fs_error_reply(error);
+                } else {
+                    user_error_reply(error);
+                }
+                return;
+            }
+        }
     }
 }
 
@@ -1418,45 +1517,8 @@ fn fs_list_command() {
     let total = line_len();
     if total > 5 {
         let (path, len) = line_arg(6, total);
-        let mut offset = 0u8;
-        let mut first = true;
-        loop {
-            match sdk::store_fs_vfs(out(), VFS_OP_LIST, &path[..len], &[offset]) {
-                Ok(1) => {
-                    // Only the count byte: no entries.
-                    if first {
-                        reply(REPLY_FS_EMPTY);
-                    } else {
-                        reply(b"\n");
-                    }
-                    return;
-                }
-                Ok(page_len) if page_len <= 256 => {
-                    let returned = out()[0];
-                    if returned == 0 {
-                        bad();
-                    }
-                    // Shift entries right for the prefix
-                    // (`fs: ` first page, one space after).
-                    if first {
-                        out().copy_within(1..page_len, 4);
-                        out()[..4].copy_from_slice(b"fs: ");
-                        write_exact(&out()[..page_len + 3]);
-                    } else {
-                        out().copy_within(1..page_len, 2);
-                        out()[1] = b' ';
-                        write_exact(&out()[..page_len + 1]);
-                    }
-                    first = false;
-                    offset += returned;
-                }
-                Ok(_) => bad(),
-                Err(error) => {
-                    fs_error_reply(error);
-                    return;
-                }
-            }
-        }
+        paginated_list(b"fs: ", Some(&path[..len]));
+        return;
     }
     match sdk::store_fs_list(out()) {
         Ok(0) => reply(REPLY_FS_EMPTY),
@@ -1496,6 +1558,223 @@ fn fs_delete_command() {
         Ok(0) => reply(REPLY_FS_REMOVED),
         Ok(_) => bad(),
         Err(error) => fs_error_reply(error),
+    }
+}
+
+/// USR-02 errno mapping for the user surface.
+fn user_error_reply(error: Error) {
+    match error {
+        Error(EEXIST) => reply(REPLY_USER_EXISTS),
+        Error(ENOENT) => reply(REPLY_USER_MISSING),
+        Error(EACCES) => reply(REPLY_USER_DENIED),
+        Error(ENOSPC) => reply(REPLY_USER_FULL),
+        Error(EPERM) | Error(EAGAIN) => reply(REPLY_USER_REFUSED),
+        _ => reply(REPLY_USER_ERROR),
+    }
+}
+
+/// USR-02: normalise a chmod/chown/as target to an
+/// absolute path (flat name -> root path).
+fn target_path(target: &[u8]) -> ([u8; 64], usize) {
+    let mut path = [0u8; 64];
+    if target.first() == Some(&b'/') {
+        path[..target.len()].copy_from_slice(target);
+        (path, target.len())
+    } else {
+        path[0] = b'/';
+        path[1..1 + target.len()].copy_from_slice(target);
+        (path, target.len() + 1)
+    }
+}
+
+fn user_create_command() {
+    // "user create <name> [home]".
+    let total = line_len();
+    let mut split = 12usize;
+    while split < total && line()[split] != b' ' {
+        split += 1;
+    }
+    let (name, name_len) = line_arg(12, split);
+    let (home, home_len) = if split < total {
+        line_arg(split + 1, total)
+    } else {
+        ([0u8; 64], 0)
+    };
+    match sdk::store_users(out(), USER_OP_CREATE, &name[..name_len], &home[..home_len]) {
+        Ok(uid) => {
+            let mut cursor = push_bytes(0, b"user: created uid=");
+            cursor = push_dec(cursor, uid as u32);
+            out()[cursor] = b'\n';
+            write_exact(&out()[..cursor + 1]);
+        }
+        Err(error) => user_error_reply(error),
+    }
+}
+
+fn user_list_command() {
+    paginated_list(b"user: ", None);
+}
+
+fn user_disable_command() {
+    let total = line_len();
+    let (name, len) = line_arg(13, total);
+    match sdk::store_users(out(), USER_OP_DISABLE, &name[..len], &[]) {
+        Ok(0) => reply(REPLY_USER_DISABLED),
+        Ok(_) => bad(),
+        Err(error) => user_error_reply(error),
+    }
+}
+
+fn fs_chmod_command() {
+    // "fs chmod <mode> <target>".
+    let total = line_len();
+    let mut mode = 0u16;
+    for &digit in &line()[9..12] {
+        mode = mode * 8 + u16::from(digit - b'0');
+    }
+    let (target, target_len) = line_arg(13, total);
+    if target_basename(&target[..target_len]) == FABRIC_KEY_OBJECT {
+        reply(REPLY_FS_REFUSED);
+        return;
+    }
+    let (path, len) = target_path(&target[..target_len]);
+    match sdk::store_users(out(), USER_OP_CHMOD, &path[..len], &mode.to_le_bytes()) {
+        Ok(0) => reply(REPLY_FS_OK),
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+fn fs_chown_command() {
+    // "fs chown <user> <target>".
+    let total = line_len();
+    let mut split = 9usize;
+    while split < total && line()[split] != b' ' {
+        split += 1;
+    }
+    if split >= total || split == 9 {
+        bad();
+    }
+    let (user, user_len) = line_arg(9, split);
+    let (target, target_len) = line_arg(split + 1, total);
+    if target_basename(&target[..target_len]) == FABRIC_KEY_OBJECT {
+        reply(REPLY_FS_REFUSED);
+        return;
+    }
+    let (path, len) = target_path(&target[..target_len]);
+    match sdk::store_users(out(), USER_OP_CHOWN, &path[..len], &user[..user_len]) {
+        Ok(0) => reply(REPLY_FS_OK),
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+/// Parse `as <user> read|write <target> [text]` (the
+/// kernel already validated the exact shape).
+/// Returns (user, path, text range in the line).
+fn as_parts(write: bool) -> ([u8; 64], usize, [u8; 64], usize, Option<(usize, usize)>) {
+    let total = line_len();
+    let mut split = 3usize;
+    while split < total && line()[split] != b' ' {
+        split += 1;
+    }
+    let (user, user_len) = line_arg(3, split);
+    let start = split + 1 + if write { 6 } else { 5 };
+    if start >= total {
+        bad();
+    }
+    let mut end = start;
+    while end < total && line()[end] != b' ' {
+        end += 1;
+    }
+    let (target, target_len) = line_arg(start, end);
+    let (path, path_len) = target_path(&target[..target_len]);
+    let text = (end < total).then_some((end + 1, total));
+    (user, user_len, path, path_len, text)
+}
+
+fn as_read_command() {
+    let (user, user_len, path, path_len, _) = as_parts(false);
+    if target_basename(&path[..path_len]) == FABRIC_KEY_OBJECT {
+        reply(REPLY_FS_REFUSED);
+        return;
+    }
+    match sdk::store_users(out(), USER_OP_READ_AS, &path[..path_len], &user[..user_len]) {
+        Ok(len) if out()[0] == 0 && len <= 192 => {
+            // Single write when it fits (the common
+            // case), split only for a long path + data.
+            let prefix = 4 + path_len + 1;
+            if prefix + len + 1 <= 256 {
+                out().copy_within(1..1 + len, prefix);
+                out()[..4].copy_from_slice(b"fs: ");
+                out()[4..4 + path_len].copy_from_slice(&path[..path_len]);
+                out()[4 + path_len] = b'=';
+                out()[prefix + len] = b'\n';
+                write_exact(&out()[..prefix + len + 1]);
+            } else {
+                let mut data = [0u8; 192];
+                data[..len].copy_from_slice(&out()[1..1 + len]);
+                let mut cursor = push_bytes(0, b"fs: ");
+                cursor = push_bytes(cursor, &path[..path_len]);
+                cursor = push_bytes(cursor, b"=");
+                write_exact(&out()[..cursor]);
+                out()[..len].copy_from_slice(&data[..len]);
+                out()[len] = b'\n';
+                write_exact(&out()[..len + 1]);
+            }
+        }
+        Ok(len) if out()[0] == 1 && (1..=3840).contains(&len) => {
+            let crc = u32::from_le_bytes(out()[3..7].try_into().unwrap());
+            big_reply(&path[..path_len], len, crc, out()[7]);
+        }
+        Ok(_) => bad(),
+        Err(Error(EACCES)) => reply(REPLY_AS_DENIED),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+fn as_write_command() {
+    let (user, user_len, path, path_len, text) = as_parts(true);
+    if target_basename(&path[..path_len]) == FABRIC_KEY_OBJECT {
+        reply(REPLY_FS_REFUSED);
+        return;
+    }
+    match text {
+        // Check form: allow/deny only, nothing written.
+        None => {
+            let mut payload = [0u8; 17];
+            payload[0] = 1;
+            payload[1..1 + user_len].copy_from_slice(&user[..user_len]);
+            match sdk::store_users(
+                out(),
+                USER_OP_CHECK,
+                &path[..path_len],
+                &payload[..1 + user_len],
+            ) {
+                Ok(1) => reply(REPLY_AS_ALLOWED),
+                Ok(0) => reply(REPLY_AS_DENIED),
+                Ok(_) => bad(),
+                Err(error) => fs_error_reply(error),
+            }
+        }
+        Some((start, end)) => {
+            let mut payload = [0u8; 256];
+            payload[0] = user_len as u8;
+            payload[1..1 + user_len].copy_from_slice(&user[..user_len]);
+            payload[1 + user_len..1 + user_len + (end - start)]
+                .copy_from_slice(&line()[start..end]);
+            match sdk::store_users(
+                out(),
+                USER_OP_WRITE_AS,
+                &path[..path_len],
+                &payload[..1 + user_len + (end - start)],
+            ) {
+                Ok(len) if len == end - start => reply(REPLY_FS_STORED),
+                Ok(_) => bad(),
+                Err(Error(EACCES)) => reply(REPLY_AS_DENIED),
+                Err(error) => fs_error_reply(error),
+            }
+        }
     }
 }
 

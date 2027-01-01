@@ -12,7 +12,9 @@
 //! (`STORE_INSTALL_FORMAT` store op), STO-17 appends v0.22
 //! (`STORE_GPT_REPAIR` store op), STO-19 appends v0.23
 //! (multi-sector object store ops), VFS-01 appends v0.24
-//! (`STORE_FS_VFS` directory/path store op), and AD-09 adds the typed
+//! (`STORE_FS_VFS` directory/path store op), USR-02
+//! appends v0.25 (`STORE_USERS` user/owner/mode store
+//! op), and AD-09 adds the typed
 //! userspace SDK behind the `sdk` feature; the kernel
 //! builds without it and sees only the numbers.
 mod numbers;
@@ -63,7 +65,7 @@ mod tests {
             (0, 1, 2)
         );
         // AD-09 freeze pins: version, entry ABI, window.
-        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 24));
+        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 25));
         assert_eq!(
             (
                 NODE_LINE_BYTES,
@@ -94,6 +96,9 @@ mod tests {
         assert_eq!((STORE_FS_PUT_BIG, STORE_FS_GET_BIG), (9, 10));
         // VFS-01 append pins: path store op + errnos.
         assert_eq!(STORE_FS_VFS, 11);
+        // USR-02 append pins: users store op + EACCES.
+        assert_eq!(STORE_USERS, 12);
+        assert_eq!(EACCES, 13);
         assert_eq!((EEXIST, ENOTDIR, EISDIR, ENOTEMPTY), (17, 20, 21, 39));
         assert_eq!(BIG_OBJECT_MAX_BYTES, 3840);
         assert_eq!(

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.24. VFS-01 appends
+//! Append-only user/kernel ABI v0.25. USR-02 appends
+//! the `STORE_USERS` store op; VFS-01 appends
 //! the `STORE_FS_VFS` store op; STO-19 appends
 //! the `STORE_GPT_REPAIR` store op; STO-07 appends
 //! the `STORE_INSTALL_FORMAT` store op; STO-01 appends
@@ -33,7 +34,7 @@
 #[allow(dead_code)]
 pub const ABI_VERSION_MAJOR: u64 = 0;
 #[allow(dead_code)]
-pub const ABI_VERSION_MINOR: u64 = 24;
+pub const ABI_VERSION_MINOR: u64 = 25;
 /// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
 /// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
 /// publishes magic at `DATA_VA` and pid at
@@ -194,6 +195,66 @@ pub const STORE_FS_GET_BIG: u64 = 10;
 /// `-ENOSPC` capacity, `-EAGAIN` quota, `-EIO`
 /// torn big chain/device failure.
 pub const STORE_FS_VFS: u64 = 11;
+/// USR-02 (ADR-155): users and file owner/mode over
+/// the named-object store, init-only. Identity is
+/// operator-selected, never authenticated: no
+/// password exists in this contract. Buffer is
+/// `[subop u8][arg_len u8][arg][payload]`; arg is a
+/// user name (create/disable), an absolute path
+/// (chmod/chown/check/read-as/write-as/meta, root
+/// `/` allowed except write-as), or empty (list).
+/// Subops: 1 create (payload optional home path,
+/// empty = `/home/<name>` provisioned with `/home`
+/// when missing; returns the new uid), 2 list
+/// (payload `[offset]`, buffer gets
+/// `[returned][uid:name:home:enabled|disabled]`
+/// entries joined by spaces, whole entries only),
+/// 3 disable (created users only; built-ins refuse
+/// `-EACCES`), 4 chmod (payload mode u16 LE,
+/// 0..=0o777), 5 chown (payload owner user name,
+/// must be enabled), 6 check (payload
+/// `[access u8: 0 read, 1 write][user name]`;
+/// returns 1 allow / 0 deny, `-ENOENT` unknown
+/// user/path), 7 read-as (payload user name; buffer
+/// gets `[0][data]` for a small file or
+/// `[1][total_len u16][total_crc u32][chunks u8]`
+/// for the big object, returns its length; denied
+/// is `-EACCES`), 8 write-as (payload
+/// `[name_len u8][user name][data]`; mode bits are
+/// enforced in the same append, a new file is owned
+/// by the user mode 644, returns data length), 9
+/// meta (buffer gets `uid:mode` with mode as three
+/// octal digits). Root bypasses mode bits, disabled
+/// users are denied everything, ancestors need
+/// execute. Users are capped at 6 including the
+/// built-in root (0) and operator (1); metadata at
+/// 12 entries; the packed record region may refuse
+/// earlier with `-ENOSPC`. Every mutation is one
+/// whole-record append (v6 user/metadata tables)
+/// flushed before returning. Other refusals mirror
+/// `STORE_FS_VFS`: `-EPERM` non-init/read-only,
+/// `-EINVAL` bad shape, `-EEXIST`, `-ENOENT`,
+/// `-ENOTDIR`, `-EISDIR`, `-EAGAIN` quota, `-EIO`
+/// torn big chain/device failure.
+pub const STORE_USERS: u64 = 12;
+#[allow(dead_code)]
+pub const USER_OP_CREATE: u8 = 1;
+#[allow(dead_code)]
+pub const USER_OP_LIST: u8 = 2;
+#[allow(dead_code)]
+pub const USER_OP_DISABLE: u8 = 3;
+#[allow(dead_code)]
+pub const USER_OP_CHMOD: u8 = 4;
+#[allow(dead_code)]
+pub const USER_OP_CHOWN: u8 = 5;
+#[allow(dead_code)]
+pub const USER_OP_CHECK: u8 = 6;
+#[allow(dead_code)]
+pub const USER_OP_READ_AS: u8 = 7;
+#[allow(dead_code)]
+pub const USER_OP_WRITE_AS: u8 = 8;
+#[allow(dead_code)]
+pub const USER_OP_META: u8 = 9;
 #[allow(dead_code)]
 pub const VFS_OP_MKDIR: u8 = 1;
 #[allow(dead_code)]
@@ -320,6 +381,9 @@ pub const EIO: i64 = 5;
 /// mutation appended nothing; deleting or shrinking
 /// an object makes room.
 pub const ENOSPC: i64 = 28;
+/// USR-02 (ADR-155): mode bits / disabled identity
+/// deny the operator-selected user.
+pub const EACCES: i64 = 13;
 /// VFS-01 (ADR-154) path refusal classes.
 pub const EEXIST: i64 = 17;
 pub const ENOTDIR: i64 = 20;
