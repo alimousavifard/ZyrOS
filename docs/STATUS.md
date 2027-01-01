@@ -1,3 +1,20 @@
+## Directories and paths (VFS-01, ADR-154, candidate)
+
+A v5 record carries a directory table (up to 12
+entries) after the small entries and big descriptor:
+absolute paths up to 63 bytes / 4 components, mkdir,
+rmdir-empty, list (paginated, whole entries), stat,
+same-directory rename, small+big files in
+directories, legacy flat objects in the root, flat
+surface root-scoped. Every mutation is one flushed
+whole-record append; a torn append falls back to the
+previous table. ABI v0.24 `STORE_FS_VFS`, operator
+codes 48-51. Init frame claim 16 -> 17 (rodata grew
+a page), Buddy delta 123/107/91. Acceptance after
+exact-commit CI; guest proof
+`scripts/test_vfs_guest.py` passes locally and its CI
+wiring rides the pending manual workflow package.
+
 ## Guest-proof verification (STO-20, ADR-153, candidate)
 
 Every storage/hardware guest proof now passes locally

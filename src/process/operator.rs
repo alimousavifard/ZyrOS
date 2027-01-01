@@ -120,6 +120,15 @@ pub enum OperatorCommand {
     /// Codes append after RepairGpt.
     FsPutBig,
     FsGetBig,
+    /// VFS-01 (ADR-154): `fs mkdir <path>`,
+    /// `fs rmdir <path>`, `fs stat <path>`,
+    /// `fs mv <from> <to>`; the FS-01/STO-19 commands
+    /// also accept absolute paths. Codes append
+    /// after FsGetBig.
+    FsMkdir,
+    FsRmdir,
+    FsStat,
+    FsRename,
     Unknown,
     Empty,
 }
@@ -183,6 +192,10 @@ impl OperatorCommand {
             Self::RepairGpt => 45,
             Self::FsPutBig => 46,
             Self::FsGetBig => 47,
+            Self::FsMkdir => 48,
+            Self::FsRmdir => 49,
+            Self::FsStat => 50,
+            Self::FsRename => 51,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -239,6 +252,10 @@ impl OperatorCommand {
             Self::RepairGpt => "repair-gpt",
             Self::FsPutBig => "fs-putbig",
             Self::FsGetBig => "fs-getbig",
+            Self::FsMkdir => "fs-mkdir",
+            Self::FsRmdir => "fs-rmdir",
+            Self::FsStat => "fs-stat",
+            Self::FsRename => "fs-mv",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -281,6 +298,56 @@ pub fn object_name_is_valid(name: &[u8]) -> bool {
         })
 }
 
+/// VFS-01 path contract, duplicated from the storage
+/// model so this model stays standalone: absolute,
+/// 2..=63 bytes, at most 4 components, each a valid
+/// object name. The root `/` is a list/stat target
+/// only and is checked separately by callers.
+pub fn vfs_path_is_valid(path: &[u8]) -> bool {
+    if path.len() < 2 || path.len() > 63 || path[0] != b'/' {
+        return false;
+    }
+    let mut depth = 0usize;
+    for component in path[1..].split(|&byte| byte == b'/') {
+        depth += 1;
+        if depth > 4 || !object_name_is_valid(component) {
+            return false;
+        }
+    }
+    true
+}
+
+/// A name or absolute path argument (FS-01 flat name
+/// or VFS-01 path) for the given command prefix.
+pub fn fs_target_arg<'a>(line: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    fs_name_arg(line, prefix).or_else(|| fs_path_arg(line, prefix))
+}
+
+/// The path of an `fs mkdir|rmdir|stat <path>` line.
+pub fn fs_path_arg<'a>(line: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    let path = line.strip_prefix(prefix)?;
+    vfs_path_is_valid(path).then_some(path)
+}
+
+/// The (from, to) paths of an `fs mv <from> <to>`
+/// line: both absolute paths in the same directory
+/// (the kernel re-checks; shape only here).
+pub fn fs_rename_parts(line: &[u8]) -> Option<(&[u8], &[u8])> {
+    let rest = line.strip_prefix(b"fs mv ".as_slice())?;
+    let split = rest.iter().position(|&byte| byte == b' ')?;
+    let (from, to) = (&rest[..split], &rest[split + 1..]);
+    if !vfs_path_is_valid(from) || !vfs_path_is_valid(to) {
+        return None;
+    }
+    fn parent(path: &[u8]) -> &[u8] {
+        match path.iter().rposition(|&byte| byte == b'/') {
+            Some(0) | None => &b"/"[..],
+            Some(at) => &path[..at],
+        }
+    }
+    (parent(from) == parent(to)).then_some((from, to))
+}
+
 /// The (name, text) of an `fs put <name> <text>` line:
 /// exact shape, valid name, text 1..=192 printable
 /// ASCII with no leading/trailing space (inner spaces
@@ -289,7 +356,7 @@ pub fn fs_put_parts(line: &[u8]) -> Option<(&[u8], &[u8])> {
     let rest = line.strip_prefix(b"fs put ".as_slice())?;
     let split = rest.iter().position(|&byte| byte == b' ')?;
     let (name, text) = (&rest[..split], &rest[split + 1..]);
-    if !object_name_is_valid(name)
+    if !(object_name_is_valid(name) || vfs_path_is_valid(name))
         || text.is_empty()
         || text.len() > 192
         || !text.iter().all(|&byte| (0x20..=0x7e).contains(&byte))
@@ -314,7 +381,7 @@ pub fn fs_putbig_parts(line: &[u8]) -> Option<(&[u8], usize)> {
     let rest = line.strip_prefix(b"fs putbig ".as_slice())?;
     let split = rest.iter().position(|&byte| byte == b' ')?;
     let (name, digits) = (&rest[..split], &rest[split + 1..]);
-    if !object_name_is_valid(name)
+    if !(object_name_is_valid(name) || vfs_path_is_valid(name))
         || digits.is_empty()
         || digits.len() > 4
         || !digits.iter().all(|byte| byte.is_ascii_digit())
@@ -524,10 +591,19 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         _ if repair_suffix(trimmed).is_some() => OperatorCommand::RepairGpt,
         _ if note_text(trimmed).is_some() => OperatorCommand::WriteNote,
         _ if fs_putbig_parts(trimmed).is_some() => OperatorCommand::FsPutBig,
-        _ if fs_name_arg(trimmed, b"fs getbig ").is_some() => OperatorCommand::FsGetBig,
+        _ if fs_target_arg(trimmed, b"fs getbig ").is_some() => OperatorCommand::FsGetBig,
+        _ if fs_path_arg(trimmed, b"fs mkdir ").is_some() => OperatorCommand::FsMkdir,
+        _ if fs_path_arg(trimmed, b"fs rmdir ").is_some() => OperatorCommand::FsRmdir,
+        _ if fs_path_arg(trimmed, b"fs stat ").is_some() || trimmed == b"fs stat /" => {
+            OperatorCommand::FsStat
+        }
+        _ if fs_rename_parts(trimmed).is_some() => OperatorCommand::FsRename,
+        _ if fs_path_arg(trimmed, b"fs ls ").is_some() || trimmed == b"fs ls /" => {
+            OperatorCommand::FsList
+        }
         _ if fs_put_parts(trimmed).is_some() => OperatorCommand::FsPut,
-        _ if fs_name_arg(trimmed, b"fs get ").is_some() => OperatorCommand::FsGet,
-        _ if fs_name_arg(trimmed, b"fs rm ").is_some() => OperatorCommand::FsDelete,
+        _ if fs_target_arg(trimmed, b"fs get ").is_some() => OperatorCommand::FsGet,
+        _ if fs_target_arg(trimmed, b"fs rm ").is_some() => OperatorCommand::FsDelete,
         _ => OperatorCommand::Unknown,
     }
 }

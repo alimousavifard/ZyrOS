@@ -34,7 +34,9 @@ sites/classes; STO-17/ADR-150 adds io-owner/io-block/
 io-wake plus gpt-repair-step/bounds sites, +5 sites,
 +2 storage classes; STO-19/ADR-152 adds io-owner/
 io-block plus store-big-alloc sites, +3 sites,
-+1 storage class), so adding a failure site forces a deliberate classification review instead of
++1 storage class; VFS-01/ADR-154 adds one
+store-big-alloc site on the path putbig, +1 site,
+same class count), so adding a failure site forces a deliberate classification review instead of
 silently growing an unclassified halt. The Rust host
 tests pin the same representative classes against the
 real implementation.
@@ -88,7 +90,7 @@ def literal_fail_sites():
 class AuditTests(unittest.TestCase):
     def test_audit_table_counts(self):
         sites = literal_fail_sites()
-        self.assertEqual(len(sites), 750)
+        self.assertEqual(len(sites), 751)
         self.assertEqual(len({cls for _, cls in sites}), 149)
         self.assertEqual(
             Counter(domain_of(cls) for _, cls in sites),
@@ -96,7 +98,7 @@ class AuditTests(unittest.TestCase):
                 "kernel-invariant": 556,
                 "resource": 104,
                 "device": 57,
-                "storage": 17,
+                "storage": 18,
                 "process": 12,
                 "service": 4,
             }))

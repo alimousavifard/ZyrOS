@@ -278,6 +278,15 @@ pub(super) enum AppendKind {
     /// commits it as a healthy mount, not an append
     /// over last-good.
     Format,
+    /// VFS-01: directory/path mutation; completion
+    /// logs the subop name and path, answers
+    /// `result_len` (put data length, else 0).
+    Vfs {
+        subop: u8,
+        path: [u8; crate::storage::VFS_PATH_MAX_BYTES],
+        path_len: usize,
+        result_len: usize,
+    },
 }
 
 /// One record append in flight (write, then flush,
@@ -1014,6 +1023,30 @@ pub(super) fn service(context: &mut UnifiedContext) {
                     0
                 }
                 AppendKind::FsPutBig { data_len, .. } => data_len as u64,
+                AppendKind::Vfs {
+                    subop,
+                    path,
+                    path_len,
+                    result_len,
+                } => {
+                    serial::write_str("[RT-VFS] op=");
+                    serial::write_str(match subop {
+                        1 => "mkdir",
+                        2 => "rmdir",
+                        5 => "rename",
+                        6 => "put",
+                        8 => "delete",
+                        _ => "vfs",
+                    });
+                    serial::write_str(" result=ok seq=");
+                    serial::write_dec_u64(context.store.record.seq);
+                    serial::write_str(" path=");
+                    serial::write_str(core::str::from_utf8(&path[..path_len]).unwrap_or("?"));
+                    serial::write_str(" entries=");
+                    serial::write_dec_u64(context.store.record.vfs_entry_count() as u64);
+                    serial::write_str(" flushed=1\r\n");
+                    result_len as u64
+                }
                 AppendKind::FsDelete { name, name_len } => {
                     serial::write_str("[RT-STORE-FS] op=delete result=ok seq=");
                     serial::write_dec_u64(context.store.record.seq);

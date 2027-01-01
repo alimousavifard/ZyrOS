@@ -16,6 +16,377 @@ fn log_fs_refused(op: &str, class: &str, errno: i64, mount: Option<&str>) {
     serial::write_dec_u64(errno as u64);
     serial::write_str("\r\n");
 }
+/// VFS-01: FsError class/errno mapping shared by the
+/// flat and path surfaces.
+fn fs_error_class(error: crate::storage::FsError) -> (&'static str, i64) {
+    use crate::storage::FsError;
+    match error {
+        FsError::ReadOnly => ("read-only", EPERM),
+        FsError::InvalidName | FsError::InvalidData => ("invalid", EINVAL),
+        FsError::Full | FsError::SequenceExhausted => ("full", ENOSPC),
+        FsError::NotFound => ("missing", ENOENT),
+        FsError::Exists => ("exists", EEXIST),
+        FsError::NotDir => ("not-dir", ENOTDIR),
+        FsError::IsDir => ("is-dir", EISDIR),
+        FsError::NotEmpty => ("not-empty", ENOTEMPTY),
+    }
+}
+
+fn vfs_op_name(subop: u8) -> &'static str {
+    match subop {
+        1 => "mkdir",
+        2 => "rmdir",
+        3 => "list",
+        4 => "stat",
+        5 => "rename",
+        6 => "put",
+        7 => "get",
+        8 => "delete",
+        9 => "putbig",
+        10 => "getbig",
+        _ => "vfs",
+    }
+}
+
+fn log_vfs_refused(subop: u8, class: &str, errno: i64) {
+    serial::write_str("[RT-VFS] op=");
+    serial::write_str(vfs_op_name(subop));
+    serial::write_str(" result=refused class=");
+    serial::write_str(class);
+    serial::write_str(" errno=");
+    serial::write_dec_u64(errno as u64);
+    serial::write_str("\r\n");
+}
+
+/// VFS-01 (ADR-154): STORE_FS_VFS dispatch. Init-only
+/// is enforced by the caller (pid 1 store gate);
+/// shape, buffer, path, model class, quota, then
+/// device, mirroring the flat fs refusal order.
+/// Quota refusals log class=quota-storage with
+/// -EAGAIN. Mutations append one v5 record and flush before
+/// returning (putbig: chunks, flush, header, flush,
+/// readback); list/stat/get serve last-good.
+#[inline(never)]
+fn handle_store_vfs(
+    context: &mut UnifiedContext,
+    id: u64,
+    slot: usize,
+    root: u64,
+    mut frame: UserFrame,
+) {
+    let input_len = frame.rdx;
+    if !(3..=NODE_LINE_BYTES as u64).contains(&input_len)
+        || !node_buffer_valid(context, root, frame.rsi)
+    {
+        frame.rax = (-EINVAL) as u64;
+        resume(context, id, slot, frame);
+        return;
+    }
+    let Some(input) = copyin256(context, root, frame.rsi, input_len) else {
+        frame.rax = (-EFAULT) as u64;
+        resume(context, id, slot, frame);
+        return;
+    };
+    let subop = input[0];
+    let path_len = usize::from(input[1]);
+    let total = input_len as usize;
+    if !(1..=10).contains(&subop)
+        || path_len == 0
+        || path_len > crate::storage::VFS_PATH_MAX_BYTES
+        || 2 + path_len > total
+    {
+        log_vfs_refused(subop, "invalid", EINVAL);
+        frame.rax = (-EINVAL) as u64;
+        resume(context, id, slot, frame);
+        return;
+    }
+    let mut path = [0u8; crate::storage::VFS_PATH_MAX_BYTES];
+    path[..path_len].copy_from_slice(&input[2..2 + path_len]);
+    let path = &path[..path_len];
+    let payload = &input[2 + path_len..total];
+    let root_path = path == b"/";
+    if !root_path && !crate::storage::vfs_path_is_valid(path) {
+        log_vfs_refused(subop, "invalid", EINVAL);
+        frame.rax = (-EINVAL) as u64;
+        resume(context, id, slot, frame);
+        return;
+    }
+    // Payload shape per subop.
+    let shape_ok = match subop {
+        1 | 2 | 4 | 7 | 8 | 10 => payload.is_empty(),
+        3 => payload.len() <= 1,
+        5 => crate::storage::vfs_path_is_valid(payload),
+        6 => payload.len() <= crate::storage::OBJECT_DATA_MAX_BYTES,
+        9 => payload.len() == 2,
+        _ => false,
+    };
+    if !shape_ok || (root_path && !matches!(subop, 3 | 4)) {
+        log_vfs_refused(subop, "invalid", EINVAL);
+        frame.rax = (-EINVAL) as u64;
+        resume(context, id, slot, frame);
+        return;
+    }
+    let tick = exceptions::userpreempt::tick_cell();
+    match subop {
+        // Read-only subops serve the mounted last-good.
+        3 | 4 | 7 | 10 => {
+            if !context.quotas.admit_storage_read(tick) {
+                // Logged as class=quota-storage.
+                log_vfs_refused(subop, "quota-storage", EAGAIN);
+                frame.rax = (-EAGAIN) as u64;
+                resume(context, id, slot, frame);
+                return;
+            }
+            context.store.reads += 1;
+            let record = &context.store.record;
+            let mut out = [0u8; NODE_LINE_BYTES];
+            let mut out_len = 0usize;
+            let result: Result<usize, i64> = (|| {
+                match subop {
+                    4 => {
+                        let stat = record.vfs_stat(path).ok_or(ENOENT)?;
+                        let kind = stat.kind.as_str().as_bytes();
+                        out[..kind.len()].copy_from_slice(kind);
+                        out_len = kind.len();
+                        out[out_len] = b':';
+                        out_len += 1;
+                        out_len += write_dec(&mut out[out_len..], stat.size);
+                        Ok(out_len)
+                    }
+                    3 => {
+                        if record.vfs_stat(path).map(|stat| stat.kind)
+                            != Some(crate::storage::VfsKind::Dir)
+                        {
+                            return Err(if record.vfs_stat(path).is_some() {
+                                ENOTDIR
+                            } else {
+                                ENOENT
+                            });
+                        }
+                        // Paginated: payload[0] is the
+                        // child offset; output is
+                        // [returned_count][entries], whole
+                        // entries only, never truncated.
+                        let offset = payload.first().copied().unwrap_or(0) as usize;
+                        out_len = 1;
+                        let mut returned = 0usize;
+                        for index in offset..record.vfs_child_count(path) {
+                            let (kind, name, size) =
+                                record.vfs_child_at(path, index).expect("counted");
+                            let entry_len = name.len() + 1 + kind.as_str().len() + 1 + 4;
+                            if out_len + entry_len + usize::from(returned > 0) > NODE_LINE_BYTES {
+                                break;
+                            }
+                            if returned > 0 {
+                                out[out_len] = b' ';
+                                out_len += 1;
+                            }
+                            out[out_len..out_len + name.len()].copy_from_slice(name);
+                            out_len += name.len();
+                            out[out_len] = b':';
+                            out_len += 1;
+                            let kind = kind.as_str().as_bytes();
+                            out[out_len..out_len + kind.len()].copy_from_slice(kind);
+                            out_len += kind.len();
+                            out[out_len] = b':';
+                            out_len += 1;
+                            out_len += write_dec(&mut out[out_len..], size);
+                            returned += 1;
+                        }
+                        out[0] = returned as u8;
+                        Ok(out_len)
+                    }
+                    7 => {
+                        match record.vfs_stat(path) {
+                            None => return Err(ENOENT),
+                            Some(stat) if stat.kind == crate::storage::VfsKind::Dir => {
+                                return Err(EISDIR)
+                            }
+                            _ => {}
+                        }
+                        let data = record
+                            .object_get(crate::storage::vfs_basename(path))
+                            .ok_or(EIO)?;
+                        out[..data.len()].copy_from_slice(data);
+                        Ok(data.len())
+                    }
+                    _ => {
+                        // getbig
+                        match record.vfs_stat(path) {
+                            None => return Err(ENOENT),
+                            Some(stat) if stat.kind == crate::storage::VfsKind::Dir => {
+                                return Err(EISDIR)
+                            }
+                            _ => {}
+                        }
+                        let big = record
+                            .big_object()
+                            .filter(|big| big.name_bytes() == crate::storage::vfs_basename(path))
+                            .ok_or(ENOENT)?;
+                        if !install_workspace().big_cache.validates(&big) {
+                            return Err(EIO);
+                        }
+                        out[..2].copy_from_slice(&(big.total_len as u16).to_le_bytes());
+                        out[2..6].copy_from_slice(&big.total_crc.to_le_bytes());
+                        out[6] = big.chunk_count as u8;
+                        Ok(big.total_len)
+                    }
+                }
+            })();
+            match result {
+                Ok(len) => {
+                    let copy_len = if subop == 10 { 7 } else { len };
+                    copyout(context, root, frame.rsi, &out[..copy_len]);
+                    serial::write_str("[RT-VFS] op=");
+                    serial::write_str(vfs_op_name(subop));
+                    serial::write_str(" result=ok seq=");
+                    serial::write_dec_u64(context.store.record.seq);
+                    serial::write_str(" path=");
+                    serial::write_str(core::str::from_utf8(path).unwrap_or("?"));
+                    serial::write_str(" len=");
+                    serial::write_dec_u64(len as u64);
+                    serial::write_str("\r\n");
+                    frame.rax = len as u64;
+                }
+                Err(errno) => {
+                    log_vfs_refused(
+                        subop,
+                        match errno {
+                            ENOENT => "missing",
+                            ENOTDIR => "not-dir",
+                            EISDIR => "is-dir",
+                            _ => "corrupt",
+                        },
+                        errno,
+                    );
+                    frame.rax = (-errno) as u64;
+                }
+            }
+            resume(context, id, slot, frame);
+        }
+        // putbig: span allocation, then the STO-19
+        // chunk/header ordering via io::start_big.
+        9 => {
+            let total_len = usize::from(u16::from_le_bytes([payload[0], payload[1]]));
+            let chunks = total_len.div_ceil(crate::storage::CHUNK_DATA_BYTES);
+            let start = if total_len == 0 || total_len > crate::storage::BIG_OBJECT_MAX_BYTES {
+                None
+            } else {
+                context.store.alloc_span(1 + chunks)
+            };
+            let outcome = match start {
+                Some(start) => context.store.vfs_put_big_record(path, total_len, start),
+                None if total_len == 0 || total_len > crate::storage::BIG_OBJECT_MAX_BYTES => {
+                    Err(crate::storage::FsError::InvalidData)
+                }
+                None => Err(crate::storage::FsError::Full),
+            };
+            let record = match outcome {
+                Ok(record) => record,
+                Err(error) => {
+                    let (class, errno) = fs_error_class(error);
+                    log_vfs_refused(subop, class, errno);
+                    frame.rax = (-errno) as u64;
+                    resume(context, id, slot, frame);
+                    return;
+                }
+            };
+            if !context.quotas.admit_storage_write(tick, total_len as u64) {
+                // Logged as class=quota-storage.
+                log_vfs_refused(subop, "quota-storage", EAGAIN);
+                frame.rax = (-EAGAIN) as u64;
+                resume(context, id, slot, frame);
+                return;
+            }
+            let start = start.expect("allocated");
+            if context.store.prepare_append(1 + chunks) != Some(start) {
+                fail("store-big-alloc", start as u64);
+            }
+            let base = crate::storage::vfs_basename(path);
+            let mut name = [0u8; crate::storage::OBJECT_NAME_MAX_BYTES];
+            name[..base.len()].copy_from_slice(base);
+            let append = io::PendingAppend {
+                record,
+                kind: io::AppendKind::FsPutBig {
+                    name,
+                    name_len: base.len(),
+                    data_len: total_len,
+                },
+            };
+            if let Some(errno) = io::start_big(context, id, frame, append, start) {
+                frame.rax = (-errno) as u64;
+                resume(context, id, slot, frame);
+            }
+        }
+        // Single-append mutations.
+        _ => {
+            let outcome = match subop {
+                1 => context.store.vfs_mkdir_record(path),
+                2 => context.store.vfs_rmdir_record(path),
+                5 => context.store.vfs_rename_record(path, payload),
+                6 => context.store.vfs_put_record(path, payload),
+                _ => context.store.vfs_delete_record(path),
+            };
+            let record = match outcome {
+                Ok(record) => record,
+                Err(error) => {
+                    let (class, errno) = fs_error_class(error);
+                    log_vfs_refused(subop, class, errno);
+                    frame.rax = (-errno) as u64;
+                    resume(context, id, slot, frame);
+                    return;
+                }
+            };
+            let charge = if subop == 6 {
+                payload.len() as u64
+            } else {
+                path_len as u64
+            };
+            if !context.quotas.admit_storage_write(tick, charge) {
+                log_vfs_refused(subop, "quota-storage", EAGAIN);
+                frame.rax = (-EAGAIN) as u64;
+                resume(context, id, slot, frame);
+                return;
+            }
+            let mut stored_path = [0u8; crate::storage::VFS_PATH_MAX_BYTES];
+            stored_path[..path_len].copy_from_slice(path);
+            let append = io::PendingAppend {
+                record,
+                kind: io::AppendKind::Vfs {
+                    subop,
+                    path: stored_path,
+                    path_len,
+                    result_len: if subop == 6 { payload.len() } else { 0 },
+                },
+            };
+            if let Some(errno) = io::start(context, id, frame, Some(append)) {
+                frame.rax = (-errno) as u64;
+                resume(context, id, slot, frame);
+            }
+        }
+    }
+}
+
+/// Decimal digits of `value` into `out`; returns the
+/// digit count. Values are bounded (sizes <= 3840).
+fn write_dec(out: &mut [u8], value: usize) -> usize {
+    let mut digits = [0u8; 10];
+    let mut count = 0usize;
+    let mut rest = value;
+    loop {
+        digits[count] = b'0' + (rest % 10) as u8;
+        count += 1;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    for index in 0..count {
+        out[index] = digits[count - 1 - index];
+    }
+    count
+}
+
 fn resume(context: &mut UnifiedContext, id: u64, slot: usize, frame: UserFrame) {
     context.user_frames[slot] = frame;
     if context.table.syscall_resume(id).is_err() {
@@ -1104,6 +1475,9 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     resume(context, id, slot, frame);
                 }
                 return;
+            } else if op == STORE_FS_VFS {
+                handle_store_vfs(context, id, slot, root, frame);
+                return;
             } else if matches!(
                 op,
                 STORE_FS_PUT
@@ -1212,16 +1586,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                             Err(error) => {
                                 // FIX-02/FS-01 classed refusal:
                                 // nothing appended, node up.
-                                let (class, errno) = match error {
-                                    crate::storage::FsError::ReadOnly => ("read-only", EPERM),
-                                    crate::storage::FsError::InvalidName
-                                    | crate::storage::FsError::InvalidData => ("invalid", EINVAL),
-                                    crate::storage::FsError::Full => ("full", ENOSPC),
-                                    crate::storage::FsError::SequenceExhausted => {
-                                        ("exhausted", ENOSPC)
-                                    }
-                                    crate::storage::FsError::NotFound => ("missing", ENOENT),
-                                };
+                                let (class, errno) = fs_error_class(error);
                                 let mount = (error == crate::storage::FsError::ReadOnly)
                                     .then_some(context.store.mount_state.as_str());
                                 log_fs_refused(op_name, class, errno, mount);
@@ -1299,16 +1664,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                         let record = match outcome {
                             Ok(record) => record,
                             Err(error) => {
-                                let (class, errno) = match error {
-                                    crate::storage::FsError::ReadOnly => ("read-only", EPERM),
-                                    crate::storage::FsError::InvalidName
-                                    | crate::storage::FsError::InvalidData => ("invalid", EINVAL),
-                                    crate::storage::FsError::Full => ("full", ENOSPC),
-                                    crate::storage::FsError::SequenceExhausted => {
-                                        ("exhausted", ENOSPC)
-                                    }
-                                    crate::storage::FsError::NotFound => ("missing", ENOENT),
-                                };
+                                let (class, errno) = fs_error_class(error);
                                 let mount = (error == crate::storage::FsError::ReadOnly)
                                     .then_some(context.store.mount_state.as_str());
                                 log_fs_refused(op_name, class, errno, mount);

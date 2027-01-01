@@ -551,13 +551,13 @@ pub const STACK_FRAMES_PER_WORKER: u64 = 4;
 pub const TABLE_FRAMES: u64 = 5;
 /// Init frames retained (USR-01, ADR-116): cloned
 /// root + PDPT + PD + PT + the Rust init ELF's 7
-/// segment pages (text 5, rodata 1, data/bss 1) + the
+/// segment pages (text 5, rodata 2, data/bss 1) + the
 /// data page (magic/pid/boot-flags slots) + 4 stack
 /// pages (guard is a non-present marker). The blob
 /// needed 10; the compiled program's proportional
-/// claim is 16, still inside the 24-frame per-process
+/// claim is 17, still inside the 24-frame per-process
 /// quota the loader enforces on it at boot.
-pub const INIT_FRAMES: u64 = 16;
+pub const INIT_FRAMES: u64 = 17;
 /// Baseline NV-07 DMA frames retained: order-2 virtqueue + bounce frame
 /// (the storage model's `DMA_FRAMES`, duplicated so this
 /// model stays standalone).
@@ -570,22 +570,22 @@ pub const NET_DMA_FRAMES: u64 = 16;
 /// Validation Buddy frame delta of the whole runtime
 /// construction with the NIC present: arena, worker stacks,
 /// tables, init, the NV-07 DMA frames and the NW-02 net DMA
-/// frames (122 since STO-19 grew init text to 5 pages).
+/// frames (123 since VFS-01 grew init rodata to 2 pages).
 pub const BUDDY_DELTA_FRAMES: u64 = ARENA_FRAMES
     + WORKERS * STACK_FRAMES_PER_WORKER
     + TABLE_FRAMES
     + INIT_FRAMES
     + DMA_FRAMES
     + NET_DMA_FRAMES;
-/// Validation Buddy delta with the NIC absent (106):
+/// Validation Buddy delta with the NIC absent (107):
 /// no net frames are claimed.
 pub const BUDDY_DELTA_ABSENT_FRAMES: u64 = BUDDY_DELTA_FRAMES - NET_DMA_FRAMES;
 /// Operational Buddy delta with the NIC present: no worker
 /// stacks are claimed; the arena, retained stack
-/// window tables, init and device DMA frames remain (106).
+/// window tables, init and device DMA frames remain (107).
 pub const OPERATIONAL_BUDDY_DELTA_FRAMES: u64 =
     BUDDY_DELTA_FRAMES - WORKERS * STACK_FRAMES_PER_WORKER;
-/// Operational Buddy delta with the NIC absent (90).
+/// Operational Buddy delta with the NIC absent (91).
 pub const OPERATIONAL_BUDDY_DELTA_ABSENT_FRAMES: u64 =
     OPERATIONAL_BUDDY_DELTA_FRAMES - NET_DMA_FRAMES;
 /// Only the audited block queue geometries may contribute to
@@ -1553,7 +1553,7 @@ mod tests {
         assert_eq!(BUDDY_DELTA_FRAMES, 64 + 16 + 5 + 16 + 5 + 16);
         assert_eq!(BUDDY_DELTA_FRAMES, 122);
         assert_eq!(BUDDY_DELTA_ABSENT_FRAMES, 106);
-        assert_eq!(INIT_FRAMES, 16);
+        assert_eq!(INIT_FRAMES, 17);
         assert_eq!(INIT_PID, 1);
         assert_eq!(GUARD_PAGES, 5);
         assert_eq!(OPERATIONAL_WORKERS, 0);
