@@ -78,6 +78,35 @@ pub fn getpid() -> u64 {
     unsafe { raw_syscall(SYS_GETPID, 0, 0, 0) }
 }
 
+/// USR-03 (ADR-157): this process's uid (init and
+/// legacy services are root, 0; a child inherits its
+/// parent's uid unless init spawned it with
+/// [`spawn_as`]).
+pub fn getuid() -> u64 {
+    // SAFETY: no arguments, no pointers.
+    unsafe { raw_syscall(SYS_GETUID, 0, 0, 0) }
+}
+
+/// USR-03: root-only audited uid transition. A
+/// non-root caller is `-EPERM` with its uid
+/// unchanged; the target must be an enabled user
+/// (`-ENOENT` unknown, `-EACCES` disabled). Identity
+/// is operator-selected, never authenticated.
+pub fn setuid(uid: u64) -> Result<u64, Error> {
+    // SAFETY: plain integer argument.
+    Error::decode(unsafe { raw_syscall(SYS_SETUID, uid, 0, 0) })
+}
+
+/// USR-03: spawn embedded image `image` with grant
+/// mask `grants` under enabled user `uid`.
+/// Init/root-only and unsupervised; refusals mirror
+/// [`spawn`] plus `-ENOENT`/`-EACCES` for an
+/// unknown/disabled uid. Returns the child pid.
+pub fn spawn_as(image: u64, grants: u64, uid: u64) -> Result<u64, Error> {
+    // SAFETY: plain integer arguments.
+    Error::decode(unsafe { raw_syscall(SYS_SPAWN_AS, image, grants, uid) })
+}
+
 /// Write `bytes` (1..=IPC_MSG_BYTES) to the console
 /// service. The slice must live in a writable NX leaf:
 /// syscall copy-in rejects rodata, so copy constants

@@ -165,6 +165,12 @@ pub enum OperatorCommand {
     ShellSu,
     ShellHistory,
     ShellExit,
+    /// USR-03 (ADR-157): `spawn-as <user>` starts the
+    /// uid-probe image under that user's uid (init/
+    /// root only; identity operator-selected, never
+    /// authenticated) and reports its exit status.
+    /// Code appends after ShellExit.
+    SpawnAs,
     Unknown,
     Empty,
 }
@@ -254,6 +260,7 @@ impl OperatorCommand {
             Self::ShellSu => 71,
             Self::ShellHistory => 72,
             Self::ShellExit => 73,
+            Self::SpawnAs => 74,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -336,6 +343,7 @@ impl OperatorCommand {
             Self::ShellSu => "sh-su",
             Self::ShellHistory => "sh-history",
             Self::ShellExit => "sh-exit",
+            Self::SpawnAs => "spawn-as",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -875,6 +883,7 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         _ if shell_mv_parts(trimmed).is_some() => OperatorCommand::ShellMv,
         _ if shell_path_arg(trimmed, b"stat ").is_some() => OperatorCommand::ShellStat,
         _ if user_name_arg(trimmed, b"su ").is_some() => OperatorCommand::ShellSu,
+        _ if user_name_arg(trimmed, b"spawn-as ").is_some() => OperatorCommand::SpawnAs,
         _ if fs_put_parts(trimmed).is_some() => OperatorCommand::FsPut,
         _ if fs_target_arg(trimmed, b"fs get ").is_some() => OperatorCommand::FsGet,
         _ if fs_target_arg(trimmed, b"fs rm ").is_some() => OperatorCommand::FsDelete,

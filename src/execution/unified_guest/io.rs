@@ -200,9 +200,9 @@ fn contain_io_failure(context: &mut UnifiedContext, class: &str, errno: i64) {
         serial::write_str(" state=running class=stop-next\r\n");
         context.user_frames[0].rax = 0;
     } else {
-        context.user_frames[0].rax = (-errno) as u64;
+        context.user_frames[io_owner_slot(&op)].rax = (-errno) as u64;
     }
-    let id = context.table.workers() + 1;
+    let id = context.table.workers() + 1 + io_owner_slot(&op) as u64;
     if context.table.complete_io(id).is_err() {
         fail("io-wake", id);
     }
@@ -305,6 +305,29 @@ pub(super) enum AppendKind {
 pub(super) struct PendingAppend {
     pub record: Record,
     pub kind: AppendKind,
+    /// USR-03: user slot of the process io-blocked on
+    /// this append (0 = init). Store writes are no
+    /// longer init-only, so completion/containment
+    /// wake the owner, never assume init.
+    pub owner: u8,
+}
+
+/// USR-03: user slot io-blocked on the in-flight
+/// operation, if any (kill guard in the syscall
+/// layer: an io owner cannot be terminated).
+pub(super) fn io_busy_owner(context: &UnifiedContext) -> Option<usize> {
+    context.io.as_ref().map(io_owner_slot)
+}
+
+/// USR-03: user slot io-blocked on `op` (0 = init
+/// for the administrative/power operations).
+fn io_owner_slot(op: &Operation) -> usize {
+    match op {
+        Operation::Writing(append)
+        | Operation::Flushing(append)
+        | Operation::BigPut { append, .. } => usize::from(append.owner),
+        _ => 0,
+    }
 }
 
 pub(super) enum Operation {
@@ -617,7 +640,13 @@ pub(super) fn start_big(
     append: PendingAppend,
     start_slot: usize,
 ) -> Option<i64> {
-    if id != context.table.workers() + 1 || context.io.is_some() {
+    // USR-03: one outstanding append; a second
+    // writer is classed -EAGAIN, never a halt.
+    if context.io.is_some() {
+        return Some(EAGAIN);
+    }
+    let owner = (id - context.table.workers() - 1) as usize;
+    if owner >= 8 || context.slot_pid[owner] == 0 || usize::from(append.owner) != owner {
         fail("io-owner", id);
     }
     stage_big_chunk(&append, 0);
@@ -651,7 +680,7 @@ pub(super) fn start_big(
         return Some(EIO);
     }
     context.io_tracker.begin(IoClass::StoreWrite, now());
-    context.user_frames[0] = frame;
+    context.user_frames[owner] = frame;
     context.io = Some(Operation::BigPut {
         append,
         start_slot: start_slot as u16,
@@ -713,18 +742,31 @@ pub(super) fn start_format(
     None
 }
 
-/// Start one init storage operation. Returns `Some(errno)`
+/// Start one storage operation (USR-03: the owner
+/// may be any process for an append; the stop-flush
+/// `None` form stays init's). Returns `Some(errno)`
 /// when the submit itself was refused and contained
-/// (REC-01): the caller answers init immediately with
-/// `-errno` and init never blocks. `None` means the
-/// operation is in flight and init is io-blocked.
+/// (REC-01) or another append is already in flight
+/// (`-EAGAIN`): the caller answers the owner
+/// immediately and it never blocks. `None` means the
+/// operation is in flight and the owner is io-blocked.
 pub(super) fn start(
     context: &mut UnifiedContext,
     id: u64,
     frame: UserFrame,
     append: Option<PendingAppend>,
 ) -> Option<i64> {
-    if id != context.table.workers() + 1 || context.io.is_some() {
+    if context.io.is_some() {
+        return Some(EAGAIN);
+    }
+    let owner = (id - context.table.workers() - 1) as usize;
+    if owner >= 8
+        || context.slot_pid[owner] == 0
+        || append
+            .as_ref()
+            .is_some_and(|append| usize::from(append.owner) != owner)
+        || (append.is_none() && owner != 0)
+    {
         fail("io-owner", id);
     }
     let op = if let Some(append) = append {
@@ -781,7 +823,7 @@ pub(super) fn start(
             // init io-blocked for exactly one service
             // pass so the wake accounting stays exact.
             context.io_tracker.begin(IoClass::StoreStopFlush, now());
-            context.user_frames[0] = frame;
+            context.user_frames[owner] = frame;
             context.io = Some(Operation::Stopping);
             if context.table.block_io(id).is_err() {
                 fail("io-block", id);
@@ -792,7 +834,7 @@ pub(super) fn start(
         context.io_tracker.begin(IoClass::StoreStopFlush, now());
         Operation::Stopping
     };
-    context.user_frames[0] = frame;
+    context.user_frames[owner] = frame;
     context.io = Some(op);
     if context.table.block_io(id).is_err() {
         fail("io-block", id);
@@ -902,6 +944,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
         Ok(true) => {}
     }
     let mut count_flush = true;
+    let owner = context.io.as_ref().map_or(0, io_owner_slot);
     let outcome = match context.io.take().expect("pending I/O") {
         Operation::Erasing { record, slot } => {
             context.io_tracker.complete(now());
@@ -943,6 +986,7 @@ pub(super) fn service(context: &mut UnifiedContext) {
             let append = PendingAppend {
                 record,
                 kind: AppendKind::Format,
+                owner: 0,
             };
             if !submit_op(
                 context,
@@ -1574,8 +1618,8 @@ pub(super) fn service(context: &mut UnifiedContext) {
     if count_flush {
         context.store.flushes += 1;
     }
-    context.user_frames[0].rax = outcome;
-    let id = context.table.workers() + 1;
+    context.user_frames[owner].rax = outcome;
+    let id = context.table.workers() + 1 + owner as u64;
     if context.table.complete_io(id).is_err() {
         fail("io-wake", id);
     }

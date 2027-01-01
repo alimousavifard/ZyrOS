@@ -12,6 +12,20 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- Process uid (USR-03, ADR-157): every process
+  descriptor carries a uid (init/services root,
+  children inherit, init/root-only `spawn-as
+  <user>`, audited root `setuid`, non-root refused);
+  store/VFS syscalls enforce the caller uid against
+  owner/mode in the kernel, `fabric.key` root-only,
+  administrative ops init/root-only (identity
+  operator-selected, no authentication). ABI v0.26
+  (`getuid`/`setuid`/`spawn_as`), operator code 74,
+  uid-probe image 14. Guest proof
+  `scripts/test_uid_guest.py` passes locally;
+  STATUS candidate until exact-commit CI and the
+  manual workflow package.
+
 - Interactive shell (SHL-01, ADR-156): operator
   shell session in init over the VFS-01 tree with
   prompt (user/cwd), pwd/cd/ls/cat/echo>file/mkdir/

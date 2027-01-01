@@ -78,13 +78,43 @@ virtio, AHCI and NVMe; GPT, ESP and reserved
 partitions are never written. Older kernels class
 v6 unsupported and never overwrite it.
 
+## Process uid (USR-03)
+
+Every process descriptor carries a uid: init and
+legacy/supervised services are root (0), children
+inherit their parent's uid, and only init/root may
+fix another enabled user's uid at spawn
+(`spawn-as <user>`, operator code 74, runs the
+uid-probe image under that uid). The uid is
+immutable for the process lifetime except a root
+`setuid` transition, audited as `[RT-UID]`; a
+non-root `setuid` is refused `-EPERM` and root
+dropping uid has no way back. Store/VFS syscalls
+enforce the caller uid in the kernel: read/stat/
+list/meta need read access, existing-file writes
+need write access, create/delete/rename/mkdir/
+rmdir need write+execute on the parent, new paths
+are owned by the caller (644/755), listings hide
+unreadable children, and the reserved `fabric.key`
+is root-only for every op whatever its owner/mode.
+Root bypasses mode bits; a disabled or unknown
+caller uid is denied everything. Note/format/
+install-format/GPT-repair and user create/disable/
+chmod/chown stay init/root-only, and check/read-as/
+write-as may name only the caller unless root, so
+no process can borrow another identity through
+`as`. Identity is still operator-selected, never
+authenticated: no password, secret or login.
+
 ## ABI
 
-ABI v0.25 `STORE_USERS` (12), init-only, errno
+ABI v0.26 (USR-02 `STORE_USERS` 12; USR-03
+`getuid` 21, `setuid` 22, `spawn_as` 23), errno
 `EACCES`; see `docs/ABI_SDK.md` and the numbers
 module for the buffer contract. List pages by user
 offset with whole `uid:name:home:state` entries,
 never truncated.
 
-Guest proof: `scripts/test_users_guest.py` (not
-CI-wired yet; STATUS candidate).
+Guest proofs: `scripts/test_users_guest.py` and
+`scripts/test_uid_guest.py` (not CI-wired yet;
+STATUS candidate).

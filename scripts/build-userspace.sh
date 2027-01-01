@@ -27,4 +27,4 @@ RUSTFLAGS="-C relocation-model=static -C code-model=small -C no-redzone=yes" \
   --target x86_64-unknown-none
 
 echo
-echo "Userspace built: zyros-hello, zyros-oksvc, zyros-netsvc, zyros-init (userspace/target/x86_64-unknown-none/release/)"
+echo "Userspace built: zyros-hello, zyros-oksvc, zyros-netsvc, zyros-uidprobe, zyros-init (userspace/target/x86_64-unknown-none/release/)"

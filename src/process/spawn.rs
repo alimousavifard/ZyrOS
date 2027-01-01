@@ -7,6 +7,11 @@
 //! path (`crate::process::...`) are unchanged.
 use super::*;
 
+/// USR-03 (ADR-157) root uid: init and every legacy/
+/// supervised service run as root, so their store
+/// access bypasses mode bits exactly as before.
+pub const ROOT_UID: u16 = 0;
+
 /// NV-02 spawn/wait/reap process-table model (ADR-087). Pure and
 /// allocation-free: slots are reused after reap, pids are monotonic
 /// and never reused within a boot, a terminal child stays a zombie
@@ -36,6 +41,13 @@ pub struct SpawnEntry {
     /// NV-03 channel grant mask granted at spawn (init holds
     /// INIT_GRANTS). The only channel authority a process has.
     pub grants: u64,
+    /// USR-03 (ADR-157): the process uid, fixed at
+    /// spawn (inherited from the parent, or chosen by
+    /// init/root `spawn_as`) and immutable for the
+    /// process lifetime except a root `setuid`
+    /// transition, which the guest audits. Store/VFS
+    /// syscalls enforce this uid against owner/mode.
+    pub uid: u16,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +58,8 @@ pub enum SpawnError {
     Illegal,
     InvalidGrant,
     ReceiverBusy,
+    /// USR-03: `setuid` by a non-root process.
+    Perm,
 }
 
 /// FIX-03 (ADR-108) transactional spawn claim accounting.
@@ -131,6 +145,7 @@ impl SpawnTable {
             status: 0,
             killed: false,
             grants: INIT_GRANTS,
+            uid: ROOT_UID,
         });
         Self {
             entries,
@@ -168,6 +183,36 @@ impl SpawnTable {
         self.entry(pid).map_or(0, |entry| entry.grants)
     }
 
+    /// USR-03: the uid of a live/zombie process, or
+    /// `None` when no such process exists. Callers
+    /// that must fail closed treat `None` as denied,
+    /// never as root.
+    pub fn uid_of(&self, pid: u64) -> Option<u16> {
+        self.entry(pid).map(|entry| entry.uid)
+    }
+
+    /// USR-03: root-only uid transition for `pid`.
+    /// Returns `(old, new)` for the guest audit record.
+    /// A non-root process is refused `Perm` with its
+    /// uid unchanged (even to itself: the only
+    /// transition is root dropping to another uid, and
+    /// there is no way back). Whether the target uid
+    /// names an enabled user is the store layer's
+    /// check, done by the guest before this call.
+    pub fn setuid(&mut self, pid: u64, uid: u16) -> Result<(u16, u16), SpawnError> {
+        let slot = self.slot_of(pid).ok_or(SpawnError::NoChild)?;
+        let entry = self.entries[slot].as_mut().ok_or(SpawnError::NoChild)?;
+        if entry.state != SpawnState::Live {
+            return Err(SpawnError::Illegal);
+        }
+        if entry.uid != ROOT_UID {
+            return Err(SpawnError::Perm);
+        }
+        let old = entry.uid;
+        entry.uid = uid;
+        Ok((old, uid))
+    }
+
     pub fn slot_of(&self, pid: u64) -> Option<usize> {
         self.entries
             .iter()
@@ -192,6 +237,7 @@ impl SpawnTable {
                 | IMAGE_NET
                 | IMAGE_HELLO
                 | IMAGE_ELF_QUOTA
+                | IMAGE_UIDPROBE
         ) {
             return Err(SpawnError::NoEnt);
         }
@@ -216,12 +262,30 @@ impl SpawnTable {
 
     /// Insert a constructed child; returns (pid, slot). Slot is the
     /// lowest free slot, so a reaped child's slot is reused by the
-    /// next spawn while pids keep increasing.
+    /// next spawn while pids keep increasing. USR-03:
+    /// the child inherits the parent's uid (root when
+    /// the parent is init or a legacy service, so the
+    /// existing spawn surface is unchanged).
     pub fn commit_spawn(
         &mut self,
         parent: u64,
         image: u64,
         grants: u64,
+    ) -> Result<(u64, usize), SpawnError> {
+        let uid = self.uid_of(parent).unwrap_or(ROOT_UID);
+        self.commit_spawn_as(parent, image, grants, uid)
+    }
+
+    /// USR-03: insert a constructed child under an
+    /// explicit uid (init/root `spawn_as` only; the
+    /// guest enforces the caller and that the uid
+    /// names an enabled user before any frame claim).
+    pub fn commit_spawn_as(
+        &mut self,
+        parent: u64,
+        image: u64,
+        grants: u64,
+        uid: u16,
     ) -> Result<(u64, usize), SpawnError> {
         self.check_spawn(image, grants)?;
         let slot = self
@@ -239,6 +303,7 @@ impl SpawnTable {
             status: 0,
             killed: false,
             grants,
+            uid,
         });
         self.spawned += 1;
         Ok((pid, slot))
