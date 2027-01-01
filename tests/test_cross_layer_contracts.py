@@ -804,7 +804,7 @@ class FsContractTests(unittest.TestCase):
         self.assertEqual(abi["STORE_INSTALL_FORMAT"], 7)
         self.assertEqual(
             (abi["ABI_VERSION_MAJOR"], abi["ABI_VERSION_MINOR"]),
-            (0, 26))
+            (0, 27))
         syscall = read("src/execution/unified_guest/syscall.rs")
         self.assertIn("op == STORE_INSTALL_FORMAT", syscall)
         self.assertIn("check_consent", syscall)
@@ -905,8 +905,7 @@ class FsContractTests(unittest.TestCase):
     def test_users_contract_across_layers(self):
         # USR-02: user/chmod/chown/as lines (52..58),
         # ABI v0.25 STORE_USERS, v6 user/meta tables.
-        # Identity is operator-selected, never
-        # authenticated: no password surface exists.
+        # USR-04 adds password authentication.
         operator = read("src/process/operator.rs")
         for pin in ("Self::UserCreate => 52,", "Self::UserList => 53,",
                     "Self::UserDisable => 54,", "Self::FsChmod => 55,",
@@ -923,8 +922,19 @@ class FsContractTests(unittest.TestCase):
         abi = abi_consts()
         self.assertEqual(abi["STORE_USERS"], 12)
         self.assertEqual(abi["EACCES"], 13)
-        # USR-03: ABI v0.26 process uid numbers.
-        self.assertEqual(abi["ABI_VERSION_MINOR"], 26)
+        # USR-04: ABI v0.27 password subops.
+        self.assertEqual(abi["ABI_VERSION_MINOR"], 27)
+        numbers = read("crates/zyros-abi/src/numbers.rs")
+        for pin in ("pub const USER_OP_PASSWD: u8 = 10;",
+                    "pub const USER_OP_AUTH: u8 = 11;",
+                    "pub const USER_OP_SECRET_NEXT: u8 = 12;"):
+            self.assertIn(pin, numbers)
+        for pin in ("Self::ShellLogin => 75,", "Self::ShellLogout => 76,",
+                    "Self::ShellPasswd => 77,", "Self::SecretLine => 78,"):
+            self.assertIn(pin, operator)
+        for pin in ("USER_OP_PASSWD", "USER_OP_AUTH",
+                    "USER_OP_SECRET_NEXT", "fn sh_secret"):
+            self.assertIn(pin, init)
         self.assertEqual(abi["SYS_GETUID"], 21)
         self.assertEqual(abi["SYS_SETUID"], 22)
         self.assertEqual(abi["SYS_SPAWN_AS"], 23)
@@ -940,7 +950,10 @@ class FsContractTests(unittest.TestCase):
         storage = read("src/storage.rs")
         for name in ("RECORD_VERSION_V6", "USER_TABLE_MARKER",
                      "META_TABLE_MARKER", "fn user_create_record",
-                     "fn write_as_record", "fn access_allowed"):
+                     "fn write_as_record", "fn access_allowed",
+                     "RECORD_VERSION_V7", "PASSWD_TABLE_MARKER",
+                     "fn set_password_record", "fn authenticate",
+                     "fn sha256", "fn password_digest"):
             self.assertIn(name, storage)
 
 

@@ -16,7 +16,8 @@
 //! appends v0.25 (`STORE_USERS` user/owner/mode store
 //! op), USR-03 appends v0.26 (process uid:
 //! `getuid`/`setuid`/`spawn_as` plus caller-uid store
-//! enforcement), and AD-09 adds the typed
+//! enforcement), USR-04 appends v0.27 (`STORE_USERS`
+//! password/auth/secret-line subops), and AD-09 adds the typed
 //! userspace SDK behind the `sdk` feature; the kernel
 //! builds without it and sees only the numbers.
 mod numbers;
@@ -73,7 +74,7 @@ mod tests {
             (0, 1, 2)
         );
         // AD-09 freeze pins: version, entry ABI, window.
-        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 26));
+        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 27));
         assert_eq!(
             (
                 NODE_LINE_BYTES,

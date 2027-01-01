@@ -12,6 +12,17 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- Password authentication and login (USR-04,
+  ADR-158): salted iterated SHA-256 digests in
+  record v7, shell login/logout/passwd, su needs
+  the target password unless root, must-set for
+  legacy users, 3-failure lockout, kernel
+  secret-line mode (no echo/checksum/history).
+  ABI v0.27, operator codes 75-78. Guest proof
+  `scripts/test_login_guest.py` passes locally;
+  STATUS candidate until exact-commit CI and the
+  manual workflow package.
+
 - Process uid (USR-03, ADR-157): every process
   descriptor carries a uid (init/services root,
   children inherit, init/root-only `spawn-as

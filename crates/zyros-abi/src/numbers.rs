@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.26. USR-03 appends
+//! Append-only user/kernel ABI v0.27. USR-04 appends password subops; USR-03 appended
 //! the process-uid syscalls (`getuid`/`setuid`/
 //! `spawn_as`, below) and caller-uid enforcement on
 //! the store ops; USR-02 appends
@@ -37,7 +37,7 @@
 #[allow(dead_code)]
 pub const ABI_VERSION_MAJOR: u64 = 0;
 #[allow(dead_code)]
-pub const ABI_VERSION_MINOR: u64 = 26;
+pub const ABI_VERSION_MINOR: u64 = 27;
 /// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
 /// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
 /// publishes magic at `DATA_VA` and pid at
@@ -199,9 +199,8 @@ pub const STORE_FS_GET_BIG: u64 = 10;
 /// torn big chain/device failure.
 pub const STORE_FS_VFS: u64 = 11;
 /// USR-02 (ADR-155): users and file owner/mode over
-/// the named-object store, init-only. Identity is
-/// operator-selected, never authenticated: no
-/// password exists in this contract. Buffer is
+/// the named-object store, init-only. USR-04 adds
+/// password authentication (subops 10-12 below). Buffer is
 /// `[subop u8][arg_len u8][arg][payload]`; arg is a
 /// user name (create/disable), an absolute path
 /// (chmod/chown/check/read-as/write-as/meta, root
@@ -258,6 +257,27 @@ pub const USER_OP_READ_AS: u8 = 7;
 pub const USER_OP_WRITE_AS: u8 = 8;
 #[allow(dead_code)]
 pub const USER_OP_META: u8 = 9;
+/// USR-04 (ADR-158): set/replace a password digest.
+/// Arg is the user name, payload the plaintext
+/// (4..=64 printable non-space bytes); init/root
+/// only. The kernel salts, hashes (iterated
+/// SHA-256), appends one v7 record and never logs
+/// or returns the plaintext or digest.
+#[allow(dead_code)]
+pub const USER_OP_PASSWD: u8 = 10;
+/// USR-04: verify a password. Arg is the user
+/// name, payload the plaintext; init only.
+/// Returns the uid on success; `-EACCES` wrong or
+/// disabled, `-ENOENT` unknown user, `-EAGAIN`
+/// user has no password yet (must-set).
+#[allow(dead_code)]
+pub const USER_OP_AUTH: u8 = 11;
+/// USR-04: mark the next console line secret:
+/// the kernel suppresses echo and the line
+/// checksum log and delivers it as operator code
+/// 78. Init only, no arg/payload.
+#[allow(dead_code)]
+pub const USER_OP_SECRET_NEXT: u8 = 12;
 #[allow(dead_code)]
 pub const VFS_OP_MKDIR: u8 = 1;
 #[allow(dead_code)]

@@ -171,6 +171,17 @@ pub enum OperatorCommand {
     /// authenticated) and reports its exit status.
     /// Code appends after ShellExit.
     SpawnAs,
+    /// USR-04 (ADR-158): password authentication.
+    /// `login <user>`, `logout` and `passwd <user>`
+    /// are shell-session commands; the password
+    /// itself is the next console line, delivered
+    /// as SecretLine (code 78) with echo and the
+    /// checksum log suppressed by the kernel.
+    /// SecretLine is never parsed from text.
+    ShellLogin,
+    ShellLogout,
+    ShellPasswd,
+    SecretLine,
     Unknown,
     Empty,
 }
@@ -261,6 +272,10 @@ impl OperatorCommand {
             Self::ShellHistory => 72,
             Self::ShellExit => 73,
             Self::SpawnAs => 74,
+            Self::ShellLogin => 75,
+            Self::ShellLogout => 76,
+            Self::ShellPasswd => 77,
+            Self::SecretLine => 78,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -344,6 +359,10 @@ impl OperatorCommand {
             Self::ShellHistory => "sh-history",
             Self::ShellExit => "sh-exit",
             Self::SpawnAs => "spawn-as",
+            Self::ShellLogin => "sh-login",
+            Self::ShellLogout => "sh-logout",
+            Self::ShellPasswd => "sh-passwd",
+            Self::SecretLine => "secret-line",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -826,6 +845,7 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         b"whoami" => OperatorCommand::ShellWhoami,
         b"history" => OperatorCommand::ShellHistory,
         b"exit" => OperatorCommand::ShellExit,
+        b"logout" => OperatorCommand::ShellLogout,
         b"user list" => OperatorCommand::UserList,
         b"device" => OperatorCommand::Device,
         b"agent" => OperatorCommand::Agent,
@@ -884,6 +904,8 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         _ if shell_path_arg(trimmed, b"stat ").is_some() => OperatorCommand::ShellStat,
         _ if user_name_arg(trimmed, b"su ").is_some() => OperatorCommand::ShellSu,
         _ if user_name_arg(trimmed, b"spawn-as ").is_some() => OperatorCommand::SpawnAs,
+        _ if user_name_arg(trimmed, b"login ").is_some() => OperatorCommand::ShellLogin,
+        _ if user_name_arg(trimmed, b"passwd ").is_some() => OperatorCommand::ShellPasswd,
         _ if fs_put_parts(trimmed).is_some() => OperatorCommand::FsPut,
         _ if fs_target_arg(trimmed, b"fs get ").is_some() => OperatorCommand::FsGet,
         _ if fs_target_arg(trimmed, b"fs rm ").is_some() => OperatorCommand::FsDelete,

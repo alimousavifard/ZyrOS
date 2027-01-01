@@ -43,10 +43,10 @@ use zyros_abi::{
     DATA_VA, EACCES, EAGAIN, EBUSY, ECHILD, EEXIST, EINVAL, EISDIR, ENOENT, ENOMEM, ENOSPC,
     ENOTDIR, ENOTEMPTY, EPERM, EPIPE, INIT_BOOT_FLAG_DEMO, NODE_OP_AGENT, NODE_OP_DEVICE,
     NODE_OP_HEALTH, NODE_OP_STATUS, POWER_REBOOT, POWER_SHUTDOWN, SVC_CONTROL_RESTART,
-    SVC_CONTROL_START, SVC_CONTROL_STOP, USER_OP_CHECK, USER_OP_CHMOD, USER_OP_CHOWN,
-    USER_OP_CREATE, USER_OP_DISABLE, USER_OP_LIST, USER_OP_META, USER_OP_READ_AS, USER_OP_WRITE_AS,
-    VFS_OP_DELETE, VFS_OP_GET, VFS_OP_GET_BIG, VFS_OP_LIST, VFS_OP_MKDIR, VFS_OP_PUT,
-    VFS_OP_PUT_BIG, VFS_OP_RENAME, VFS_OP_RMDIR, VFS_OP_STAT,
+    SVC_CONTROL_START, SVC_CONTROL_STOP, USER_OP_AUTH, USER_OP_CHECK, USER_OP_CHMOD, USER_OP_CHOWN,
+    USER_OP_CREATE, USER_OP_DISABLE, USER_OP_LIST, USER_OP_META, USER_OP_PASSWD, USER_OP_READ_AS,
+    USER_OP_SECRET_NEXT, USER_OP_WRITE_AS, VFS_OP_DELETE, VFS_OP_GET, VFS_OP_GET_BIG, VFS_OP_LIST,
+    VFS_OP_MKDIR, VFS_OP_PUT, VFS_OP_PUT_BIG, VFS_OP_RENAME, VFS_OP_RMDIR, VFS_OP_STAT,
 };
 
 /// Operator reply texts, byte-exact with the blob's
@@ -194,6 +194,19 @@ static mut SH_HIST: [[u8; 28]; 8] = [[0; 28]; 8];
 static mut SH_HIST_LEN: [usize; 8] = [0; 8];
 static mut SH_HIST_COUNT: usize = 0;
 static mut SH_HIST_NEXT: usize = 0;
+/// USR-04 (ADR-158) pending password prompt:
+/// kind 0 none, 1 login, 2 su, 3 passwd-new,
+/// 4 passwd-confirm; target user; failed attempts
+/// in this prompt sequence; lockout commands left
+/// after 3 failures; first passwd entry held only
+/// until the confirm line, then zeroed.
+static mut SH_PENDING: u8 = 0;
+static mut SH_PENDING_USER: [u8; 16] = [0; 16];
+static mut SH_PENDING_USER_LEN: usize = 0;
+static mut SH_ATTEMPTS: usize = 0;
+static mut SH_LOCKOUT: usize = 0;
+static mut SH_SECRET: [u8; 64] = [0; 64];
+static mut SH_SECRET_LEN: usize = 0;
 
 fn line() -> &'static mut [u8; 128] {
     // SAFETY: single-threaded ring-3 init; LINE is this
@@ -584,7 +597,7 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
         if !demo && matches!(code, 4 | 5 | 6 | 12 | 14..=28) {
             sync_services(services);
         }
-        if (59..=73).contains(&code) || (sh_active() && code == 1) {
+        if (59..=78).contains(&code) || (sh_active() && code == 1) {
             shell_command(code);
             continue;
         }
@@ -2057,7 +2070,7 @@ fn shell_command(code: u64) {
             unsafe { *addr_of_mut!(SH_ACTIVE) = true };
             sh_set_user(b"operator");
             sh_set_cwd(b"/");
-            reply(b"sh: session (identity operator-selected, no auth)\n");
+            reply(b"sh: session (login/passwd authenticate; su needs password unless root)\n");
         }
         sh_prompt();
         return;
@@ -2066,9 +2079,23 @@ fn shell_command(code: u64) {
         reply(b"sh: not active\n");
         return;
     }
-    sh_history_push();
+    // USR-04: the secret line is never history.
+    if code != 78 {
+        sh_history_push();
+    }
+    // Lockout counts down on ordinary commands.
+    if !matches!(code, 71 | 75 | 78) {
+        // SAFETY: single-threaded init statics.
+        unsafe {
+            if *addr_of_mut!(SH_LOCKOUT) > 0 {
+                *addr_of_mut!(SH_LOCKOUT) -= 1;
+            }
+        }
+    }
     match code {
-        1 => reply(b"sh: pwd cd ls cat echo mkdir rmdir rm mv stat whoami su history help exit\n"),
+        1 => reply(
+            b"sh: pwd cd ls cat echo mkdir rmdir rm mv stat whoami su login logout passwd history help exit\n",
+        ),
         60 => {
             let (cwd, cwd_len) = sh_cwd();
             let cursor = push_bytes(0, &cwd[..cwd_len]);
@@ -2113,13 +2140,226 @@ fn shell_command(code: u64) {
         68 => sh_mv(),
         69 => sh_stat(),
         71 => sh_su(),
+        75 => sh_login(),
+        76 => {
+            sh_clear_pending();
+            sh_set_user(b"operator");
+            sh_set_cwd(b"/");
+            reply(b"sh: logout\n");
+        }
+        77 => sh_passwd(),
+        78 => {
+            // Secret line: handled (and zeroed) by
+            // sh_secret; it prints its own prompt.
+            sh_secret();
+            return;
+        }
         73 => {
+            sh_clear_pending();
             // SAFETY: single-threaded init statics.
-            unsafe { *addr_of_mut!(SH_ACTIVE) = false };
+            unsafe {
+                *addr_of_mut!(SH_ACTIVE) = false;
+                *addr_of_mut!(SH_ATTEMPTS) = 0;
+                *addr_of_mut!(SH_LOCKOUT) = 0;
+            }
             reply(b"sh: exit\n");
             return;
         }
         _ => reply(b"sh: unknown\n"),
+    }
+    sh_prompt();
+}
+
+/// USR-04: clear any pending password prompt and
+/// zero the held first passwd entry.
+fn sh_clear_pending() {
+    // SAFETY: single-threaded init statics.
+    unsafe {
+        *addr_of_mut!(SH_PENDING) = 0;
+        *addr_of_mut!(SH_PENDING_USER_LEN) = 0;
+        *addr_of_mut!(SH_SECRET) = [0; 64];
+        *addr_of_mut!(SH_SECRET_LEN) = 0;
+    }
+}
+
+fn sh_pending() -> (u8, [u8; 16], usize) {
+    // SAFETY: single-threaded init statics.
+    unsafe {
+        (
+            *addr_of_mut!(SH_PENDING),
+            *addr_of_mut!(SH_PENDING_USER),
+            *addr_of_mut!(SH_PENDING_USER_LEN),
+        )
+    }
+}
+
+/// USR-04: arm the kernel secret-line mode and
+/// print the password prompt. The next console
+/// line arrives as code 78, unechoed.
+fn sh_ask_password(kind: u8, name: &[u8], prompt: &[u8]) {
+    // SAFETY: single-threaded init statics.
+    unsafe {
+        *addr_of_mut!(SH_PENDING) = kind;
+        (&mut *addr_of_mut!(SH_PENDING_USER))[..name.len()].copy_from_slice(name);
+        *addr_of_mut!(SH_PENDING_USER_LEN) = name.len();
+    }
+    match sdk::store_users(out(), USER_OP_SECRET_NEXT, &[], &[]) {
+        Ok(_) => reply(prompt),
+        Err(error) => {
+            sh_clear_pending();
+            fs_error_reply(error);
+        }
+    }
+}
+
+/// USR-04 lockout gate: after 3 failed attempts,
+/// login/su refuse for the next 5 shell commands.
+fn sh_locked() -> bool {
+    // SAFETY: single-threaded init statics.
+    unsafe { *addr_of_mut!(SH_LOCKOUT) > 0 }
+}
+
+fn sh_auth_failed() {
+    // SAFETY: single-threaded init statics.
+    let attempts = unsafe {
+        *addr_of_mut!(SH_ATTEMPTS) += 1;
+        *addr_of_mut!(SH_ATTEMPTS)
+    };
+    if attempts >= 3 {
+        // SAFETY: single-threaded init statics.
+        unsafe {
+            *addr_of_mut!(SH_ATTEMPTS) = 0;
+            *addr_of_mut!(SH_LOCKOUT) = 5;
+        }
+        reply(b"sh: locked\n");
+    } else {
+        reply(b"sh: denied\n");
+    }
+}
+
+/// Land the session in `name`'s home when readable.
+fn sh_land(name: &[u8]) {
+    sh_set_user(name);
+    match sh_lookup_user(name) {
+        Some((_, home, home_len, _)) => {
+            let home_ok = matches!(sh_stat_dir(&home[..home_len]), Some(true))
+                && matches!(sh_access(&home[..home_len], false), Some(true));
+            if home_ok {
+                sh_set_cwd(&home[..home_len]);
+            } else {
+                sh_set_cwd(b"/");
+            }
+        }
+        None => sh_set_cwd(b"/"),
+    }
+}
+
+fn sh_login() {
+    let total = line_len();
+    let (name, name_len) = line_arg(6, total);
+    if sh_locked() {
+        reply(b"sh: locked\n");
+        return;
+    }
+    match sh_lookup_user(&name[..name_len]) {
+        None => reply(b"sh: missing\n"),
+        Some((_, _, _, false)) => sh_denied(),
+        Some(_) => sh_ask_password(1, &name[..name_len], b"password: "),
+    }
+}
+
+fn sh_passwd() {
+    let total = line_len();
+    let (name, name_len) = line_arg(7, total);
+    let (user, user_len) = sh_user();
+    // The console operator (and root) may set any
+    // password; a logged-in user only its own.
+    if &user[..user_len] != b"root"
+        && &user[..user_len] != b"operator"
+        && &user[..user_len] != &name[..name_len]
+    {
+        sh_denied();
+        return;
+    }
+    match sh_lookup_user(&name[..name_len]) {
+        None => reply(b"sh: missing\n"),
+        Some((_, _, _, false)) => sh_denied(),
+        Some(_) => sh_ask_password(3, &name[..name_len], b"new password: "),
+    }
+}
+
+/// USR-04: consume the secret line (code 78). The
+/// line buffer is zeroed on every path; the
+/// password is never printed or put in history.
+fn sh_secret() {
+    let (kind, name, name_len) = sh_pending();
+    let total = line_len().min(64);
+    let mut password = [0u8; 64];
+    password[..total].copy_from_slice(&line()[..total]);
+    line().fill(0);
+    if kind == 0 {
+        password.fill(0);
+        reply(b"sh: unknown\n");
+        sh_prompt();
+        return;
+    }
+    match kind {
+        1 | 2 => {
+            let result =
+                sdk::store_users(out(), USER_OP_AUTH, &name[..name_len], &password[..total]);
+            password.fill(0);
+            match result {
+                Ok(_) => {
+                    sh_clear_pending();
+                    // SAFETY: single-threaded init statics.
+                    unsafe { *addr_of_mut!(SH_ATTEMPTS) = 0 };
+                    sh_land(&name[..name_len]);
+                    reply(b"sh: login ok\n");
+                }
+                Err(Error(EAGAIN)) => {
+                    sh_clear_pending();
+                    reply(b"sh: must-set\n");
+                }
+                Err(Error(ENOENT)) => {
+                    sh_clear_pending();
+                    reply(b"sh: missing\n");
+                }
+                Err(_) => {
+                    sh_clear_pending();
+                    sh_auth_failed();
+                }
+            }
+        }
+        3 => {
+            // SAFETY: single-threaded init statics.
+            unsafe {
+                *addr_of_mut!(SH_SECRET) = password;
+                *addr_of_mut!(SH_SECRET_LEN) = total;
+            }
+            password.fill(0);
+            sh_ask_password(4, &name[..name_len], b"confirm password: ");
+            return;
+        }
+        _ => {
+            // Confirm: compare, then set in the kernel.
+            // SAFETY: single-threaded init statics.
+            let (held, held_len) =
+                unsafe { (*addr_of_mut!(SH_SECRET), *addr_of_mut!(SH_SECRET_LEN)) };
+            if held_len != total || held[..held_len] != password[..total] {
+                password.fill(0);
+                sh_clear_pending();
+                reply(b"sh: mismatch\n");
+            } else {
+                let result =
+                    sdk::store_users(out(), USER_OP_PASSWD, &name[..name_len], &password[..total]);
+                password.fill(0);
+                sh_clear_pending();
+                match result {
+                    Ok(_) => reply(b"sh: passwd ok\n"),
+                    Err(error) => fs_error_reply(error),
+                }
+            }
+        }
     }
     sh_prompt();
 }
@@ -2447,22 +2687,20 @@ fn sh_stat() {
 fn sh_su() {
     let total = line_len();
     let (name, name_len) = line_arg(3, total);
+    let (user, user_len) = sh_user();
     match sh_lookup_user(&name[..name_len]) {
         None => reply(b"sh: missing\n"),
         Some((_, _, _, false)) => sh_denied(),
-        Some((_, home, home_len, true)) => {
-            sh_set_user(&name[..name_len]);
-            // Land in the home directory when it
-            // exists and is readable; root's home is
-            // `/`. Identity is operator-selected:
-            // no password is asked or checked.
-            let home_ok = matches!(sh_stat_dir(&home[..home_len]), Some(true))
-                && matches!(sh_access(&home[..home_len], false), Some(true));
-            if home_ok {
-                sh_set_cwd(&home[..home_len]);
-            } else {
-                sh_set_cwd(b"/");
+        Some(_) if &user[..user_len] == b"root" => {
+            // Root su needs no password (USR-04).
+            sh_land(&name[..name_len]);
+        }
+        Some(_) => {
+            if sh_locked() {
+                reply(b"sh: locked\n");
+                return;
             }
+            sh_ask_password(2, &name[..name_len], b"password: ");
         }
     }
 }

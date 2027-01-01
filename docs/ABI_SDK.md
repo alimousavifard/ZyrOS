@@ -1,6 +1,6 @@
 # ZyrOS ABI & SDK (AD-09)
 
-The user/kernel contract is **frozen at ABI v0.26**
+The user/kernel contract is **frozen at ABI v0.27**
 (ADR-107, appended by ADR-112, ADR-113, ADR-115,
 ADR-116, ADR-118, ADR-119, ADR-120, ADR-122, ADR-124,
 ADR-140, ADR-150, ADR-152, ADR-154, ADR-155 and
@@ -49,7 +49,7 @@ Rust init (`userspace/init`) runs entirely on the SDK. The single source of trut
 every ring-3 program compile against the same
 constants, so the two sides cannot drift. The
 `zyros-abi` package version tracks the ABI minor
-(`0.26.0` for ABI v0.26, ADR-126); every append
+(`0.27.0` for ABI v0.27, ADR-126); every append
 bumps the package version and this document
 together.
 
@@ -60,8 +60,8 @@ Four distinct numbers; do not conflate them:
 | Number | Value | Source of truth |
 |---|---|---|
 | Kernel package | `0.4.1` | root `Cargo.toml` |
-| ABI protocol | v0.26 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
-| `zyros-abi` package | `0.26.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
+| ABI protocol | v0.27 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
+| `zyros-abi` package | `0.27.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
 | Entry ABI | v1 | `ENTRY_ABI_VERSION` in `crates/zyros-abi/src/numbers.rs` |
 
 ## Compatibility rules
@@ -276,6 +276,14 @@ create/disable/chmod/chown stay init/root-only;
 check/read-as/write-as may name only the caller
 unless root. Operator surface: `spawn-as <user>`
 (code 74) runs the uid-probe image under that uid.
+
+USR-04 password authentication (ABI v0.27,
+ADR-158): `STORE_USERS` subops 10 passwd
+(init/root, salted iterated SHA-256 digest in
+record v7), 11 auth (init only; uid or
+`-EACCES`/`-ENOENT`/`-EAGAIN` must-set), 12
+secret-next (next console line unechoed, code
+78). Shell `login|logout|passwd` codes 75-77.
 
 ## SDK
 

@@ -118,3 +118,11 @@ never truncated.
 Guest proofs: `scripts/test_users_guest.py` and
 `scripts/test_uid_guest.py` (not CI-wired yet;
 STATUS candidate).
+
+USR-04 (ADR-158) adds passwords: record v7 salted
+iterated SHA-256 digests, shell `login`/`logout`/
+`passwd`, `su` needs the target password unless
+root, legacy users class must-set, 3 failures lock
+login/su for 5 commands. ABI v0.27 (`STORE_USERS`
+subops 10 passwd, 11 auth, 12 secret-next).
+Guest proof: `scripts/test_login_guest.py`.

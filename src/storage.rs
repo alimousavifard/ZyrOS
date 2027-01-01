@@ -150,6 +150,33 @@ pub const USER_TABLE_MARKER: u8 = 0x55;
 pub const MAX_META_ENTRIES: usize = 12;
 /// USR-02 metadata-table marker after the user table.
 pub const META_TABLE_MARKER: u8 = 0x4d;
+/// USR-04 (ADR-158) record version carrying a
+/// password table after the metadata table. Older
+/// kernels class it unsupported (FIX-02) and never
+/// overwrite it, so a downgrade cannot strip or
+/// expose credentials.
+pub const RECORD_VERSION_V7: u32 = 7;
+/// USR-04 password-table marker after the metadata
+/// table.
+pub const PASSWD_TABLE_MARKER: u8 = 0x50;
+/// USR-04 per-user salt length in bytes (64-bit
+/// uniqueness per set; the 404-byte record region
+/// bounds the table, see ADR-158).
+pub const PASSWD_SALT_BYTES: usize = 8;
+/// USR-04 stored digest length: the first 16 bytes
+/// of the iterated SHA-256 (128-bit preimage
+/// bound), so all 6 users can hold a password
+/// beside the user/metadata tables.
+pub const PASSWD_HASH_BYTES: usize = 16;
+/// USR-04 iterated SHA-256 rounds: first round is
+/// SHA256(salt || password), each later round is
+/// SHA256(digest || salt). Bounded so one verify is
+/// a fixed, small kernel cost; raise only with a
+/// format-version bump so old records still verify.
+pub const PASSWD_ITERATIONS: u32 = 4096;
+/// USR-04 password length contract in bytes.
+pub const PASSWD_MIN_BYTES: usize = 4;
+pub const PASSWD_MAX_BYTES: usize = 64;
 /// USR-02 built-in root uid. Root bypasses mode bits
 /// in access checks; it cannot be disabled.
 pub const ROOT_UID: u16 = 0;
@@ -552,6 +579,84 @@ impl Record {
         })
     }
 
+    /// USR-04: byte offset of the password table
+    /// (v7 tail after the metadata table), if present.
+    pub fn passwd_table_offset(&self) -> Option<usize> {
+        let mut cursor = self.meta_table_offset()? + 2;
+        for _ in 0..self.meta_count() {
+            let path_len = usize::from(self.objects[cursor + 4]);
+            cursor += 5 + path_len;
+        }
+        (cursor < self.objects_len && self.objects[cursor] == PASSWD_TABLE_MARKER).then_some(cursor)
+    }
+
+    /// USR-04: number of persisted password entries.
+    pub fn passwd_count(&self) -> usize {
+        self.passwd_table_offset()
+            .map_or(0, |at| usize::from(self.objects[at + 1]))
+    }
+
+    /// USR-04: the `index`-th password entry as
+    /// (uid, salt, digest). Digests never leave the
+    /// kernel: no syscall returns them.
+    pub fn passwd_at(
+        &self,
+        index: usize,
+    ) -> Option<(u16, [u8; PASSWD_SALT_BYTES], [u8; PASSWD_HASH_BYTES])> {
+        let mut cursor = self.passwd_table_offset()? + 2;
+        for entry in 0..self.passwd_count() {
+            let uid = u16::from_le_bytes([self.objects[cursor], self.objects[cursor + 1]]);
+            if entry == index {
+                let mut salt = [0u8; PASSWD_SALT_BYTES];
+                let mut hash = [0u8; PASSWD_HASH_BYTES];
+                salt.copy_from_slice(&self.objects[cursor + 2..cursor + 2 + PASSWD_SALT_BYTES]);
+                hash.copy_from_slice(
+                    &self.objects[cursor + 2 + PASSWD_SALT_BYTES
+                        ..cursor + 2 + PASSWD_SALT_BYTES + PASSWD_HASH_BYTES],
+                );
+                return Some((uid, salt, hash));
+            }
+            cursor += 2 + PASSWD_SALT_BYTES + PASSWD_HASH_BYTES;
+        }
+        None
+    }
+
+    /// USR-04: persisted (salt, digest) for `uid`.
+    pub fn passwd_for(
+        &self,
+        uid: u16,
+    ) -> Option<([u8; PASSWD_SALT_BYTES], [u8; PASSWD_HASH_BYTES])> {
+        (0..self.passwd_count()).find_map(|index| {
+            let (entry_uid, salt, hash) = self.passwd_at(index)?;
+            (entry_uid == uid).then_some((salt, hash))
+        })
+    }
+
+    /// USR-04: verify `password` for `name` against
+    /// the persisted digest, constant-time. A user
+    /// with no digest (every legacy v6 user) classes
+    /// `MustSet`, never a silent pass.
+    pub fn authenticate(&self, name: &[u8], password: &[u8]) -> AuthOutcome {
+        let Some(user) = self.user_by_name(name) else {
+            return AuthOutcome::Missing;
+        };
+        if user.disabled {
+            return AuthOutcome::Disabled;
+        }
+        let Some((salt, hash)) = self.passwd_for(user.uid) else {
+            return AuthOutcome::MustSet;
+        };
+        if !(PASSWD_MIN_BYTES..=PASSWD_MAX_BYTES).contains(&password.len()) {
+            return AuthOutcome::Denied;
+        }
+        let candidate = password_digest(&salt, password);
+        if digest_eq(&candidate, &hash) {
+            AuthOutcome::Ok(user.uid)
+        } else {
+            AuthOutcome::Denied
+        }
+    }
+
     /// USR-02: effective (owner, mode) for an existing
     /// path: the metadata entry, else the legacy
     /// default (root, 644 file / 755 dir). `None` when
@@ -647,6 +752,159 @@ impl Record {
         self.access_allowed(user.uid, path, write)
             .ok_or(FsError::NotFound)
     }
+}
+
+/// USR-04 (ADR-158): bounded SHA-256 (FIPS 180-4),
+/// implemented here because the kernel has no crypto
+/// dependency. Verified against the standard test
+/// vectors in the model tests. Used only for the
+/// iterated password digest below.
+#[inline(never)]
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut state: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (data.len() as u64) * 8;
+    let mut block: [u8; 64];
+    let mut offset = 0usize;
+    loop {
+        let remaining = data.len() - offset;
+        let take = remaining.min(64);
+        block = [0u8; 64];
+        block[..take].copy_from_slice(&data[offset..offset + take]);
+        let last = remaining < 64;
+        if last {
+            block[take] = 0x80;
+            if take >= 56 {
+                compress(&mut state, &block, &K);
+                block = [0u8; 64];
+            }
+            block[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        }
+        compress(&mut state, &block, &K);
+        if last {
+            break;
+        }
+        offset += 64;
+        if offset == data.len() {
+            // Exact block multiple: one padding block.
+            block = [0u8; 64];
+            block[0] = 0x80;
+            block[56..64].copy_from_slice(&bit_len.to_be_bytes());
+            compress(&mut state, &block, &K);
+            break;
+        }
+    }
+    let mut out = [0u8; 32];
+    for (index, word) in state.iter().enumerate() {
+        out[index * 4..index * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+fn compress(state: &mut [u32; 8], block: &[u8; 64], k: &[u32; 64]) {
+    let mut w = [0u32; 64];
+    for index in 0..16 {
+        w[index] = u32::from_be_bytes([
+            block[index * 4],
+            block[index * 4 + 1],
+            block[index * 4 + 2],
+            block[index * 4 + 3],
+        ]);
+    }
+    for index in 16..64 {
+        let s0 =
+            w[index - 15].rotate_right(7) ^ w[index - 15].rotate_right(18) ^ (w[index - 15] >> 3);
+        let s1 =
+            w[index - 2].rotate_right(17) ^ w[index - 2].rotate_right(19) ^ (w[index - 2] >> 10);
+        w[index] = w[index - 16]
+            .wrapping_add(s0)
+            .wrapping_add(w[index - 7])
+            .wrapping_add(s1);
+    }
+    let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h) = (
+        state[0], state[1], state[2], state[3], state[4], state[5], state[6], state[7],
+    );
+    for index in 0..64 {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ ((!e) & g);
+        let temp1 = h
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(k[index])
+            .wrapping_add(w[index]);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let temp2 = s0.wrapping_add(maj);
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(temp1);
+        d = c;
+        c = b;
+        b = a;
+        a = temp1.wrapping_add(temp2);
+    }
+    for (slot, value) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+        *slot = slot.wrapping_add(value);
+    }
+}
+
+/// USR-04: iterated salted password digest. The
+/// plaintext is consumed here and never stored or
+/// logged by any caller.
+#[inline(never)]
+pub fn password_digest(salt: &[u8; PASSWD_SALT_BYTES], password: &[u8]) -> [u8; PASSWD_HASH_BYTES] {
+    let mut input = [0u8; PASSWD_SALT_BYTES + PASSWD_MAX_BYTES];
+    input[..PASSWD_SALT_BYTES].copy_from_slice(salt);
+    input[PASSWD_SALT_BYTES..PASSWD_SALT_BYTES + password.len()].copy_from_slice(password);
+    let mut digest = sha256(&input[..PASSWD_SALT_BYTES + password.len()]);
+    let mut round = [0u8; 32 + PASSWD_SALT_BYTES];
+    for _ in 1..PASSWD_ITERATIONS {
+        round[..32].copy_from_slice(&digest);
+        round[32..].copy_from_slice(salt);
+        digest = sha256(&round);
+    }
+    let mut stored = [0u8; PASSWD_HASH_BYTES];
+    stored.copy_from_slice(&digest[..PASSWD_HASH_BYTES]);
+    stored
+}
+
+/// USR-04: constant-time digest comparison (no
+/// early exit on the first differing byte).
+pub fn digest_eq(a: &[u8; PASSWD_HASH_BYTES], b: &[u8; PASSWD_HASH_BYTES]) -> bool {
+    let mut diff = 0u8;
+    for index in 0..PASSWD_HASH_BYTES {
+        diff |= a[index] ^ b[index];
+    }
+    diff == 0
+}
+
+/// USR-04 authentication outcome, classed for the
+/// shell/operator surface. `MustSet` is the legacy
+/// state: the user exists but no password digest is
+/// persisted yet, so login is refused until the
+/// operator sets one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthOutcome {
+    Ok(u16),
+    Denied,
+    MustSet,
+    Disabled,
+    Missing,
 }
 
 /// USR-02: one user identity. This is operator-selected
@@ -1123,6 +1381,7 @@ fn validate_user_meta_tail(
     names: &[(&[u8], usize)],
     big_name: &[u8],
     table: &[(VfsKind, &[u8])],
+    with_passwd: bool,
 ) -> Option<usize> {
     if cursor + 2 > OBJECT_REGION_BYTES || region[cursor] != USER_TABLE_MARKER {
         return None;
@@ -1224,6 +1483,37 @@ fn validate_user_meta_tail(
             if meta_table[index].0 == meta_table[other].0 {
                 return None;
             }
+        }
+    }
+    if with_passwd {
+        // USR-04: password table, one entry per known
+        // uid at most; a v7 record always carries at
+        // least one digest (the writer only upgrades
+        // on the first set).
+        if cursor + 2 > OBJECT_REGION_BYTES || region[cursor] != PASSWD_TABLE_MARKER {
+            return None;
+        }
+        let entries = usize::from(region[cursor + 1]);
+        if entries == 0 || entries > users {
+            return None;
+        }
+        cursor += 2;
+        let mut seen = [u16::MAX; MAX_USERS];
+        for index in 0..entries {
+            let end = cursor + 2 + PASSWD_SALT_BYTES + PASSWD_HASH_BYTES;
+            if end > OBJECT_REGION_BYTES {
+                return None;
+            }
+            let uid = u16::from_le_bytes([region[cursor], region[cursor + 1]]);
+            if !user_table[..users]
+                .iter()
+                .any(|&(known, _, _, _)| known == uid)
+                || seen.contains(&uid)
+            {
+                return None;
+            }
+            seen[index] = uid;
+            cursor = end;
         }
     }
     Some(cursor)
@@ -1395,13 +1685,14 @@ fn validate_object_region(region: &[u8; OBJECT_REGION_BYTES], version: u32) -> O
                 }
             }
         }
-        if version == RECORD_VERSION_V6 {
+        if version >= RECORD_VERSION_V6 {
             cursor = validate_user_meta_tail(
                 region,
                 cursor,
                 &names[..count],
                 big_name,
                 &table[..entries],
+                version == RECORD_VERSION_V7,
             )?;
         }
     }
@@ -1540,6 +1831,8 @@ pub fn encode_record(record: &Record) -> [u8; SECTOR_BYTES] {
     sector[..8].copy_from_slice(RECORD_MAGIC);
     let version = if record.objects_len == 0 {
         RECORD_VERSION
+    } else if record.passwd_count() > 0 {
+        RECORD_VERSION_V7
     } else if record.has_user_table() {
         RECORD_VERSION_V6
     } else if record.vfs_entry_count() > 0 {
@@ -1591,6 +1884,7 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
         && version != RECORD_VERSION_V4
         && version != RECORD_VERSION_V5
         && version != RECORD_VERSION_V6
+        && version != RECORD_VERSION_V7
         && stored_crc == sector_crc(sector)
     {
         return (SlotClass::Unsupported, None);
@@ -1601,7 +1895,8 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
             && version != RECORD_VERSION_V3
             && version != RECORD_VERSION_V4
             && version != RECORD_VERSION_V5
-            && version != RECORD_VERSION_V6)
+            && version != RECORD_VERSION_V6
+            && version != RECORD_VERSION_V7)
         || stored_crc != sector_crc(sector)
     {
         return (SlotClass::Corrupt, None);
@@ -2136,6 +2431,14 @@ enum TailEdit<'a> {
         owner: u16,
         mode: u16,
     },
+    /// USR-04: replace (or create) one user's
+    /// salted password digest. The plaintext never
+    /// reaches the record.
+    SetPassword {
+        uid: u16,
+        salt: [u8; PASSWD_SALT_BYTES],
+        hash: [u8; PASSWD_HASH_BYTES],
+    },
 }
 
 impl StoreState {
@@ -2663,6 +2966,53 @@ impl StoreState {
         }
         objects[meta_at] = META_TABLE_MARKER;
         objects[meta_at + 1] = metas as u8;
+        // USR-04 password table: mounted digests are
+        // preserved verbatim across every mutation;
+        // the tail edit replaces or adds one entry.
+        // No entries and no edit keeps the v6 form.
+        let replacing = match tail {
+            TailEdit::SetPassword { uid, .. } => Some(uid),
+            _ => None,
+        };
+        if self.record.passwd_count() == 0 && replacing.is_none() {
+            return Some(at);
+        }
+        if at + 2 > OBJECT_REGION_BYTES {
+            return None;
+        }
+        let passwd_at = at;
+        at += 2;
+        let mut entries = 0usize;
+        let emit_passwd = |objects: &mut [u8; OBJECT_REGION_BYTES],
+                           at: &mut usize,
+                           entries: &mut usize,
+                           uid: u16,
+                           salt: &[u8; PASSWD_SALT_BYTES],
+                           hash: &[u8; PASSWD_HASH_BYTES]|
+         -> Option<()> {
+            let end = *at + 2 + PASSWD_SALT_BYTES + PASSWD_HASH_BYTES;
+            if *entries >= MAX_USERS || end > OBJECT_REGION_BYTES {
+                return None;
+            }
+            objects[*at..*at + 2].copy_from_slice(&uid.to_le_bytes());
+            objects[*at + 2..*at + 2 + PASSWD_SALT_BYTES].copy_from_slice(salt);
+            objects[*at + 2 + PASSWD_SALT_BYTES..end].copy_from_slice(hash);
+            *at = end;
+            *entries += 1;
+            Some(())
+        };
+        for index in 0..self.record.passwd_count() {
+            let (uid, salt, hash) = self.record.passwd_at(index)?;
+            if replacing == Some(uid) {
+                continue;
+            }
+            emit_passwd(objects, &mut at, &mut entries, uid, &salt, &hash)?;
+        }
+        if let TailEdit::SetPassword { uid, salt, hash } = tail {
+            emit_passwd(objects, &mut at, &mut entries, uid, &salt, &hash)?;
+        }
+        objects[passwd_at] = PASSWD_TABLE_MARKER;
+        objects[passwd_at + 1] = entries as u8;
         Some(at)
     }
 
@@ -3153,6 +3503,41 @@ impl StoreState {
             return Err(FsError::PermissionDenied);
         }
         self.vfs_table_record(VfsAction::Keep, TailEdit::DisableUser(name))
+    }
+
+    /// USR-04: set (or replace) a user's password
+    /// digest in one append. `salt` is supplied by
+    /// the kernel from its entropy seed; the
+    /// plaintext is hashed here and never persisted.
+    /// Disabled users cannot receive a password.
+    #[inline(never)]
+    pub fn set_password_record(
+        &self,
+        name: &[u8],
+        password: &[u8],
+        salt: [u8; PASSWD_SALT_BYTES],
+    ) -> Result<Record, FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        if !(PASSWD_MIN_BYTES..=PASSWD_MAX_BYTES).contains(&password.len())
+            || !password.iter().all(|&byte| (0x21..=0x7e).contains(&byte))
+        {
+            return Err(FsError::InvalidData);
+        }
+        let user = self.record.user_by_name(name).ok_or(FsError::NotFound)?;
+        if user.disabled {
+            return Err(FsError::PermissionDenied);
+        }
+        let hash = password_digest(&salt, password);
+        self.vfs_table_record(
+            VfsAction::Keep,
+            TailEdit::SetPassword {
+                uid: user.uid,
+                salt,
+                hash,
+            },
+        )
     }
 
     /// USR-02: set the mode of an existing path
@@ -5030,6 +5415,89 @@ mod tests {
         assert_eq!(
             state.vfs_put_record_as(3, b"/home/bob/bsecret", b"x"),
             Err(FsError::PermissionDenied)
+        );
+    }
+
+    #[test]
+    fn usr04_password_auth_torn_and_legacy() {
+        // FIPS 180-4 vectors: "abc" and the empty string.
+        assert_eq!(
+            sha256(b"abc"),
+            [
+                0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae,
+                0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61,
+                0xf2, 0x00, 0x15, 0xad
+            ]
+        );
+        assert_eq!(sha256(b"")[0], 0xe3);
+        assert_eq!(sha256(&[b'a'; 64])[0], 0xff);
+        let mut slots = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        let mut state = StoreState::mount(&scan_slots(&slots));
+        let boot = state.boot_record_with_identity(9).unwrap();
+        slots[state.next_slot] = encode_record(&boot);
+        state.commit_append(boot);
+        let (rec, _) = state.user_create_record(b"alice", None).unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        // Legacy v6 user: no digest, must-set, never pass.
+        assert_eq!(
+            state.record.authenticate(b"alice", b"whatever1"),
+            AuthOutcome::MustSet
+        );
+        assert_eq!(
+            state.record.authenticate(b"ghost", b"whatever1"),
+            AuthOutcome::Missing
+        );
+        let salt = [7u8; PASSWD_SALT_BYTES];
+        assert_eq!(
+            state.set_password_record(b"alice", b"no", salt),
+            Err(FsError::InvalidData)
+        );
+        let rec = state
+            .set_password_record(b"alice", b"correct-horse", salt)
+            .unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        assert_eq!(
+            u32::from_le_bytes(slots[state.next_slot][8..12].try_into().unwrap()),
+            RECORD_VERSION_V7
+        );
+        // Plaintext is nowhere in the sector.
+        assert!(!slots[state.next_slot]
+            .windows(13)
+            .any(|window| window == b"correct-horse"));
+        state.commit_append(rec);
+        assert_eq!(
+            state.record.authenticate(b"alice", b"correct-horse"),
+            AuthOutcome::Ok(2)
+        );
+        assert_eq!(
+            state.record.authenticate(b"alice", b"wrong-horse"),
+            AuthOutcome::Denied
+        );
+        // Reboot: digest persists, other mutations keep it.
+        let rec = state.fs_put_record(b"note1", b"hi").unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        let mounted = StoreState::mount(&scan_slots(&slots));
+        assert_eq!(
+            mounted.record.authenticate(b"alice", b"correct-horse"),
+            AuthOutcome::Ok(2)
+        );
+        // Torn newest set-password: last-good digest wins.
+        let rec = mounted
+            .set_password_record(b"alice", b"rotated-pass", [9u8; PASSWD_SALT_BYTES])
+            .unwrap();
+        let mut torn = slots;
+        torn[mounted.next_slot] = encode_record(&rec);
+        torn[mounted.next_slot][300] ^= 0xff;
+        let recovered = StoreState::mount(&scan_slots(&torn));
+        assert_eq!(
+            recovered.record.authenticate(b"alice", b"correct-horse"),
+            AuthOutcome::Ok(2)
+        );
+        assert_eq!(
+            recovered.record.authenticate(b"alice", b"rotated-pass"),
+            AuthOutcome::Denied
         );
     }
 }

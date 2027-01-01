@@ -638,6 +638,7 @@ pub(in crate::execution) fn run_unified<S: MemoryRegionSource>(
             console_line_len: 0,
             console_lines: 0,
             ack_received: false,
+            secret_next_line: false,
             operator: OperatorState::new(),
             opcmd_ptr: 0,
             contained_events: 0,
