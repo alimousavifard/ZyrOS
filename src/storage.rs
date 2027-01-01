@@ -3625,12 +3625,9 @@ mod tests {
 
         // Delete file + empty dirs drops back cleanly.
         let mut state = mounted;
-        for rec in [state.vfs_delete_record(b"/docs/notes/done").unwrap()] {
-            slots[state.next_slot] = encode_record(&rec);
-            state.commit_append(rec);
-        }
+        let rec = state.vfs_delete_record(b"/docs/notes/done").unwrap();
+        state.commit_append(rec);
         let rec = state.vfs_rmdir_record(b"/docs/notes").unwrap();
-        slots[state.next_slot] = encode_record(&rec);
         state.commit_append(rec);
         assert_eq!(state.record.vfs_stat(b"/docs/notes"), None);
         assert_eq!(state.record.vfs_stat(b"/docs/blob").unwrap().size, 900);
