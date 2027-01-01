@@ -16,8 +16,8 @@ accepted only after exact-commit CI passes; see
   endpoints carry owner uid/gid/mode in the kernel
   (send = write, recv = read, delegation = execute,
   owner/group/other precedence over the grant
-  model; console-out/in 622, channel
-  3 660, channel 2 established by first receiver
+  model; console-out/in 622, channel 3 660,
+  channel 2 established by first receiver
   claim at 770), kernel-stamped sender uid/gid,
   ABI v0.31 `ipc_policy` (set/get/delegate/
   audit-drain), denials audited to the persistent
