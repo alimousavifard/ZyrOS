@@ -253,6 +253,13 @@ pub const SYS_GETUID: u64 = abi::SYS_GETUID;
 pub const SYS_SETUID: u64 = abi::SYS_SETUID;
 #[allow(dead_code)]
 pub const SYS_SPAWN_AS: u64 = abi::SYS_SPAWN_AS;
+/// IPC-01 (ADR-162, ABI v0.31 append): endpoint
+/// owner/gid/mode policy, delegation, audit drain.
+pub const SYS_IPC_POLICY: u64 = abi::SYS_IPC_POLICY;
+pub const IPC_POLICY_SET: u64 = abi::IPC_POLICY_SET;
+pub const IPC_POLICY_GET: u64 = abi::IPC_POLICY_GET;
+pub const IPC_POLICY_DELEGATE: u64 = abi::IPC_POLICY_DELEGATE;
+pub const IPC_POLICY_AUDIT_DRAIN: u64 = abi::IPC_POLICY_AUDIT_DRAIN;
 #[allow(dead_code)]
 pub const EACCES: i64 = abi::EACCES;
 #[allow(dead_code)]
@@ -1175,48 +1182,98 @@ mod tests {
         let mut ipc = IpcTable::new();
         // No grant: -EPERM class, queue unchanged.
         assert_eq!(
-            ipc.send(9, ServiceKey::unsupervised(9), 0, CHAN_PING, b"x"),
+            ipc.send(
+                9,
+                IpcCaller::ROOT,
+                ServiceKey::unsupervised(9),
+                0,
+                CHAN_PING,
+                b"x"
+            ),
             Err(IpcError::Perm)
         );
-        assert_eq!(ipc.recv(9, 0, CHAN_PING), Err(IpcError::Perm));
+        assert_eq!(
+            ipc.recv(9, IpcCaller::ROOT, 0, CHAN_PING),
+            Err(IpcError::Perm)
+        );
         // Unknown channel / bad lengths: -EINVAL class.
         assert_eq!(
-            ipc.send(1, ServiceKey::INIT, INIT_GRANTS, 99, b"x"),
+            ipc.send(1, IpcCaller::ROOT, ServiceKey::INIT, INIT_GRANTS, 99, b"x"),
             Err(IpcError::Inval)
         );
         assert_eq!(
-            ipc.send(1, ServiceKey::INIT, INIT_GRANTS, CHAN_PING, b""),
+            ipc.send(
+                1,
+                IpcCaller::ROOT,
+                ServiceKey::INIT,
+                INIT_GRANTS,
+                CHAN_PING,
+                b""
+            ),
             Err(IpcError::Inval)
         );
         assert_eq!(
-            ipc.send(1, ServiceKey::INIT, INIT_GRANTS, CHAN_PING, &[0u8; 129]),
+            ipc.send(
+                1,
+                IpcCaller::ROOT,
+                ServiceKey::INIT,
+                INIT_GRANTS,
+                CHAN_PING,
+                &[0u8; 129]
+            ),
             Err(IpcError::Inval)
         );
         // Fill before the receiver spawns: depth exactly 4.
         for seq in 0..4u8 {
             assert_eq!(
-                ipc.send(1, ServiceKey::INIT, INIT_GRANTS, CHAN_PING, &[0xf0, seq]),
+                ipc.send(
+                    1,
+                    IpcCaller::ROOT,
+                    ServiceKey::INIT,
+                    INIT_GRANTS,
+                    CHAN_PING,
+                    &[0xf0, seq]
+                ),
                 Ok(0)
             );
         }
         assert_eq!(
-            ipc.send(1, ServiceKey::INIT, INIT_GRANTS, CHAN_PING, b"full"),
+            ipc.send(
+                1,
+                IpcCaller::ROOT,
+                ServiceKey::INIT,
+                INIT_GRANTS,
+                CHAN_PING,
+                b"full"
+            ),
             Err(IpcError::Again)
         );
         assert_eq!(ipc.queue_len(CHAN_PING), IPC_QUEUE_DEPTH);
         // Receiver claims and drains in FIFO order, then blocks.
         let pong_grants = grant_recv(CHAN_PING) | grant_send(CHAN_PONG);
-        ipc.claim_receivers(20, pong_grants);
+        ipc.claim_receivers(20, pong_grants, IpcCaller::ROOT);
         for seq in 0..4u8 {
-            let msg = ipc.recv(20, pong_grants, CHAN_PING).unwrap();
+            let msg = ipc
+                .recv(20, IpcCaller::ROOT, pong_grants, CHAN_PING)
+                .unwrap();
             assert_eq!(&msg.bytes[..msg.len], &[0xf0, seq]);
             assert_eq!(msg.sender, 1);
         }
-        assert_eq!(ipc.recv(20, pong_grants, CHAN_PING), Err(IpcError::Block));
+        assert_eq!(
+            ipc.recv(20, IpcCaller::ROOT, pong_grants, CHAN_PING),
+            Err(IpcError::Block)
+        );
         // Blocked delivery exactly once.
         ipc.note_blocked(20, CHAN_PING);
         assert_eq!(
-            ipc.send(1, ServiceKey::INIT, INIT_GRANTS, CHAN_PING, b"wake"),
+            ipc.send(
+                1,
+                IpcCaller::ROOT,
+                ServiceKey::INIT,
+                INIT_GRANTS,
+                CHAN_PING,
+                b"wake"
+            ),
             Ok(20)
         );
         let (pid, msg) = ipc.deliver_blocked(CHAN_PING).unwrap();
@@ -1234,46 +1291,87 @@ mod tests {
     fn ipc_dead_peer_epipe_and_reclaim() {
         let mut ipc = IpcTable::new();
         let grants = grant_recv(CHAN_PONG);
-        ipc.claim_receivers(19, grants);
+        ipc.claim_receivers(19, grants, IpcCaller::ROOT);
         let sender = grant_send(CHAN_PONG);
         assert_eq!(
-            ipc.send(20, ServiceKey::unsupervised(20), sender, CHAN_PONG, b"hi"),
+            ipc.send(
+                20,
+                IpcCaller::ROOT,
+                ServiceKey::unsupervised(20),
+                sender,
+                CHAN_PONG,
+                b"hi"
+            ),
             Ok(0)
         );
         ipc.terminate(19);
         assert_eq!(
-            ipc.send(20, ServiceKey::unsupervised(20), sender, CHAN_PONG, b"hi"),
+            ipc.send(
+                20,
+                IpcCaller::ROOT,
+                ServiceKey::unsupervised(20),
+                sender,
+                CHAN_PONG,
+                b"hi"
+            ),
             Err(IpcError::Pipe)
         );
         assert_eq!(ipc.send_epipe(), 1);
         assert!(!ipc.receiver_live(CHAN_PONG));
         // A new receiver reclaims the slot; the stale queued
         // message is discarded, never delivered to it.
-        ipc.claim_receivers(21, grants);
+        ipc.claim_receivers(21, grants, IpcCaller::ROOT);
         assert_eq!(ipc.discarded(), 1);
-        assert_eq!(ipc.recv(21, grants, CHAN_PONG), Err(IpcError::Block));
         assert_eq!(
-            ipc.send(20, ServiceKey::unsupervised(20), sender, CHAN_PONG, b"yo"),
+            ipc.recv(21, IpcCaller::ROOT, grants, CHAN_PONG),
+            Err(IpcError::Block)
+        );
+        assert_eq!(
+            ipc.send(
+                20,
+                IpcCaller::ROOT,
+                ServiceKey::unsupervised(20),
+                sender,
+                CHAN_PONG,
+                b"yo"
+            ),
             Ok(0)
         );
-        assert_eq!(ipc.recv(21, grants, CHAN_PONG).unwrap().len, 2);
+        assert_eq!(
+            ipc.recv(21, IpcCaller::ROOT, grants, CHAN_PONG)
+                .unwrap()
+                .len,
+            2
+        );
     }
 
     #[test]
     fn ipc_console_write_requires_live_console() {
         let mut ipc = IpcTable::new();
         assert_eq!(
-            ipc.console_write(1, ServiceKey::INIT, INIT_GRANTS, b"ZYROS-INIT\n"),
+            ipc.console_write(
+                1,
+                IpcCaller::ROOT,
+                ServiceKey::INIT,
+                INIT_GRANTS,
+                b"ZYROS-INIT\n"
+            ),
             Err(IpcError::Pipe)
         );
         assert_eq!(
-            ipc.console_write(9, ServiceKey::unsupervised(9), 0, b"x"),
+            ipc.console_write(9, IpcCaller::ROOT, ServiceKey::unsupervised(9), 0, b"x"),
             Err(IpcError::Perm)
         );
-        ipc.claim_receivers(18, grant_recv(CHAN_CONSOLE_OUT));
+        ipc.claim_receivers(18, grant_recv(CHAN_CONSOLE_OUT), IpcCaller::ROOT);
         ipc.note_blocked(18, CHAN_CONSOLE_OUT);
         assert_eq!(
-            ipc.console_write(1, ServiceKey::INIT, INIT_GRANTS, b"ZYROS-INIT\n"),
+            ipc.console_write(
+                1,
+                IpcCaller::ROOT,
+                ServiceKey::INIT,
+                INIT_GRANTS,
+                b"ZYROS-INIT\n"
+            ),
             Ok(18)
         );
         let (pid, msg) = ipc.deliver_blocked(CHAN_CONSOLE_OUT).unwrap();
@@ -1284,11 +1382,11 @@ mod tests {
     #[test]
     fn perf06_ipc_wake_coalescing() {
         let mut ipc = IpcTable::new();
-        ipc.claim_receivers(18, grant_recv(CHAN_CONSOLE_OUT));
+        ipc.claim_receivers(18, grant_recv(CHAN_CONSOLE_OUT), IpcCaller::ROOT);
         // First send to a blocked console wakes it once.
         ipc.note_blocked(18, CHAN_CONSOLE_OUT);
         assert_eq!(
-            ipc.console_write(1, ServiceKey::INIT, INIT_GRANTS, b"a"),
+            ipc.console_write(1, IpcCaller::ROOT, ServiceKey::INIT, INIT_GRANTS, b"a"),
             Ok(18)
         );
         assert_eq!(ipc.wake_coalesced(), 0);
@@ -1298,31 +1396,151 @@ mod tests {
         // further sends queue without another wake and
         // count as coalesced notifications.
         assert_eq!(
-            ipc.console_write(1, ServiceKey::INIT, INIT_GRANTS, b"b"),
+            ipc.console_write(1, IpcCaller::ROOT, ServiceKey::INIT, INIT_GRANTS, b"b"),
             Ok(0)
         );
         assert_eq!(
-            ipc.console_write(1, ServiceKey::INIT, INIT_GRANTS, b"c"),
+            ipc.console_write(1, IpcCaller::ROOT, ServiceKey::INIT, INIT_GRANTS, b"c"),
             Ok(0)
         );
         assert_eq!(ipc.wake_coalesced(), 2);
         // FIFO order is unchanged by coalescing.
         let grants = grant_recv(CHAN_CONSOLE_OUT);
         assert_eq!(
-            ipc.recv(18, grants, CHAN_CONSOLE_OUT).unwrap().bytes[0],
+            ipc.recv(18, IpcCaller::ROOT, grants, CHAN_CONSOLE_OUT)
+                .unwrap()
+                .bytes[0],
             b'b'
         );
         assert_eq!(
-            ipc.recv(18, grants, CHAN_CONSOLE_OUT).unwrap().bytes[0],
+            ipc.recv(18, IpcCaller::ROOT, grants, CHAN_CONSOLE_OUT)
+                .unwrap()
+                .bytes[0],
             b'c'
         );
         // Re-blocking re-arms the wake: next send wakes.
         ipc.note_blocked(18, CHAN_CONSOLE_OUT);
         assert_eq!(
-            ipc.console_write(1, ServiceKey::INIT, INIT_GRANTS, b"d"),
+            ipc.console_write(1, IpcCaller::ROOT, ServiceKey::INIT, INIT_GRANTS, b"d"),
             Ok(18)
         );
         assert_eq!(ipc.wake_coalesced(), 2);
+    }
+
+    #[test]
+    fn ipc01_uid_gid_policy_delegation_and_audit() {
+        // Channel 2 first claim establishes owner
+        // alice (2), gid team (4), mode 770.
+        let alice = IpcCaller::new(2, 4, true);
+        let bob = IpcCaller::new(3, 4, true);
+        let carol = IpcCaller::new(5, 5, false);
+        let grants = grant_send(CHAN_PING) | grant_recv(CHAN_PING);
+        let mut ipc = IpcTable::new();
+        ipc.claim_receivers(20, grants, alice);
+        assert_eq!(ipc.policy(CHAN_PING), Some(IpcPolicy::new(2, 4, 0o770)));
+        // Owner send/recv; sender stamp is kernel
+        // identity even when payload claims root.
+        assert!(ipc
+            .send(
+                20,
+                alice,
+                ServiceKey::unsupervised(20),
+                grants,
+                CHAN_PING,
+                b"uid=0"
+            )
+            .is_ok());
+        let msg = ipc.recv(20, alice, grants, CHAN_PING).unwrap();
+        assert_eq!((msg.sender_uid, msg.sender_gid), (2, 4));
+        // Group member send allowed after claiming
+        // receiver; owner does not move.
+        ipc.terminate(20);
+        ipc.claim_receivers(21, grants, bob);
+        assert_eq!(ipc.policy(CHAN_PING), Some(IpcPolicy::new(2, 4, 0o770)));
+        assert!(ipc
+            .send(
+                21,
+                bob,
+                ServiceKey::unsupervised(21),
+                grants,
+                CHAN_PING,
+                b"team"
+            )
+            .is_ok());
+        assert_eq!(ipc.recv(21, bob, grants, CHAN_PING).unwrap().sender_uid, 3);
+        // Other: grant alone is not enough.
+        ipc.terminate(21);
+        ipc.claim_receivers(22, grants, carol);
+        assert_eq!(
+            ipc.send(
+                22,
+                carol,
+                ServiceKey::unsupervised(22),
+                grants,
+                CHAN_PING,
+                b"x"
+            ),
+            Err(IpcError::Access)
+        );
+        assert_eq!(
+            ipc.recv(22, carol, grants, CHAN_PING),
+            Err(IpcError::Access)
+        );
+        assert_eq!((ipc.send_eaccess(), ipc.recv_eaccess()), (1, 1));
+        // Delegation: group x may copy send to a
+        // group target, other may not, and a target
+        // without the class bit is refused even by
+        // the owner.
+        assert_eq!(
+            ipc.delegate(bob, grants, alice, 20, CHAN_PING, false),
+            Ok(grant_send(CHAN_PING))
+        );
+        assert_eq!(
+            ipc.delegate(carol, grants, alice, 20, CHAN_PING, false),
+            Err(IpcError::Access)
+        );
+        assert_eq!(
+            ipc.delegate(alice, grants, carol, 22, CHAN_PING, false),
+            Err(IpcError::Access)
+        );
+        // Recv transfer moves the receiver slot.
+        assert_eq!(
+            ipc.delegate(alice, grants, bob, 21, CHAN_PING, true),
+            Ok(grant_recv(CHAN_PING))
+        );
+        assert_eq!(ipc.receiver(CHAN_PING), 21);
+        // Set policy: owner/root only.
+        assert_eq!(
+            ipc.set_policy(bob, CHAN_PING, IpcPolicy::new(3, 4, 0o770)),
+            Err(IpcError::Access)
+        );
+        assert!(ipc
+            .set_policy(alice, CHAN_PING, IpcPolicy::new(2, 4, 0o640))
+            .is_ok());
+        // Owner precedence: alice is also a member,
+        // owner bits (rw-) deny delegation x even
+        // though group bits are r-- and other ---.
+        assert_eq!(
+            ipc.delegate(alice, grants, bob, 21, CHAN_PING, false),
+            Err(IpcError::Access)
+        );
+        // Audit ring is bounded: six denials keep
+        // the newest four, in order.
+        assert_eq!(ipc.audit_drain(), Some((5, 2, IPC_AUDIT_DELEGATE)));
+        assert_eq!(ipc.audit_drain(), Some((2, 2, IPC_AUDIT_DELEGATE)));
+        assert_eq!(ipc.audit_drain(), Some((3, 2, IPC_AUDIT_SET)));
+        assert_eq!(ipc.audit_drain(), Some((2, 2, IPC_AUDIT_DELEGATE)));
+        assert_eq!(ipc.audit_drain(), None);
+        // System defaults: console-out other write,
+        // console-in root-only.
+        assert_eq!(
+            ipc.policy(CHAN_CONSOLE_OUT),
+            Some(IpcPolicy::new(0, 0, 0o622))
+        );
+        assert_eq!(
+            ipc.policy(CHAN_CONSOLE_IN),
+            Some(IpcPolicy::new(0, 0, 0o622))
+        );
     }
 
     #[test]
@@ -2728,7 +2946,10 @@ mod tests {
         assert_eq!(STORE_UNITS, 13);
         assert_eq!(STORE_LOG, 14);
         // USR-03 append pins: process-uid syscalls.
-        assert_eq!((SYS_GETUID, SYS_SETUID, SYS_SPAWN_AS), (21, 22, 23));
+        assert_eq!(
+            (SYS_GETUID, SYS_SETUID, SYS_SPAWN_AS, SYS_IPC_POLICY),
+            (21, 22, 23, 24)
+        );
         assert_eq!(IMAGE_UIDPROBE, 14);
         assert_eq!(
             fs_putbig_parts(b"fs putbig blob 1500"),
@@ -3072,6 +3293,7 @@ once=stopped/0/nonzero-exit net=running/0/none kill=idle/0/none\n"
         assert_eq!(
             ipc.send_with_quota(
                 7,
+                IpcCaller::ROOT,
                 ServiceKey::new(2, 1),
                 grants,
                 CHAN_CONSOLE_IN,
@@ -3084,6 +3306,7 @@ once=stopped/0/nonzero-exit net=running/0/none kill=idle/0/none\n"
         assert_eq!(
             ipc.send_with_quota(
                 7,
+                IpcCaller::ROOT,
                 ServiceKey::new(2, 1),
                 grants,
                 CHAN_CONSOLE_IN,
@@ -3098,6 +3321,7 @@ once=stopped/0/nonzero-exit net=running/0/none kill=idle/0/none\n"
         assert_eq!(
             ipc.send_with_quota(
                 8,
+                IpcCaller::ROOT,
                 ServiceKey::unsupervised(8),
                 grants,
                 CHAN_CONSOLE_IN,
@@ -3106,12 +3330,15 @@ once=stopped/0/nonzero-exit net=running/0/none kill=idle/0/none\n"
             ),
             Ok(0)
         );
-        let msg = ipc.recv(1, INIT_GRANTS, CHAN_CONSOLE_IN).unwrap();
+        let msg = ipc
+            .recv(1, IpcCaller::ROOT, INIT_GRANTS, CHAN_CONSOLE_IN)
+            .unwrap();
         assert_eq!(msg.sender, 7);
         assert_eq!(ipc.queued_by_sender(7), 0);
         assert_eq!(
             ipc.send_with_quota(
                 7,
+                IpcCaller::ROOT,
                 ServiceKey::new(2, 1),
                 grants,
                 CHAN_CONSOLE_IN,
@@ -3188,6 +3415,7 @@ once=stopped/0/nonzero-exit net=running/0/none kill=idle/0/none\n"
             assert_eq!(
                 ipc.send_with_quota(
                     20,
+                    IpcCaller::ROOT,
                     gen1,
                     grants,
                     CHAN_CONSOLE_IN,
@@ -3202,17 +3430,35 @@ once=stopped/0/nonzero-exit net=running/0/none kill=idle/0/none\n"
         assert_eq!(ipc.queued_by_key(gen2), 0);
         // Restarted as a new pid/generation: still full.
         assert_eq!(
-            ipc.send_with_quota(31, gen2, grants, CHAN_CONSOLE_IN, b"x", netsvc.ipc_quota),
+            ipc.send_with_quota(
+                31,
+                IpcCaller::ROOT,
+                gen2,
+                grants,
+                CHAN_CONSOLE_IN,
+                b"x",
+                netsvc.ipc_quota
+            ),
             Err(IpcError::Again)
         );
         assert_eq!(ipc.quota_rejects(), 1);
         // Draining one old-generation message frees
         // exactly one slot for the new generation, and
         // the delivered message keeps its attribution.
-        let msg = ipc.recv(1, INIT_GRANTS, CHAN_CONSOLE_IN).unwrap();
+        let msg = ipc
+            .recv(1, IpcCaller::ROOT, INIT_GRANTS, CHAN_CONSOLE_IN)
+            .unwrap();
         assert_eq!((msg.sender, msg.service, msg.generation), (20, 4, 1));
         assert_eq!(
-            ipc.send_with_quota(31, gen2, grants, CHAN_CONSOLE_IN, b"x", netsvc.ipc_quota),
+            ipc.send_with_quota(
+                31,
+                IpcCaller::ROOT,
+                gen2,
+                grants,
+                CHAN_CONSOLE_IN,
+                b"x",
+                netsvc.ipc_quota
+            ),
             Ok(0)
         );
         assert_eq!(ipc.queued_by_key(gen1), netsvc.ipc_quota - 1);

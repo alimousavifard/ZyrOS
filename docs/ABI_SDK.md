@@ -1,6 +1,6 @@
 # ZyrOS ABI & SDK (AD-09)
 
-The user/kernel contract is **frozen at ABI v0.30**
+The user/kernel contract is **frozen at ABI v0.31**
 (ADR-107, appended by ADR-112, ADR-113, ADR-115,
 ADR-116, ADR-118, ADR-119, ADR-120, ADR-122, ADR-124,
 ADR-140, ADR-150, ADR-152, ADR-154, ADR-155,
@@ -58,7 +58,7 @@ Rust init (`userspace/init`) runs entirely on the SDK. The single source of trut
 every ring-3 program compile against the same
 constants, so the two sides cannot drift. The
 `zyros-abi` package version tracks the ABI minor
-(`0.30.0` for ABI v0.30, ADR-126); every append
+(`0.31.0` for ABI v0.31, ADR-126); every append
 bumps the package version and this document
 together.
 
@@ -69,8 +69,8 @@ Four distinct numbers; do not conflate them:
 | Number | Value | Source of truth |
 |---|---|---|
 | Kernel package | `0.4.1` | root `Cargo.toml` |
-| ABI protocol | v0.30 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
-| `zyros-abi` package | `0.30.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
+| ABI protocol | v0.31 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
+| `zyros-abi` package | `0.31.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
 | Entry ABI | v1 | `ENTRY_ABI_VERSION` in `crates/zyros-abi/src/numbers.rs` |
 
 ## Compatibility rules
@@ -343,6 +343,20 @@ Administration (13, 15-18) is init/root-only;
 `group list|create|add|remove|primary`,
 `fs chgrp` (codes 81-82); shell `groups`,
 `chmod`, `chgrp` (codes 83-85).
+
+IPC-01 endpoint authority (ABI v0.31, ADR-162):
+`ipc_policy(op, channel, arg)` (24). Every channel
+carries owner uid/gid/mode; send/recv/delegate need
+the write/read/execute bit of the caller's
+owner/group/other class on top of the grant (root
+bypasses, mode denial `-EACCES`). Op 0 set (arg
+owner | gid<<16 | mode<<32, owner/root only), 1 get
+(same packed word), 2 delegate (arg target pid |
+kind<<32, 0 send copy / 1 recv transfer; execute
+bit plus target-class bit required), 3 audit-drain
+(init/root only, packed denial or 0). Sender
+uid/gid are kernel-stamped. SDK wrapper
+`sdk::ipc_policy`.
 
 ## SDK
 

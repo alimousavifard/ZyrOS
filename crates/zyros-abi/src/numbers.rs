@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.30. USR-05 appends
+//! Append-only user/kernel ABI v0.31. IPC-01 appends
+//! `ipc_policy` (24); USR-05 appends
 //! group subops to `STORE_USERS`; LOG-01 appends
 //! the `STORE_LOG` system-log store op; SVC-02 appends
 //! the `STORE_UNITS` service-unit store op; USR-04 appends password subops; USR-03 appended
@@ -40,7 +41,7 @@
 #[allow(dead_code)]
 pub const ABI_VERSION_MAJOR: u64 = 0;
 #[allow(dead_code)]
-pub const ABI_VERSION_MINOR: u64 = 30;
+pub const ABI_VERSION_MINOR: u64 = 31;
 /// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
 /// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
 /// publishes magic at `DATA_VA` and pid at
@@ -527,6 +528,41 @@ pub const NET_INFO_LINK_TRANSITIONS: u64 = 5;
 pub const SYS_GETUID: u64 = 21;
 pub const SYS_SETUID: u64 = 22;
 pub const SYS_SPAWN_AS: u64 = 23;
+/// IPC-01 (ADR-162): channel endpoint authority.
+/// `ipc_policy(rdi = op, rsi = channel, rdx = arg)`.
+/// Every directed channel carries owner uid, group
+/// gid and a 9-bit mode in the kernel: send needs the
+/// write bit, recv the read bit and delegation the
+/// execute bit of the caller's owner/group/other
+/// class (owner precedence, root bypasses, a grant
+/// alone is never enough). Ops: 0 set (arg packs
+/// owner uid | gid<<16 | mode<<32; owner or root
+/// only, target uid enabled and gid known), 1 get
+/// (returns the same packed word; grant holder,
+/// owner or root), 2 delegate (arg packs target pid
+/// | kind<<32, kind 0 send copy / 1 recv transfer;
+/// caller must hold the grant and the execute bit,
+/// target class must hold the matching write/read
+/// bit), 3 audit-drain (init/root only; returns one
+/// packed kernel-recorded denial uid | channel<<16 |
+/// op<<24, or 0 when empty, so init can persist it
+/// through STORE_LOG). Sender uid/gid on a message
+/// are kernel-stamped from the descriptor and the
+/// primary group; payload claims are never trusted.
+/// Policy is runtime state, not persisted: system
+/// channels have fixed defaults and channel 2 is
+/// established by its first receiver claim
+/// (owner = claimant uid, gid = claimant primary
+/// gid, mode 0o770).
+pub const SYS_IPC_POLICY: u64 = 24;
+pub const IPC_POLICY_SET: u64 = 0;
+pub const IPC_POLICY_GET: u64 = 1;
+pub const IPC_POLICY_DELEGATE: u64 = 2;
+pub const IPC_POLICY_AUDIT_DRAIN: u64 = 3;
+#[allow(dead_code)]
+pub const IPC_DELEGATE_SEND: u64 = 0;
+#[allow(dead_code)]
+pub const IPC_DELEGATE_RECV: u64 = 1;
 /// Overall operator net-command deadline expired
 /// (NET-01): the classed reply errno, distinct from
 /// the per-wait -EAGAIN.

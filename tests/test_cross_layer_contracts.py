@@ -804,7 +804,7 @@ class FsContractTests(unittest.TestCase):
         self.assertEqual(abi["STORE_INSTALL_FORMAT"], 7)
         self.assertEqual(
             (abi["ABI_VERSION_MAJOR"], abi["ABI_VERSION_MINOR"]),
-            (0, 30))
+            (0, 31))
         syscall = read("src/execution/unified_guest/syscall.rs")
         self.assertIn("op == STORE_INSTALL_FORMAT", syscall)
         self.assertIn("check_consent", syscall)
@@ -924,7 +924,7 @@ class FsContractTests(unittest.TestCase):
         self.assertEqual(abi["EACCES"], 13)
         # USR-04: ABI v0.27 password subops; SVC-02
         # appends v0.29 STORE_LOG (below).
-        self.assertEqual(abi["ABI_VERSION_MINOR"], 30)
+        self.assertEqual(abi["ABI_VERSION_MINOR"], 31)
         numbers = read("crates/zyros-abi/src/numbers.rs")
         for pin in ("pub const USER_OP_PASSWD: u8 = 10;",
                     "pub const USER_OP_AUTH: u8 = 11;",
@@ -973,7 +973,7 @@ class FsContractTests(unittest.TestCase):
             self.assertIn(pin, init)
         abi = abi_consts()
         self.assertEqual(abi["STORE_UNITS"], 13)
-        self.assertEqual(abi["ABI_VERSION_MINOR"], 30)
+        self.assertEqual(abi["ABI_VERSION_MINOR"], 31)
         numbers = read("crates/zyros-abi/src/numbers.rs")
         for pin in ("pub const UNIT_OP_DEFINE: u8 = 1;",
                     "pub const UNIT_OP_LIST: u8 = 2;",
@@ -1010,7 +1010,7 @@ class FsContractTests(unittest.TestCase):
             self.assertIn(pin, init)
         abi = abi_consts()
         self.assertEqual(abi["STORE_LOG"], 14)
-        self.assertEqual(abi["ABI_VERSION_MINOR"], 30)
+        self.assertEqual(abi["ABI_VERSION_MINOR"], 31)
         numbers = read("crates/zyros-abi/src/numbers.rs")
         for pin in ("pub const LOG_OP_APPEND: u8 = 1;",
                     "pub const LOG_OP_LIST: u8 = 2;"):
@@ -1028,6 +1028,34 @@ class FsContractTests(unittest.TestCase):
                      "MAX_LOG_ENTRIES", "fn log_append_record",
                      "fn log_msg_byte_is_valid"):
             self.assertIn(name, storage)
+
+    def test_ipc_uid_authority_contract_across_layers(self):
+        # IPC-01: ABI v0.31 ipc_policy, endpoint
+        # owner/gid/mode in the IPC model, kernel
+        # identity in the guest, probe + audit log.
+        abi = abi_consts()
+        self.assertEqual(abi["SYS_IPC_POLICY"], 24)
+        self.assertEqual(abi["ABI_VERSION_MINOR"], 31)
+        ipc = read("src/process/ipc.rs")
+        for pin in ("pub struct IpcPolicy", "pub struct IpcCaller",
+                    "fn delegate", "fn set_policy", "fn audit_drain",
+                    "sender_uid", "0o622", "0o770"):
+            self.assertIn(pin, ipc)
+        syscall = read("src/execution/unified_guest/syscall.rs")
+        for pin in ("SYS_IPC_POLICY", "fn ipc_caller",
+                    "user_is_member", "[RT-IPC-DENY]",
+                    "[RT-IPC-POLICY]"):
+            self.assertIn(pin, syscall)
+        init = init_source()
+        for pin in ("sdk::ipc_policy", "IPC_POLICY_AUDIT_DRAIN",
+                    "ipc_deny_", "spawn_as(IMAGE_UIDPROBE, 69"):
+            self.assertIn(pin, init)
+        probe = read("userspace/uidprobe/src/main.rs")
+        for pin in ("ipcprobe uid=", "IPC_POLICY_DELEGATE",
+                    "IPC_POLICY_SET"):
+            self.assertIn(pin, probe)
+        sdk = read("crates/zyros-abi/src/sdk.rs")
+        self.assertIn("pub fn ipc_policy(", sdk)
 
 
 class SdkAbiContractTests(unittest.TestCase):

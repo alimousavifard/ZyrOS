@@ -41,15 +41,16 @@ use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 use zyros_abi::sdk::{self, Error};
 use zyros_abi::{
     DATA_VA, EACCES, EAGAIN, EBUSY, ECHILD, EEXIST, EINVAL, EISDIR, ENOENT, ENOMEM, ENOSPC,
-    ENOTDIR, ENOTEMPTY, EPERM, EPIPE, INIT_BOOT_FLAG_DEMO, LOG_OP_APPEND, LOG_OP_LIST,
-    NODE_OP_AGENT, NODE_OP_DEVICE, NODE_OP_HEALTH, NODE_OP_STATUS, POWER_REBOOT, POWER_SHUTDOWN,
-    SVC_CONTROL_RESTART, SVC_CONTROL_START, SVC_CONTROL_STOP, UNIT_OP_DEFINE, UNIT_OP_LIST,
-    UNIT_OP_RECORD_EXIT, UNIT_OP_SET_AUTOSTART, USER_OP_AUTH, USER_OP_CHECK, USER_OP_CHGRP,
-    USER_OP_CHMOD, USER_OP_CHOWN, USER_OP_CREATE, USER_OP_DISABLE, USER_OP_GROUPS_OF,
-    USER_OP_GROUP_ADD, USER_OP_GROUP_CREATE, USER_OP_GROUP_LIST, USER_OP_GROUP_PRIMARY,
-    USER_OP_GROUP_REMOVE, USER_OP_LIST, USER_OP_META_GROUP, USER_OP_PASSWD, USER_OP_READ_AS,
-    USER_OP_SECRET_NEXT, USER_OP_WRITE_AS, VFS_OP_DELETE, VFS_OP_GET, VFS_OP_GET_BIG, VFS_OP_LIST,
-    VFS_OP_MKDIR, VFS_OP_PUT, VFS_OP_PUT_BIG, VFS_OP_RENAME, VFS_OP_RMDIR, VFS_OP_STAT,
+    ENOTDIR, ENOTEMPTY, EPERM, EPIPE, INIT_BOOT_FLAG_DEMO, IPC_POLICY_AUDIT_DRAIN, LOG_OP_APPEND,
+    LOG_OP_LIST, NODE_OP_AGENT, NODE_OP_DEVICE, NODE_OP_HEALTH, NODE_OP_STATUS, POWER_REBOOT,
+    POWER_SHUTDOWN, SVC_CONTROL_RESTART, SVC_CONTROL_START, SVC_CONTROL_STOP, UNIT_OP_DEFINE,
+    UNIT_OP_LIST, UNIT_OP_RECORD_EXIT, UNIT_OP_SET_AUTOSTART, USER_OP_AUTH, USER_OP_CHECK,
+    USER_OP_CHGRP, USER_OP_CHMOD, USER_OP_CHOWN, USER_OP_CREATE, USER_OP_DISABLE,
+    USER_OP_GROUPS_OF, USER_OP_GROUP_ADD, USER_OP_GROUP_CREATE, USER_OP_GROUP_LIST,
+    USER_OP_GROUP_PRIMARY, USER_OP_GROUP_REMOVE, USER_OP_LIST, USER_OP_META_GROUP, USER_OP_PASSWD,
+    USER_OP_READ_AS, USER_OP_SECRET_NEXT, USER_OP_WRITE_AS, VFS_OP_DELETE, VFS_OP_GET,
+    VFS_OP_GET_BIG, VFS_OP_LIST, VFS_OP_MKDIR, VFS_OP_PUT, VFS_OP_PUT_BIG, VFS_OP_RENAME,
+    VFS_OP_RMDIR, VFS_OP_STAT,
 };
 
 /// Operator reply texts, byte-exact with the blob's
@@ -3858,10 +3859,40 @@ fn spawn_as_command() {
         }
         Some((uid, _, _, true)) => uid,
     };
-    // Grant: console-out send only, like hello.
-    match sdk::spawn_as(IMAGE_UIDPROBE, 1, uid) {
+    // Grants: console-out send plus channel-2
+    // send/recv for the IPC-01 endpoint probe; the
+    // kernel mode bits still decide allow/deny.
+    match sdk::spawn_as(IMAGE_UIDPROBE, 69, uid) {
         Ok(pid) => match sdk::wait(pid) {
             Ok(status) => {
+                // IPC-01 audit: persist kernel-recorded
+                // denials through the system log.
+                for _ in 0..4 {
+                    match sdk::ipc_policy(IPC_POLICY_AUDIT_DRAIN, 0, 0) {
+                        Ok(0) => break,
+                        Ok(packed) => {
+                            let deny_uid = (packed & 0xffff) as u32;
+                            let mut msg = [0u8; 20];
+                            msg[..9].copy_from_slice(b"ipc_deny_");
+                            let mut digits = [0u8; 5];
+                            let mut value = deny_uid;
+                            let mut count = 0usize;
+                            loop {
+                                digits[count] = b'0' + (value % 10) as u8;
+                                count += 1;
+                                value /= 10;
+                                if value == 0 {
+                                    break;
+                                }
+                            }
+                            for index in 0..count {
+                                msg[9 + index] = digits[count - 1 - index];
+                            }
+                            log_event(1, 4, &msg[..9 + count]);
+                        }
+                        Err(_) => break,
+                    }
+                }
                 let mut cursor = push_bytes(0, b"spawn-as: exit=");
                 cursor = push_dec(cursor, status as u32);
                 out()[cursor] = b'\n';

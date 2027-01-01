@@ -84,7 +84,7 @@ pub(super) fn quota_eligible(context: &UnifiedContext, entity: u64, now: u64) ->
     )
 }
 
-pub(super) fn record_ipc_send(pid: u64, channel: u64, bytes: &[u8], via: &str) {
+pub(super) fn record_ipc_send(pid: u64, channel: u64, bytes: &[u8], via: &str, uid: u16, gid: u16) {
     serial::write_str("[RT-IPC-SEND] pid=");
     serial::write_dec_u64(pid);
     serial::write_str(" chan=");
@@ -95,10 +95,21 @@ pub(super) fn record_ipc_send(pid: u64, channel: u64, bytes: &[u8], via: &str) {
     serial::write_hex_u64(checksum_fnv1a64(bytes));
     serial::write_str(" via=");
     serial::write_str(via);
+    serial::write_str(" uid=");
+    serial::write_dec_u64(u64::from(uid));
+    serial::write_str(" gid=");
+    serial::write_dec_u64(u64::from(gid));
     serial::write_str("\r\n");
 }
 
-pub(super) fn record_ipc_recv(pid: u64, channel: u64, sender: u64, bytes: &[u8]) {
+pub(super) fn record_ipc_recv(
+    pid: u64,
+    channel: u64,
+    sender: u64,
+    bytes: &[u8],
+    suid: u16,
+    sgid: u16,
+) {
     serial::write_str("[RT-IPC-RECV] pid=");
     serial::write_dec_u64(pid);
     serial::write_str(" chan=");
@@ -109,6 +120,10 @@ pub(super) fn record_ipc_recv(pid: u64, channel: u64, sender: u64, bytes: &[u8])
     serial::write_hex_u64(checksum_fnv1a64(bytes));
     serial::write_str(" sender=");
     serial::write_dec_u64(sender);
+    serial::write_str(" suid=");
+    serial::write_dec_u64(u64::from(suid));
+    serial::write_str(" sgid=");
+    serial::write_dec_u64(u64::from(sgid));
     serial::write_str("\r\n");
 }
 
@@ -141,7 +156,14 @@ pub(super) fn deliver_woken(context: &mut UnifiedContext, channel: u64, wake_pid
     );
     context.user_frames[slot].rax = message.len as u64;
     context.recv_ptr[slot] = 0;
-    record_ipc_recv(pid, channel, message.sender, &message.bytes[..message.len]);
+    record_ipc_recv(
+        pid,
+        channel,
+        message.sender,
+        &message.bytes[..message.len],
+        message.sender_uid,
+        message.sender_gid,
+    );
     if pid == 1 && channel == CHAN_CONSOLE_IN && !context.ack_received {
         context.ack_received = true;
     }

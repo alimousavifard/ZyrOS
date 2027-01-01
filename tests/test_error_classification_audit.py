@@ -36,7 +36,9 @@ io-wake plus gpt-repair-step/bounds sites, +5 sites,
 io-block plus store-big-alloc sites, +3 sites,
 +1 storage class; VFS-01/ADR-154 adds one
 store-big-alloc site on the path putbig, +1 site,
-same class count), so adding a failure site forces a deliberate classification review instead of
+same class count; IPC-01/ADR-162 adds one
+state invariant site on delegation grant apply,
++1 site, same class count), so adding a failure site forces a deliberate classification review instead of
 silently growing an unclassified halt. The Rust host
 tests pin the same representative classes against the
 real implementation.
@@ -90,12 +92,12 @@ def literal_fail_sites():
 class AuditTests(unittest.TestCase):
     def test_audit_table_counts(self):
         sites = literal_fail_sites()
-        self.assertEqual(len(sites), 754)
+        self.assertEqual(len(sites), 755)
         self.assertEqual(len({cls for _, cls in sites}), 149)
         self.assertEqual(
             Counter(domain_of(cls) for _, cls in sites),
             Counter({
-                "kernel-invariant": 559,
+                "kernel-invariant": 560,
                 "resource": 104,
                 "device": 57,
                 "storage": 18,

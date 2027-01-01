@@ -21,6 +21,11 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IpcMessage {
     pub sender: u64,
+    /// IPC-01 (ADR-162): kernel-stamped sender uid
+    /// and primary gid. Never user-supplied, so a
+    /// payload claiming another identity is inert.
+    pub sender_uid: u16,
+    pub sender_gid: u16,
     /// RES-01 (ADR-110): stable service identity of the
     /// sender (never the pid, which changes on restart)
     /// and its supervisor generation. Quota accounting
@@ -34,6 +39,8 @@ pub struct IpcMessage {
 impl IpcMessage {
     pub const EMPTY: Self = Self {
         sender: 0,
+        sender_uid: 0,
+        sender_gid: 0,
         service: 0,
         generation: 0,
         len: 0,
@@ -49,6 +56,9 @@ impl IpcMessage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IpcError {
     Perm,
+    /// IPC-01: grant held, but the endpoint
+    /// owner/group/other mode denies this uid.
+    Access,
     Inval,
     Again,
     Pipe,
@@ -56,8 +66,76 @@ pub enum IpcError {
     Block,
 }
 
+/// IPC-01 caller identity as the kernel knows it:
+/// descriptor uid, primary gid, and whether the uid
+/// is a member of the endpoint's gid (the guest
+/// resolves membership from the persistent group
+/// table; the model never trusts a user claim).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IpcCaller {
+    pub uid: u16,
+    pub gid: u16,
+    pub member: bool,
+}
+
+impl IpcCaller {
+    pub const ROOT: Self = Self {
+        uid: 0,
+        gid: 0,
+        member: true,
+    };
+    pub const fn new(uid: u16, gid: u16, member: bool) -> Self {
+        Self { uid, gid, member }
+    }
+}
+
+/// IPC-01 endpoint policy: owner uid, group gid and
+/// 9-bit mode. Send = write bit, recv = read bit,
+/// delegation = execute bit, owner/group/other
+/// precedence, root bypasses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IpcPolicy {
+    pub owner: u16,
+    pub gid: u16,
+    pub mode: u16,
+}
+
+impl IpcPolicy {
+    pub const fn new(owner: u16, gid: u16, mode: u16) -> Self {
+        Self { owner, gid, mode }
+    }
+    pub fn allows(&self, caller: IpcCaller, bits: u16) -> bool {
+        if caller.uid == 0 {
+            return true;
+        }
+        let shift = if caller.uid == self.owner {
+            6
+        } else if caller.member {
+            3
+        } else {
+            0
+        };
+        (self.mode >> shift) & bits == bits
+    }
+    pub const fn pack(&self) -> u64 {
+        self.owner as u64 | ((self.gid as u64) << 16) | ((self.mode as u64) << 32)
+    }
+}
+
+/// IPC-01 audit op codes in the denial ring.
+pub const IPC_AUDIT_SEND: u8 = 0;
+pub const IPC_AUDIT_RECV: u8 = 1;
+pub const IPC_AUDIT_DELEGATE: u8 = 2;
+pub const IPC_AUDIT_SET: u8 = 3;
+pub const IPC_AUDIT_GET: u8 = 4;
+pub const IPC_AUDIT_WRITE: u8 = 5;
+
 #[derive(Clone, Copy)]
 struct IpcChannel {
+    policy: IpcPolicy,
+    /// False only for channel 2 before its first
+    /// receiver claim establishes the owner.
+    policy_set: bool,
     queue: [IpcMessage; IPC_QUEUE_DEPTH],
     head: usize,
     len: usize,
@@ -73,6 +151,8 @@ struct IpcChannel {
 impl IpcChannel {
     const fn new() -> Self {
         Self {
+            policy: IpcPolicy::new(0, 0, 0o770),
+            policy_set: false,
             queue: [IpcMessage::EMPTY; IPC_QUEUE_DEPTH],
             head: 0,
             len: 0,
@@ -103,6 +183,12 @@ pub struct IpcTable {
     /// PERF-11 (ADR-105): sends refused by a per-service
     /// IPC quota (distinct from a full channel queue).
     quota_rejects: u64,
+    /// IPC-01 bounded denial ring (uid, channel,
+    /// op), drained by init into the persistent log.
+    audit: [(u16, u8, u8); 4],
+    audit_len: usize,
+    send_eaccess: u64,
+    recv_eaccess: u64,
 }
 
 impl Default for IpcTable {
@@ -116,6 +202,18 @@ impl IpcTable {
     /// Fresh table with init (pid 1) as console-in receiver.
     pub const fn new() -> Self {
         let mut channels = [IpcChannel::new(); IPC_CHANNELS];
+        // IPC-01 fixed system endpoints: console-out
+        // is world-writable but owner-readable only,
+        // console-in is ack-writable,
+        // owner-readable only, channel 3 (pong /
+        // net requests) is root group. Channel 2 is
+        // established by its first receiver claim.
+        channels[CHAN_CONSOLE_OUT as usize].policy = IpcPolicy::new(0, 0, 0o622);
+        channels[CHAN_CONSOLE_OUT as usize].policy_set = true;
+        channels[CHAN_CONSOLE_IN as usize].policy = IpcPolicy::new(0, 0, 0o622);
+        channels[CHAN_CONSOLE_IN as usize].policy_set = true;
+        channels[CHAN_PONG as usize].policy = IpcPolicy::new(0, 0, 0o660);
+        channels[CHAN_PONG as usize].policy_set = true;
         channels[CHAN_CONSOLE_IN as usize].receiver = 1;
         Self {
             channels,
@@ -131,6 +229,10 @@ impl IpcTable {
             discarded: 0,
             wake_coalesced: 0,
             quota_rejects: 0,
+            audit: [(0, 0, 0); 4],
+            audit_len: 0,
+            send_eaccess: 0,
+            recv_eaccess: 0,
         }
     }
 
@@ -170,6 +272,111 @@ impl IpcTable {
     }
     pub fn quota_rejects(&self) -> u64 {
         self.quota_rejects
+    }
+    pub fn send_eaccess(&self) -> u64 {
+        self.send_eaccess
+    }
+    pub fn recv_eaccess(&self) -> u64 {
+        self.recv_eaccess
+    }
+
+    pub fn policy(&self, channel: u64) -> Option<IpcPolicy> {
+        self.channels.get(channel as usize).map(|c| c.policy)
+    }
+
+    fn note_deny(&mut self, uid: u16, channel: u64, op: u8) {
+        if self.audit_len < 4 {
+            self.audit[self.audit_len] = (uid, channel as u8, op);
+            self.audit_len += 1;
+        } else {
+            self.audit.rotate_left(1);
+            self.audit[3] = (uid, channel as u8, op);
+        }
+    }
+
+    /// Record a denial decided outside the table
+    /// (disabled/unknown caller uid in the guest).
+    pub fn note_external_deny(&mut self, uid: u16, channel: u64, op: u8) {
+        self.note_deny(uid, channel, op);
+    }
+
+    /// Oldest recorded denial, if any.
+    pub fn audit_drain(&mut self) -> Option<(u16, u8, u8)> {
+        if self.audit_len == 0 {
+            return None;
+        }
+        let first = self.audit[0];
+        self.audit.rotate_left(1);
+        self.audit_len -= 1;
+        Some(first)
+    }
+
+    /// IPC-01 set endpoint policy: owner or root
+    /// only. The guest validates that the new owner
+    /// is enabled and the gid exists.
+    pub fn set_policy(
+        &mut self,
+        caller: IpcCaller,
+        channel: u64,
+        policy: IpcPolicy,
+    ) -> Result<(), IpcError> {
+        if channel as usize >= IPC_CHANNELS || policy.mode > 0o777 {
+            return Err(IpcError::Inval);
+        }
+        let current = self.channels[channel as usize].policy;
+        if caller.uid != 0 && caller.uid != current.owner {
+            self.note_deny(caller.uid, channel, IPC_AUDIT_SET);
+            return Err(IpcError::Access);
+        }
+        let chan = &mut self.channels[channel as usize];
+        chan.policy = policy;
+        chan.policy_set = true;
+        Ok(())
+    }
+
+    /// IPC-01 delegate one grant: caller must hold
+    /// it and the execute bit; the target class must
+    /// hold write (send copy) or read (recv transfer,
+    /// receiver slot moves to the target). Returns
+    /// the grant bit the guest adds to the target;
+    /// for recv the guest also revokes the caller's.
+    pub fn delegate(
+        &mut self,
+        caller: IpcCaller,
+        caller_grants: u64,
+        target: IpcCaller,
+        target_pid: u64,
+        channel: u64,
+        recv: bool,
+    ) -> Result<u64, IpcError> {
+        if channel as usize >= IPC_CHANNELS || target_pid == 0 {
+            return Err(IpcError::Inval);
+        }
+        let grant = if recv {
+            grant_recv(channel)
+        } else {
+            grant_send(channel)
+        };
+        if caller_grants & grant == 0 {
+            return Err(IpcError::Perm);
+        }
+        let policy = self.channels[channel as usize].policy;
+        let target_bits = if recv { 4 } else { 2 };
+        if !policy.allows(caller, 1) || !policy.allows(target, target_bits) {
+            self.note_deny(caller.uid, channel, IPC_AUDIT_DELEGATE);
+            return Err(IpcError::Access);
+        }
+        if recv {
+            if self.channels[channel as usize].receiver == 0 {
+                return Err(IpcError::Pipe);
+            }
+            let chan = &mut self.channels[channel as usize];
+            chan.receiver = target_pid;
+            chan.receiver_dead = false;
+            chan.blocked_receiver = 0;
+            chan.wake_pending = false;
+        }
+        Ok(grant)
     }
 
     /// PERF-11 (ADR-105): messages `sender` currently holds
@@ -255,12 +462,21 @@ impl IpcTable {
     /// A dead receiver's channel resets (queue discarded);
     /// claiming a live receiver is rejected by the spawn
     /// table before construction, so this cannot conflict.
-    pub fn claim_receivers(&mut self, pid: u64, grants: u64) {
+    pub fn claim_receivers(&mut self, pid: u64, grants: u64, caller: IpcCaller) {
         for channel in 0..IPC_CHANNELS {
             if grants & grant_recv(channel as u64) == 0 {
                 continue;
             }
             let chan = &mut self.channels[channel];
+            // IPC-01: first claim of an unestablished
+            // endpoint (channel 2) fixes its owner to
+            // the claimant uid and gid to the
+            // claimant primary gid, mode 0o770. Later
+            // claims never move the owner.
+            if !chan.policy_set {
+                chan.policy = IpcPolicy::new(caller.uid, caller.gid, 0o770);
+                chan.policy_set = true;
+            }
             if chan.receiver_dead {
                 self.discarded += chan.len as u64;
                 chan.head = 0;
@@ -305,6 +521,7 @@ impl IpcTable {
     pub fn send(
         &mut self,
         sender: u64,
+        caller: IpcCaller,
         key: ServiceKey,
         grants: u64,
         channel: u64,
@@ -318,8 +535,15 @@ impl IpcTable {
             self.send_eperm += 1;
             return Err(IpcError::Perm);
         }
+        if !self.channels[channel as usize].policy.allows(caller, 2) {
+            self.send_eaccess += 1;
+            self.note_deny(caller.uid, channel, IPC_AUDIT_SEND);
+            return Err(IpcError::Access);
+        }
         let mut message = IpcMessage::EMPTY;
         message.sender = sender;
+        message.sender_uid = caller.uid;
+        message.sender_gid = caller.gid;
         message.service = key.service;
         message.generation = key.generation;
         message.len = bytes.len();
@@ -348,9 +572,11 @@ impl IpcTable {
     /// is refused `-EAGAIN` and counted as a quota
     /// reject, even if the target channel still has
     /// room; the table is otherwise unchanged.
+    #[allow(clippy::too_many_arguments)]
     pub fn send_with_quota(
         &mut self,
         sender: u64,
+        caller: IpcCaller,
         key: ServiceKey,
         grants: u64,
         channel: u64,
@@ -362,7 +588,7 @@ impl IpcTable {
             self.send_eagain += 1;
             return Err(IpcError::Again);
         }
-        self.send(sender, key, grants, channel, bytes)
+        self.send(sender, caller, key, grants, channel, bytes)
     }
 
     /// Kernel-originated send (console echo, completed input
@@ -390,6 +616,7 @@ impl IpcTable {
     pub fn console_write(
         &mut self,
         sender: u64,
+        caller: IpcCaller,
         key: ServiceKey,
         grants: u64,
         bytes: &[u8],
@@ -400,11 +627,20 @@ impl IpcTable {
         if grants & grant_send(CHAN_CONSOLE_OUT) == 0 {
             return Err(IpcError::Perm);
         }
+        if !self.channels[CHAN_CONSOLE_OUT as usize]
+            .policy
+            .allows(caller, 2)
+        {
+            self.note_deny(caller.uid, CHAN_CONSOLE_OUT, IPC_AUDIT_WRITE);
+            return Err(IpcError::Access);
+        }
         if !self.receiver_live(CHAN_CONSOLE_OUT) {
             return Err(IpcError::Pipe);
         }
         let mut message = IpcMessage::EMPTY;
         message.sender = sender;
+        message.sender_uid = caller.uid;
+        message.sender_gid = caller.gid;
         message.service = key.service;
         message.generation = key.generation;
         message.len = bytes.len();
@@ -427,7 +663,13 @@ impl IpcTable {
 
     /// Granted recv: a queued message, or Block (the guest
     /// parks the caller and records it via `note_blocked`).
-    pub fn recv(&mut self, pid: u64, grants: u64, channel: u64) -> Result<IpcMessage, IpcError> {
+    pub fn recv(
+        &mut self,
+        pid: u64,
+        caller: IpcCaller,
+        grants: u64,
+        channel: u64,
+    ) -> Result<IpcMessage, IpcError> {
         if channel as usize >= IPC_CHANNELS {
             self.recv_einval += 1;
             return Err(IpcError::Inval);
@@ -435,6 +677,11 @@ impl IpcTable {
         if grants & grant_recv(channel) == 0 || self.channels[channel as usize].receiver != pid {
             self.recv_eperm += 1;
             return Err(IpcError::Perm);
+        }
+        if !self.channels[channel as usize].policy.allows(caller, 4) {
+            self.recv_eaccess += 1;
+            self.note_deny(caller.uid, channel, IPC_AUDIT_RECV);
+            return Err(IpcError::Access);
         }
         match self.dequeue(channel as usize) {
             Some(message) => Ok(message),

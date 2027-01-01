@@ -160,6 +160,16 @@ pub fn recv(channel: u64, buffer: &mut [u8]) -> Result<usize, Error> {
     Error::decode(raw).map(|value| value as usize)
 }
 
+/// IPC-01 (ADR-162): one `ipc_policy` operation
+/// (set/get/delegate/audit-drain; see numbers for
+/// the packed argument contract). Channel authority
+/// is grant plus owner/group/other mode bits,
+/// enforced in the kernel.
+pub fn ipc_policy(op: u64, channel: u64, arg: u64) -> Result<u64, Error> {
+    // SAFETY: plain integer arguments.
+    Error::decode(unsafe { raw_syscall(SYS_IPC_POLICY, op, channel, arg) })
+}
+
 /// NET-01 (ADR-112) frame-pipe wrappers for the
 /// GRANT_NET holder. Each is exactly one gate, like
 /// every wrapper above; the writable-leaf rule for

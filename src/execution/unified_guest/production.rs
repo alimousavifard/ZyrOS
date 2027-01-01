@@ -3063,7 +3063,12 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                     child_frame_counts[slot - 1] = frames_needed;
 
                     context.slot_pid[slot] = pid;
-                    context.ipc.claim_receivers(pid, grants);
+                    let primary_gid = context.store.record.user_primary_gid(uid).unwrap_or(uid);
+                    context.ipc.claim_receivers(
+                        pid,
+                        grants,
+                        IpcCaller::new(uid, primary_gid, false),
+                    );
                     context.user_roots[slot] = croot;
                     context.user_frames[slot] = UserFrame::first_entry_preempt(pid);
                     if let Some((_, parsed)) = &elf {

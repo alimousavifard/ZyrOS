@@ -20,7 +20,8 @@
 //! password/auth/secret-line subops), SVC-02 appends
 //! v0.28 (`STORE_UNITS` service-unit store op), LOG-01
 //! appends v0.29 (`STORE_LOG` system-log store op),
-//! USR-05 appends v0.30 (`STORE_USERS` group subops), and
+//! USR-05 appends v0.30 (`STORE_USERS` group subops),
+//! IPC-01 appends v0.31 (`ipc_policy`), and
 //! AD-09 adds the typed
 //! userspace SDK behind the `sdk` feature; the kernel
 //! builds without it and sees only the numbers.
@@ -58,11 +59,12 @@ mod tests {
                 SYS_NET_INFO,
                 SYS_GETUID,
                 SYS_SETUID,
-                SYS_SPAWN_AS
+                SYS_SPAWN_AS,
+                SYS_IPC_POLICY
             ],
             [
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23
+                23, 24
             ]
         );
         assert_eq!(
@@ -78,7 +80,7 @@ mod tests {
             (0, 1, 2)
         );
         // AD-09 freeze pins: version, entry ABI, window.
-        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 30));
+        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 31));
         assert_eq!(
             (
                 NODE_LINE_BYTES,

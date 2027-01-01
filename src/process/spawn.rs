@@ -183,6 +183,39 @@ impl SpawnTable {
         self.entry(pid).map_or(0, |entry| entry.grants)
     }
 
+    /// IPC-01 delegation: add one grant bit to a
+    /// live process (send copy), or remove it (recv
+    /// transfer). Policy is checked in the IPC table
+    /// before either is applied.
+    pub fn grant_to(&mut self, pid: u64, grant: u64) -> bool {
+        match self
+            .entries
+            .iter_mut()
+            .filter_map(|e| e.as_mut())
+            .find(|e| e.pid == pid && e.state == SpawnState::Live)
+        {
+            Some(entry) => {
+                entry.grants |= grant;
+                true
+            }
+            None => false,
+        }
+    }
+    pub fn revoke_from(&mut self, pid: u64, grant: u64) -> bool {
+        match self
+            .entries
+            .iter_mut()
+            .filter_map(|e| e.as_mut())
+            .find(|e| e.pid == pid && e.state == SpawnState::Live)
+        {
+            Some(entry) => {
+                entry.grants &= !grant;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// USR-03: the uid of a live/zombie process, or
     /// `None` when no such process exists. Callers
     /// that must fail closed treat `None` as denied,
