@@ -1486,9 +1486,9 @@ mod tests {
         assert!(e.is_clean());
         e.net_dma_frames = 24;
         assert!(!e.consistent());
-        e.buddy_delta_frames = 134;
+        e.buddy_delta_frames = 135;
         assert!(e.is_clean());
-        assert_eq!(expected_buddy_delta(WORKERS, 5, 1, 20), Some(126));
+        assert_eq!(expected_buddy_delta(WORKERS, 5, 1, 20), Some(127));
         assert_eq!(expected_buddy_delta(WORKERS, 9, 0, 16), None);
         // STO-20: retained session DMA frames make any
         // store total up to 24 a valid shape when the
@@ -1503,7 +1503,7 @@ mod tests {
         e.store_dma_frames = 25;
         e.buddy_delta_frames += 17;
         assert!(!e.consistent());
-        assert_eq!(expected_buddy_delta(WORKERS, 9, 0, 0), Some(110));
+        assert_eq!(expected_buddy_delta(WORKERS, 9, 0, 0), Some(111));
         assert_eq!(expected_buddy_delta(WORKERS, 5, 2, 0), None);
     }
 
@@ -1550,9 +1550,9 @@ mod tests {
         assert_eq!(USERS, 1);
         assert_eq!(ENTITIES, 5);
         assert_eq!(TICK_CAP, 1024);
-        assert_eq!(BUDDY_DELTA_FRAMES, 64 + 16 + 5 + 16 + 5 + 16);
-        assert_eq!(BUDDY_DELTA_FRAMES, 122);
-        assert_eq!(BUDDY_DELTA_ABSENT_FRAMES, 106);
+        assert_eq!(BUDDY_DELTA_FRAMES, 64 + 16 + 5 + 17 + 5 + 16);
+        assert_eq!(BUDDY_DELTA_FRAMES, 123);
+        assert_eq!(BUDDY_DELTA_ABSENT_FRAMES, 107);
         assert_eq!(INIT_FRAMES, 17);
         assert_eq!(INIT_PID, 1);
         assert_eq!(GUARD_PAGES, 5);
@@ -1564,14 +1564,14 @@ mod tests {
         assert_eq!(tick_cap_for(false), 0);
         assert_eq!(guard_pages_for(true), 5);
         assert_eq!(guard_pages_for(false), 1);
-        assert_eq!(OPERATIONAL_BUDDY_DELTA_FRAMES, 106);
-        assert_eq!(OPERATIONAL_BUDDY_DELTA_ABSENT_FRAMES, 90);
+        assert_eq!(OPERATIONAL_BUDDY_DELTA_FRAMES, 107);
+        assert_eq!(OPERATIONAL_BUDDY_DELTA_ABSENT_FRAMES, 91);
         assert_eq!(
             expected_buddy_delta(0, DMA_FRAMES, 1, NET_DMA_FRAMES),
-            Some(106)
+            Some(107)
         );
-        assert_eq!(expected_buddy_delta(0, DMA_FRAMES, 0, 0), Some(90));
-        assert_eq!(expected_buddy_delta(0, 9, 1, 24), Some(118));
+        assert_eq!(expected_buddy_delta(0, DMA_FRAMES, 0, 0), Some(91));
+        assert_eq!(expected_buddy_delta(0, 9, 1, 24), Some(119));
         assert_eq!(expected_buddy_delta(2, DMA_FRAMES, 0, 0), None);
         assert_eq!(
             expected_buddy_delta(WORKERS, DMA_FRAMES, 1, NET_DMA_FRAMES),
