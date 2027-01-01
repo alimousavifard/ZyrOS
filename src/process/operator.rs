@@ -181,6 +181,12 @@ pub enum OperatorCommand {
     ShellLogin,
     ShellLogout,
     ShellPasswd,
+    // Constructed only by the kernel console path
+    // (`execution::unified_guest::console`), which the
+    // standalone host-model steps that include this
+    // file do not compile; without this the timer
+    // lifecycle model fails `-D warnings`.
+    #[allow(dead_code)]
     SecretLine,
     Unknown,
     Empty,
