@@ -127,7 +127,8 @@ class KernelInitContractTests(unittest.TestCase):
         probed = set(re.findall(r"-zyros_abi::([A-Z]+)", init))
         self.assertEqual(probed, {"EFAULT", "ENOSYS", "EPERM"})
         expected = {"EPERM", "ENOENT", "ECHILD", "EAGAIN",
-                    "ENOMEM", "EINVAL", "EPIPE", "ENOSPC", "EBUSY"}
+                    "ENOMEM", "EINVAL", "EPIPE", "ENOSPC", "EBUSY",
+                    "EEXIST", "ENOTDIR", "EISDIR", "ENOTEMPTY"}
         self.assertEqual(distinguished, expected)
         for name in distinguished | probed:
             self.assertIn(name, abi)
@@ -335,6 +336,11 @@ class SupervisorInitContractTests(unittest.TestCase):
             "REPLY_FS_BUSY": "fs: busy\n",
             "REPLY_FS_FULL": "fs: full\n",
             "REPLY_FS_ERROR": "fs: error\n",
+            "REPLY_FS_EXISTS": "fs: exists\n",
+            "REPLY_FS_NOT_DIR": "fs: not-dir\n",
+            "REPLY_FS_IS_DIR": "fs: is-dir\n",
+            "REPLY_FS_NOT_EMPTY": "fs: not-empty\n",
+            "REPLY_FS_RENAMED": "fs: renamed\n",
             "REPLY_FORMAT_CONFIRM":
                 "format: type 'format confirm' to erase disk\n",
             "REPLY_FORMAT_DONE": "format: done\n",
@@ -787,7 +793,7 @@ class FsContractTests(unittest.TestCase):
         self.assertEqual(abi["STORE_INSTALL_FORMAT"], 7)
         self.assertEqual(
             (abi["ABI_VERSION_MAJOR"], abi["ABI_VERSION_MINOR"]),
-            (0, 23))
+            (0, 24))
         syscall = read("src/execution/unified_guest/syscall.rs")
         self.assertIn("op == STORE_INSTALL_FORMAT", syscall)
         self.assertIn("check_consent", syscall)
@@ -855,6 +861,34 @@ class FsContractTests(unittest.TestCase):
         for name in ("RECORD_VERSION_V4", "ZYROSOB1",
                      "fn fs_put_big_record", "fn alloc_span",
                      "struct BigObjectCache"):
+            self.assertIn(name, storage)
+
+    def test_vfs_contract_across_layers(self):
+        # VFS-01: mkdir/rmdir/stat/mv lines (48..51),
+        # ABI v0.24 STORE_FS_VFS, v5 directory table.
+        operator = read("src/process/operator.rs")
+        for pin in ("Self::FsMkdir => 48,", "Self::FsRmdir => 49,",
+                    "Self::FsStat => 50,", "Self::FsRename => 51,",
+                    "fn vfs_path_is_valid", "fn fs_rename_parts"):
+            self.assertIn(pin, operator)
+        init = init_source()
+        for pin in ("48 => fs_mkdir_command(),", "51 => fs_rename_command(),",
+                    "sdk::store_fs_vfs", "VFS_OP_MKDIR", "VFS_OP_RENAME"):
+            self.assertIn(pin, init)
+        abi = abi_consts()
+        self.assertEqual(abi["STORE_FS_VFS"], 11)
+        self.assertEqual(
+            (abi["EEXIST"], abi["ENOTDIR"], abi["EISDIR"], abi["ENOTEMPTY"]),
+            (17, 20, 21, 39))
+        syscall = read("src/execution/unified_guest/syscall.rs")
+        self.assertIn("op == STORE_FS_VFS", syscall)
+        self.assertIn("handle_store_vfs", syscall)
+        io = read("src/execution/unified_guest/io.rs")
+        self.assertIn("AppendKind::Vfs", io)
+        storage = read("src/storage.rs")
+        for name in ("RECORD_VERSION_V5", "VFS_TABLE_MARKER",
+                     "fn vfs_mkdir_record", "fn vfs_rename_record",
+                     "fn vfs_child_at"):
             self.assertIn(name, storage)
 
 

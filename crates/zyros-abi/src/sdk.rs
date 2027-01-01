@@ -412,6 +412,41 @@ pub fn store_fs_get_big(buffer: &mut [u8], name: &[u8]) -> Result<usize, Error> 
     Error::decode(raw).map(|value| value as usize)
 }
 
+/// VFS-01 (ADR-154): one directory/path operation
+/// over the named-object store. `subop` is a
+/// `VFS_OP_*` constant; `payload` is the put data,
+/// rename target path, or putbig `total_len u16 LE`
+/// (empty for the other subops). List/stat/get/
+/// getbig results land at the buffer start.
+pub fn store_fs_vfs(
+    buffer: &mut [u8],
+    subop: u8,
+    path: &[u8],
+    payload: &[u8],
+) -> Result<usize, Error> {
+    if buffer.len() != FS_BUFFER_BYTES
+        || path.is_empty()
+        || path.len() > VFS_PATH_MAX_BYTES
+        || 2 + path.len() + payload.len() > FS_BUFFER_BYTES
+    {
+        return Err(Error(EINVAL));
+    }
+    buffer[0] = subop;
+    buffer[1] = path.len() as u8;
+    buffer[2..2 + path.len()].copy_from_slice(path);
+    buffer[2 + path.len()..2 + path.len() + payload.len()].copy_from_slice(payload);
+    // SAFETY: ptr/len describe the caller's own buffer.
+    let raw = unsafe {
+        raw_syscall(
+            SYS_STORE,
+            STORE_FS_VFS,
+            buffer.as_mut_ptr() as u64,
+            (2 + path.len() + payload.len()) as u64,
+        )
+    };
+    Error::decode(raw).map(|value| value as usize)
+}
+
 /// STO-01 (ADR-124) confirmed disk format/repair,
 /// init-only. Erases every storage slot and writes a
 /// fresh record (new node identity) before returning

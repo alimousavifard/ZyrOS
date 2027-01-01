@@ -227,6 +227,18 @@ pub const STORE_GPT_REPAIR: u64 = abi::STORE_GPT_REPAIR;
 pub const STORE_FS_PUT_BIG: u64 = abi::STORE_FS_PUT_BIG;
 #[allow(dead_code)]
 pub const STORE_FS_GET_BIG: u64 = abi::STORE_FS_GET_BIG;
+/// VFS-01 (ADR-154, ABI v0.24 append): directory/path
+/// store op over the named-object store.
+#[allow(dead_code)]
+pub const STORE_FS_VFS: u64 = abi::STORE_FS_VFS;
+#[allow(dead_code)]
+pub const EEXIST: i64 = abi::EEXIST;
+#[allow(dead_code)]
+pub const ENOTDIR: i64 = abi::ENOTDIR;
+#[allow(dead_code)]
+pub const EISDIR: i64 = abi::EISDIR;
+#[allow(dead_code)]
+pub const ENOTEMPTY: i64 = abi::ENOTEMPTY;
 #[allow(dead_code)]
 pub const FS_BUFFER_BYTES: usize = abi::FS_BUFFER_BYTES;
 #[allow(dead_code)]
@@ -2350,6 +2362,37 @@ mod tests {
                 46,
             ),
             (b"fs getbig blob".as_slice(), OperatorCommand::FsGetBig, 47),
+            (b"fs mkdir /docs".as_slice(), OperatorCommand::FsMkdir, 48),
+            (b"fs rmdir /docs".as_slice(), OperatorCommand::FsRmdir, 49),
+            (b"fs stat /docs".as_slice(), OperatorCommand::FsStat, 50),
+            (b"fs stat /".as_slice(), OperatorCommand::FsStat, 50),
+            (
+                b"fs mv /docs/a /docs/b".as_slice(),
+                OperatorCommand::FsRename,
+                51,
+            ),
+            (b"fs ls /docs".as_slice(), OperatorCommand::FsList, 32),
+            (b"fs put /docs/a hi".as_slice(), OperatorCommand::FsPut, 30),
+            (b"fs get /docs/a".as_slice(), OperatorCommand::FsGet, 31),
+            (b"fs rm /docs/a".as_slice(), OperatorCommand::FsDelete, 33),
+            (
+                b"fs putbig /docs/blob 900".as_slice(),
+                OperatorCommand::FsPutBig,
+                46,
+            ),
+            (
+                b"fs getbig /docs/blob".as_slice(),
+                OperatorCommand::FsGetBig,
+                47,
+            ),
+            (b"fs mkdir docs".as_slice(), OperatorCommand::Unknown, 0),
+            (b"fs mkdir /a//b".as_slice(), OperatorCommand::Unknown, 0),
+            (b"fs mkdir /../a".as_slice(), OperatorCommand::Unknown, 0),
+            (
+                b"fs mv /docs/a /other/b".as_slice(),
+                OperatorCommand::Unknown,
+                0,
+            ),
             (b"fs putbig blob 0".as_slice(), OperatorCommand::Unknown, 0),
             (
                 b"fs putbig blob 3841".as_slice(),
@@ -2436,6 +2479,7 @@ mod tests {
         );
         assert_eq!(STORE_FORMAT, 6);
         assert_eq!((STORE_FS_PUT_BIG, STORE_FS_GET_BIG), (9, 10));
+        assert_eq!(STORE_FS_VFS, 11);
         assert_eq!(
             fs_putbig_parts(b"fs putbig blob 1500"),
             Some((b"blob".as_slice(), 1500))

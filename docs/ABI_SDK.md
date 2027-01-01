@@ -1,9 +1,11 @@
 # ZyrOS ABI & SDK (AD-09)
 
-The user/kernel contract is **frozen at ABI v0.23**
+The user/kernel contract is **frozen at ABI v0.24**
 (ADR-107, appended by ADR-112, ADR-113, ADR-115,
 ADR-116, ADR-118, ADR-119, ADR-120, ADR-122, ADR-124,
-ADR-140, ADR-150 and ADR-152). STO-19 appends no
+ADR-140, ADR-150, ADR-152 and ADR-154). VFS-01 appends
+no syscall number: it adds the `STORE_FS_VFS` (11) op
+to `store` (directories/paths, init-only). STO-19 appends no
 syscall number: it adds the `STORE_FS_PUT_BIG` (9) and
 `STORE_FS_GET_BIG` (10) ops to `store` (multi-sector
 named objects, init-only). STO-17 appends no syscall number:
@@ -37,7 +39,7 @@ Rust init (`userspace/init`) runs entirely on the SDK. The single source of trut
 every ring-3 program compile against the same
 constants, so the two sides cannot drift. The
 `zyros-abi` package version tracks the ABI minor
-(`0.23.0` for ABI v0.23, ADR-126); every append
+(`0.24.0` for ABI v0.24, ADR-126); every append
 bumps the package version and this document
 together.
 
@@ -48,8 +50,8 @@ Four distinct numbers; do not conflate them:
 | Number | Value | Source of truth |
 |---|---|---|
 | Kernel package | `0.4.1` | root `Cargo.toml` |
-| ABI protocol | v0.23 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
-| `zyros-abi` package | `0.23.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
+| ABI protocol | v0.24 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
+| `zyros-abi` package | `0.24.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
 | Entry ABI | v1 | `ENTRY_ABI_VERSION` in `crates/zyros-abi/src/numbers.rs` |
 
 ## Compatibility rules
@@ -196,6 +198,29 @@ to the buffer and returns total_len; missing is
 `-ENOENT`, a torn chain `-EIO`. Operator surface:
 `fs putbig <name> <len>` / `fs getbig <name>`.
 
+VFS-01 `store` op (ABI v0.24, ADR-154):
+`STORE_FS_VFS` 11, init-only, buffer
+`[subop u8][path_len u8][path][payload]`. Paths are
+absolute, at most 63 bytes and 4 components, each a
+valid object name; `/` is list/stat only and legacy
+flat objects appear in the root. Subops: 1 mkdir,
+2 rmdir (empty only), 3 list (payload optional
+child-offset byte; output `[returned_count u8]` then
+whole `name:kind:size` entries, page until count 0),
+4 stat (`kind:size`), 5 rename (payload new path,
+same directory), 6 put (payload data), 7 get,
+8 delete, 9 putbig (payload `total_len u16 LE`),
+10 getbig (7-byte header). Mutations append one v5
+record and flush before returning (putbig chunks
+first, header last). Refusals: `-EPERM`
+non-init/read-only, `-EINVAL` bad path/shape,
+`-EEXIST`, `-ENOENT`, `-ENOTDIR`, `-EISDIR`,
+`-ENOTEMPTY`, `-ENOSPC`, `-EAGAIN` quota, `-EIO`
+torn chain/device failure. Operator surface:
+`fs mkdir|rmdir|stat <path>`, `fs mv <from> <to>`
+(codes 48-51); put/get/rm/ls/putbig/getbig also
+accept absolute paths.
+
 ## SDK
 
 Enable the `sdk` feature of `zyros-abi` for typed
@@ -244,7 +269,9 @@ convention. USR-01 adds the init-only wrappers
 STO-01 adds `store_format` (the caller owns the
 explicit-confirmation duty). FS-01 adds
 `store_fs_put`, `store_fs_get`,
-`store_fs_list` and `store_fs_delete` over the
+`store_fs_list` and `store_fs_delete`, STO-19 adds
+`store_fs_put_big`/`store_fs_get_big`, and VFS-01
+adds `store_fs_vfs` over the
 caller-supplied 256-byte buffer
 (the kernel still refuses non-init callers with
 `-EPERM`); negative results decode to `Error`, so a

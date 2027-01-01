@@ -40,9 +40,11 @@ use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 
 use zyros_abi::sdk::{self, Error};
 use zyros_abi::{
-    DATA_VA, EAGAIN, EBUSY, ECHILD, EINVAL, ENOENT, ENOMEM, ENOSPC, EPERM, EPIPE,
-    INIT_BOOT_FLAG_DEMO, NODE_OP_AGENT, NODE_OP_DEVICE, NODE_OP_HEALTH, NODE_OP_STATUS,
-    POWER_REBOOT, POWER_SHUTDOWN, SVC_CONTROL_RESTART, SVC_CONTROL_START, SVC_CONTROL_STOP,
+    DATA_VA, EAGAIN, EBUSY, ECHILD, EEXIST, EINVAL, EISDIR, ENOENT, ENOMEM, ENOSPC, ENOTDIR,
+    ENOTEMPTY, EPERM, EPIPE, INIT_BOOT_FLAG_DEMO, NODE_OP_AGENT, NODE_OP_DEVICE, NODE_OP_HEALTH,
+    NODE_OP_STATUS, POWER_REBOOT, POWER_SHUTDOWN, SVC_CONTROL_RESTART, SVC_CONTROL_START,
+    SVC_CONTROL_STOP, VFS_OP_DELETE, VFS_OP_GET, VFS_OP_GET_BIG, VFS_OP_LIST, VFS_OP_MKDIR,
+    VFS_OP_PUT, VFS_OP_PUT_BIG, VFS_OP_RENAME, VFS_OP_RMDIR, VFS_OP_STAT,
 };
 
 /// Operator reply texts, byte-exact with the blob's
@@ -88,6 +90,12 @@ const REPLY_FS_REFUSED: &[u8] = b"fs: refused\n";
 const REPLY_FS_BUSY: &[u8] = b"fs: busy\n";
 const REPLY_FS_FULL: &[u8] = b"fs: full\n";
 const REPLY_FS_ERROR: &[u8] = b"fs: error\n";
+/// VFS-01 (ADR-154) path refusal replies.
+const REPLY_FS_EXISTS: &[u8] = b"fs: exists\n";
+const REPLY_FS_NOT_DIR: &[u8] = b"fs: not-dir\n";
+const REPLY_FS_IS_DIR: &[u8] = b"fs: is-dir\n";
+const REPLY_FS_NOT_EMPTY: &[u8] = b"fs: not-empty\n";
+const REPLY_FS_RENAMED: &[u8] = b"fs: renamed\n";
 const REPLY_FORMAT_CONFIRM: &[u8] = b"format: type 'format confirm' to erase disk\n";
 const REPLY_FORMAT_DONE: &[u8] = b"format: done\n";
 const REPLY_FORMAT_REFUSED: &[u8] = b"format: refused\n";
@@ -640,6 +648,11 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
             // STO-19 multi-sector object commands (46/47).
             46 => fs_putbig_command(),
             47 => fs_getbig_command(),
+            // VFS-01 directory commands (48..=51).
+            48 => fs_mkdir_command(),
+            49 => fs_rmdir_command(),
+            50 => fs_stat_command(),
+            51 => fs_rename_command(),
             _ => bad(),
         }
     }
@@ -1117,6 +1130,10 @@ fn fs_error_reply(error: Error) {
         Error(EPERM) => reply(REPLY_FS_REFUSED),
         Error(EAGAIN) => reply(REPLY_FS_BUSY),
         Error(ENOSPC) => reply(REPLY_FS_FULL),
+        Error(EEXIST) => reply(REPLY_FS_EXISTS),
+        Error(ENOTDIR) => reply(REPLY_FS_NOT_DIR),
+        Error(EISDIR) => reply(REPLY_FS_IS_DIR),
+        Error(ENOTEMPTY) => reply(REPLY_FS_NOT_EMPTY),
         _ => reply(REPLY_FS_ERROR),
     }
 }
@@ -1129,6 +1146,93 @@ fn line_len() -> usize {
         len += 1;
     }
     len
+}
+
+/// VFS-01: basename of a path target (the whole
+/// target for a flat name).
+fn target_basename(target: &[u8]) -> &[u8] {
+    match target.iter().rposition(|&byte| byte == b'/') {
+        Some(at) => &target[at + 1..],
+        None => target,
+    }
+}
+
+/// VFS-01: copy the line slice `start..end` into a
+/// 64-byte stack buffer; the kernel already validated
+/// the exact command shape.
+fn line_arg(start: usize, end: usize) -> ([u8; 64], usize) {
+    let mut arg = [0u8; 64];
+    let len = end - start;
+    if len == 0 || len > arg.len() {
+        bad();
+    }
+    arg[..len].copy_from_slice(&line()[start..end]);
+    (arg, len)
+}
+
+fn fs_mkdir_command() {
+    let total = line_len();
+    let (path, len) = line_arg(9, total);
+    match sdk::store_fs_vfs(out(), VFS_OP_MKDIR, &path[..len], &[]) {
+        Ok(0) => reply(REPLY_FS_STORED),
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+fn fs_rmdir_command() {
+    let total = line_len();
+    let (path, len) = line_arg(9, total);
+    match sdk::store_fs_vfs(out(), VFS_OP_RMDIR, &path[..len], &[]) {
+        Ok(0) => reply(REPLY_FS_REMOVED),
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+fn fs_stat_command() {
+    let total = line_len();
+    let (path, len) = line_arg(8, total);
+    match sdk::store_fs_vfs(out(), VFS_OP_STAT, &path[..len], &[]) {
+        Ok(reply_len) if reply_len <= 16 => {
+            // Buffer holds `kind:size`; prefix the path.
+            let mut stat = [0u8; 16];
+            stat[..reply_len].copy_from_slice(&out()[..reply_len]);
+            let mut cursor = push_bytes(0, b"fs: ");
+            cursor = push_bytes(cursor, &path[..len]);
+            cursor = push_bytes(cursor, b" ");
+            cursor = push_bytes(cursor, &stat[..reply_len]);
+            out()[cursor] = b'\n';
+            write_exact(&out()[..cursor + 1]);
+        }
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+fn fs_rename_command() {
+    // "fs mv <from> <to>".
+    let total = line_len();
+    let mut split = 6usize;
+    while split < total && line()[split] != b' ' {
+        split += 1;
+    }
+    if split >= total || split == 6 {
+        bad();
+    }
+    let (from, from_len) = line_arg(6, split);
+    let (to, to_len) = line_arg(split + 1, total);
+    if target_basename(&from[..from_len]) == FABRIC_KEY_OBJECT
+        || target_basename(&to[..to_len]) == FABRIC_KEY_OBJECT
+    {
+        reply(REPLY_FS_REFUSED);
+        return;
+    }
+    match sdk::store_fs_vfs(out(), VFS_OP_RENAME, &from[..from_len], &to[..to_len]) {
+        Ok(0) => reply(REPLY_FS_RENAMED),
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
+    }
 }
 
 fn fs_put_command() {
@@ -1149,13 +1253,18 @@ fn fs_put_command() {
     // inside this process's RW page, lengths checked
     // against the line the kernel validated.
     let name = unsafe { core::slice::from_raw_parts(line_ptr.add(7), split - 7) };
-    if name == FABRIC_KEY_OBJECT {
+    if target_basename(name) == FABRIC_KEY_OBJECT {
         reply(REPLY_FS_REFUSED);
         return;
     }
     // SAFETY: see above.
     let text = unsafe { core::slice::from_raw_parts(line_ptr.add(split + 1), total - split - 1) };
-    match sdk::store_fs_put(out(), name, text) {
+    let result = if name.first() == Some(&b'/') {
+        sdk::store_fs_vfs(out(), VFS_OP_PUT, name, text)
+    } else {
+        sdk::store_fs_put(out(), name, text)
+    };
+    match result {
         Ok(written) if written == text.len() => reply(REPLY_FS_STORED),
         Ok(_) => bad(),
         Err(error) => fs_error_reply(error),
@@ -1169,25 +1278,44 @@ fn fs_get_command() {
     if total <= 7 {
         bad();
     }
-    let mut name = [0u8; 16];
+    let mut name = [0u8; 64];
     let name_len = total - 7;
     if name_len > name.len() {
         bad();
     }
     name[..name_len].copy_from_slice(&line()[7..total]);
-    if &name[..name_len] == FABRIC_KEY_OBJECT {
+    if target_basename(&name[..name_len]) == FABRIC_KEY_OBJECT {
         reply(REPLY_FS_REFUSED);
         return;
     }
-    match sdk::store_fs_get(out(), &name[..name_len]) {
+    let result = if name[0] == b'/' {
+        sdk::store_fs_vfs(out(), VFS_OP_GET, &name[..name_len], &[])
+    } else {
+        sdk::store_fs_get(out(), &name[..name_len])
+    };
+    match result {
         Ok(len) if len <= 192 => {
             let prefix = 4 + name_len + 1;
-            out().copy_within(0..len, prefix);
-            out()[..4].copy_from_slice(b"fs: ");
-            out()[4..4 + name_len].copy_from_slice(&name[..name_len]);
-            out()[4 + name_len] = b'=';
-            out()[prefix + len] = b'\n';
-            write_exact(&out()[..prefix + len + 1]);
+            if prefix + len + 1 <= 256 {
+                out().copy_within(0..len, prefix);
+                out()[..4].copy_from_slice(b"fs: ");
+                out()[4..4 + name_len].copy_from_slice(&name[..name_len]);
+                out()[4 + name_len] = b'=';
+                out()[prefix + len] = b'\n';
+                write_exact(&out()[..prefix + len + 1]);
+            } else {
+                // Split writes: a 63-byte path plus 192
+                // data bytes cannot share the buffer.
+                let mut data = [0u8; 192];
+                data[..len].copy_from_slice(&out()[..len]);
+                let mut cursor = push_bytes(0, b"fs: ");
+                cursor = push_bytes(cursor, &name[..name_len]);
+                cursor = push_bytes(cursor, b"=");
+                write_exact(&out()[..cursor]);
+                out()[..len].copy_from_slice(&data[..len]);
+                out()[len] = b'\n';
+                write_exact(&out()[..len + 1]);
+            }
         }
         Ok(_) => bad(),
         Err(error) => fs_error_reply(error),
@@ -1205,13 +1333,13 @@ fn fs_putbig_command() {
     if split >= total || split == 10 {
         bad();
     }
-    let mut name = [0u8; 16];
+    let mut name = [0u8; 64];
     let name_len = split - 10;
     if name_len > name.len() {
         bad();
     }
     name[..name_len].copy_from_slice(&line()[10..split]);
-    if &name[..name_len] == FABRIC_KEY_OBJECT {
+    if target_basename(&name[..name_len]) == FABRIC_KEY_OBJECT {
         reply(REPLY_FS_REFUSED);
         return;
     }
@@ -1222,7 +1350,17 @@ fn fs_putbig_command() {
         }
         len = len * 10 + usize::from(digit - b'0');
     }
-    match sdk::store_fs_put_big(out(), &name[..name_len], len) {
+    let result = if name[0] == b'/' {
+        sdk::store_fs_vfs(
+            out(),
+            VFS_OP_PUT_BIG,
+            &name[..name_len],
+            &(len as u16).to_le_bytes(),
+        )
+    } else {
+        sdk::store_fs_put_big(out(), &name[..name_len], len)
+    };
+    match result {
         Ok(written) if written == len => reply(REPLY_FS_STORED),
         Ok(_) => bad(),
         Err(error) => fs_error_reply(error),
@@ -1236,17 +1374,22 @@ fn fs_getbig_command() {
     if total <= 10 {
         bad();
     }
-    let mut name = [0u8; 16];
+    let mut name = [0u8; 64];
     let name_len = total - 10;
     if name_len > name.len() {
         bad();
     }
     name[..name_len].copy_from_slice(&line()[10..total]);
-    if &name[..name_len] == FABRIC_KEY_OBJECT {
+    if target_basename(&name[..name_len]) == FABRIC_KEY_OBJECT {
         reply(REPLY_FS_REFUSED);
         return;
     }
-    match sdk::store_fs_get_big(out(), &name[..name_len]) {
+    let result = if name[0] == b'/' {
+        sdk::store_fs_vfs(out(), VFS_OP_GET_BIG, &name[..name_len], &[])
+    } else {
+        sdk::store_fs_get_big(out(), &name[..name_len])
+    };
+    match result {
         Ok(len) if (1..=3840).contains(&len) => {
             let crc = u32::from_le_bytes(out()[2..6].try_into().unwrap());
             let chunks = out()[6];
@@ -1270,6 +1413,51 @@ fn fs_getbig_command() {
 }
 
 fn fs_list_command() {
+    // "fs ls" (flat) or "fs ls <path>" (VFS-01,
+    // paginated whole entries streamed page by page).
+    let total = line_len();
+    if total > 5 {
+        let (path, len) = line_arg(6, total);
+        let mut offset = 0u8;
+        let mut first = true;
+        loop {
+            match sdk::store_fs_vfs(out(), VFS_OP_LIST, &path[..len], &[offset]) {
+                Ok(1) => {
+                    // Only the count byte: no entries.
+                    if first {
+                        reply(REPLY_FS_EMPTY);
+                    } else {
+                        reply(b"\n");
+                    }
+                    return;
+                }
+                Ok(page_len) if page_len <= 256 => {
+                    let returned = out()[0];
+                    if returned == 0 {
+                        bad();
+                    }
+                    // Shift entries right for the prefix
+                    // (`fs: ` first page, one space after).
+                    if first {
+                        out().copy_within(1..page_len, 4);
+                        out()[..4].copy_from_slice(b"fs: ");
+                        write_exact(&out()[..page_len + 3]);
+                    } else {
+                        out().copy_within(1..page_len, 2);
+                        out()[1] = b' ';
+                        write_exact(&out()[..page_len + 1]);
+                    }
+                    first = false;
+                    offset += returned;
+                }
+                Ok(_) => bad(),
+                Err(error) => {
+                    fs_error_reply(error);
+                    return;
+                }
+            }
+        }
+    }
     match sdk::store_fs_list(out()) {
         Ok(0) => reply(REPLY_FS_EMPTY),
         Ok(len) if len <= 190 => {
@@ -1289,17 +1477,22 @@ fn fs_delete_command() {
     if total <= 6 {
         bad();
     }
-    let mut name = [0u8; 16];
+    let mut name = [0u8; 64];
     let name_len = total - 6;
     if name_len > name.len() {
         bad();
     }
     name[..name_len].copy_from_slice(&line()[6..total]);
-    if &name[..name_len] == FABRIC_KEY_OBJECT {
+    if target_basename(&name[..name_len]) == FABRIC_KEY_OBJECT {
         reply(REPLY_FS_REFUSED);
         return;
     }
-    match sdk::store_fs_delete(out(), &name[..name_len]) {
+    let result = if name[0] == b'/' {
+        sdk::store_fs_vfs(out(), VFS_OP_DELETE, &name[..name_len], &[])
+    } else {
+        sdk::store_fs_delete(out(), &name[..name_len])
+    };
+    match result {
         Ok(0) => reply(REPLY_FS_REMOVED),
         Ok(_) => bad(),
         Err(error) => fs_error_reply(error),

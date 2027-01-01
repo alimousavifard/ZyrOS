@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.23. STO-19 appends
+//! Append-only user/kernel ABI v0.24. VFS-01 appends
+//! the `STORE_FS_VFS` store op; STO-19 appends
 //! the `STORE_GPT_REPAIR` store op; STO-07 appends
 //! the `STORE_INSTALL_FORMAT` store op; STO-01 appends
 //! the `STORE_FORMAT` store op (below); FAB-02 appends
@@ -32,7 +33,7 @@
 #[allow(dead_code)]
 pub const ABI_VERSION_MAJOR: u64 = 0;
 #[allow(dead_code)]
-pub const ABI_VERSION_MINOR: u64 = 23;
+pub const ABI_VERSION_MINOR: u64 = 24;
 /// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
 /// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
 /// publishes magic at `DATA_VA` and pid at
@@ -170,6 +171,51 @@ pub const STORE_GPT_REPAIR: u64 = 8;
 /// chain `-EIO`, recovery mount put `-EPERM`.
 pub const STORE_FS_PUT_BIG: u64 = 9;
 pub const STORE_FS_GET_BIG: u64 = 10;
+/// VFS-01 (ADR-154): directories/paths over the
+/// named-object store, init-only. Buffer is
+/// `[subop u8][path_len u8][path][payload]`; path is
+/// absolute, at most 63 bytes and 4 components, each
+/// a valid object name (root `/` only for list/stat).
+/// Subops: 1 mkdir, 2 rmdir (empty only), 3 list
+/// (buffer gets `name:kind:size` entries joined by
+/// spaces), 4 stat (buffer gets `kind:size`), 5
+/// rename (payload is the new path, same directory),
+/// 6 put (payload is data, returns its length), 7
+/// get (data at buffer start), 8 delete, 9 putbig
+/// (payload `total_len u16 LE`, generated pattern),
+/// 10 getbig (7-byte header like STORE_FS_GET_BIG).
+/// Legacy flat objects appear in the root. Every
+/// mutation is one whole-record append (v5 directory
+/// table) flushed before returning; putbig flushes
+/// chunks first and the header last. Refusals:
+/// `-EPERM` non-init/read-only, `-EINVAL` bad
+/// path/shape, `-EEXIST` path exists, `-ENOENT`
+/// missing, `-ENOTDIR`, `-EISDIR`, `-ENOTEMPTY`,
+/// `-ENOSPC` capacity, `-EAGAIN` quota, `-EIO`
+/// torn big chain/device failure.
+pub const STORE_FS_VFS: u64 = 11;
+#[allow(dead_code)]
+pub const VFS_OP_MKDIR: u8 = 1;
+#[allow(dead_code)]
+pub const VFS_OP_RMDIR: u8 = 2;
+#[allow(dead_code)]
+pub const VFS_OP_LIST: u8 = 3;
+#[allow(dead_code)]
+pub const VFS_OP_STAT: u8 = 4;
+#[allow(dead_code)]
+pub const VFS_OP_RENAME: u8 = 5;
+#[allow(dead_code)]
+pub const VFS_OP_PUT: u8 = 6;
+#[allow(dead_code)]
+pub const VFS_OP_GET: u8 = 7;
+#[allow(dead_code)]
+pub const VFS_OP_DELETE: u8 = 8;
+#[allow(dead_code)]
+pub const VFS_OP_PUT_BIG: u8 = 9;
+#[allow(dead_code)]
+pub const VFS_OP_GET_BIG: u8 = 10;
+#[allow(dead_code)]
+pub const VFS_PATH_MAX_BYTES: usize = 63;
 #[allow(dead_code)]
 pub const BIG_OBJECT_MAX_BYTES: usize = 3840;
 pub const FS_BUFFER_BYTES: usize = 256;
@@ -274,3 +320,8 @@ pub const EIO: i64 = 5;
 /// mutation appended nothing; deleting or shrinking
 /// an object makes room.
 pub const ENOSPC: i64 = 28;
+/// VFS-01 (ADR-154) path refusal classes.
+pub const EEXIST: i64 = 17;
+pub const ENOTDIR: i64 = 20;
+pub const EISDIR: i64 = 21;
+pub const ENOTEMPTY: i64 = 39;

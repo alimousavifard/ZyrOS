@@ -231,7 +231,8 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
             cursor = 0
             for step in steps:
                 cursor = section.index(step, cursor) + len(step)
-        self.assertEqual(begin.count("WindowPlans = core::array::from_fn"), 2)
+        self.assertEqual(begin.count("retained_plan_workspace()"), 1)
+        self.assertIn("workspace.pre.iter_mut().chain(workspace.post.iter_mut())", begin)
         self.assertEqual(tx.count("invalidate_private_window("), 4)
 
     def test_pair_gate_requires_independent_counts_and_both_rejections(self):
@@ -260,14 +261,15 @@ class ApicActiveTransactionPlanTests(unittest.TestCase):
         tx = (ROOT / "src/arch/x86_64/interrupts/active_apic_transaction.rs").read_text()
         check = tx.split("fn revalidate_retained_subtree", 1)[1].split("fn page_table_index", 1)[0]
         steps = (
-            "let mut pre: WindowPlans", "prepare_active_transaction(", "&mut pre,",
-            "audit_offline_entries(", "let mut post: WindowPlans", "build_window_plans(&mut post",
-            "pre_plans != post_plans", "!covers_window(&pre", "!covers_window(&post",
-            "pre[1].take()", "let gap_rejected = !covers_window(&pre", "pre[1] = target",
-            "post.swap(0, post_plans - 1)", "let swap_rejected = !covers_window(&post",
+            "let workspace = retained_plan_workspace();", "let pre = &mut workspace.pre;",
+            "let post = &mut workspace.post;", "prepare_active_transaction(",
+            "audit_offline_entries(", "build_window_plans(post",
+            "pre_plans != post_plans", "!covers_window(pre", "!covers_window(post",
+            "pre[1].take()", "let gap_rejected = !covers_window(pre", "pre[1] = target",
+            "post.swap(0, post_plans - 1)", "let swap_rejected = !covers_window(post",
             "post.swap(0, post_plans - 1)", "!gap_rejected", "!swap_rejected",
-            "!covers_window(&pre", "!covers_window(&post", "verify_cpu_state(",
-            "let mut pending = UnpublishedApicTransaction", "retained,", "pre: &mut pre,", "post: &mut post,",
+            "!covers_window(pre", "!covers_window(post", "verify_cpu_state(",
+            "let mut pending = UnpublishedApicTransaction", "retained,", "pre,", "post,",
             ".probe_parent_cas(", "link.verify_and_detach(", "pending.abort(", "Ok(CheckedApicAbort",
         )
         cursor = 0

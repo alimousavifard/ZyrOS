@@ -118,6 +118,20 @@ pub const CHUNK_DATA_BYTES: usize = SECTOR_BYTES - CHUNK_HEADER_BYTES;
 pub const BIG_OBJECT_MAX_BYTES: usize = BIG_OBJECT_MAX_CHUNKS * CHUNK_DATA_BYTES;
 /// STO-19 chunk sector magic, bytes 0..8.
 pub const CHUNK_MAGIC: &[u8; 8] = b"ZYROSOB1";
+/// VFS-01 (ADR-154) record version carrying a directory
+/// table tail after the small entries and the optional
+/// big-object descriptor. Older kernels class it
+/// unsupported (FIX-02) and never overwrite it.
+pub const RECORD_VERSION_V5: u32 = 5;
+/// VFS-01: maximum absolute path length in bytes.
+pub const VFS_PATH_MAX_BYTES: usize = 63;
+/// VFS-01: maximum path components below the root.
+pub const VFS_MAX_DEPTH: usize = 4;
+/// VFS-01: maximum persisted directory/file entries.
+pub const VFS_MAX_ENTRIES: usize = 12;
+/// VFS-01 directory-table marker. It cannot collide
+/// with a big-object descriptor name length (<= 16).
+pub const VFS_TABLE_MARKER: u8 = 0x56;
 /// Legacy NV-07 record version, still accepted on decode.
 pub const RECORD_VERSION_V1: u32 = 1;
 /// Byte offset of the node identity inside a v2 record.
@@ -225,6 +239,235 @@ impl Record {
     pub fn big_object(&self) -> Option<BigObject> {
         parse_big_descriptor(&self.objects, self.objects_len)
     }
+
+    /// VFS-01: byte offset of the directory table in
+    /// the packed region, if present. The region is
+    /// validated at decode/mutation, so walking the
+    /// small entries and descriptor cannot overrun.
+    pub fn vfs_table_offset(&self) -> Option<usize> {
+        if self.objects_len == 0 {
+            return None;
+        }
+        let mut cursor = 1usize;
+        for index in 0..self.object_count() {
+            let (name, data) = self.object_at(index)?;
+            cursor += 2 + name.len() + data.len();
+        }
+        if let Some(big) = self.big_object() {
+            cursor += big_descriptor_len(big.name_len, big.chunk_count);
+        }
+        (cursor < self.objects_len && self.objects[cursor] == VFS_TABLE_MARKER).then_some(cursor)
+    }
+
+    /// VFS-01: number of directory-table entries.
+    pub fn vfs_entry_count(&self) -> usize {
+        self.vfs_table_offset()
+            .map_or(0, |at| usize::from(self.objects[at + 1]))
+    }
+
+    /// VFS-01: the `index`-th entry as (kind, path).
+    pub fn vfs_entry_at(&self, index: usize) -> Option<(VfsKind, &[u8])> {
+        let mut cursor = self.vfs_table_offset()? + 2;
+        for entry in 0..self.vfs_entry_count() {
+            let kind = VfsKind::from_byte(self.objects[cursor])?;
+            let path_len = usize::from(self.objects[cursor + 1]);
+            let path = &self.objects[cursor + 2..cursor + 2 + path_len];
+            if entry == index {
+                return Some((kind, path));
+            }
+            cursor += 2 + path_len;
+        }
+        None
+    }
+
+    fn vfs_find(&self, path: &[u8]) -> Option<VfsKind> {
+        (0..self.vfs_entry_count()).find_map(|index| {
+            let (kind, entry_path) = self.vfs_entry_at(index)?;
+            (entry_path == path).then_some(kind)
+        })
+    }
+
+    fn object_size(&self, name: &[u8]) -> Option<usize> {
+        if let Some(data) = self.object_get(name) {
+            return Some(data.len());
+        }
+        self.big_object()
+            .filter(|big| big.name_bytes() == name)
+            .map(|big| big.total_len)
+    }
+
+    /// VFS-01: stat one absolute path. Legacy flat
+    /// objects (no table entry) appear in the root.
+    pub fn vfs_stat(&self, path: &[u8]) -> Option<VfsStat> {
+        if path == b"/" {
+            return Some(VfsStat {
+                kind: VfsKind::Dir,
+                size: 0,
+            });
+        }
+        if !vfs_path_is_valid(path) {
+            return None;
+        }
+        match self.vfs_find(path) {
+            Some(VfsKind::Dir) => Some(VfsStat {
+                kind: VfsKind::Dir,
+                size: 0,
+            }),
+            Some(VfsKind::File) => Some(VfsStat {
+                kind: VfsKind::File,
+                size: self.object_size(vfs_basename(path))?,
+            }),
+            None if vfs_parent(path) == b"/" => {
+                self.object_size(vfs_basename(path)).map(|size| VfsStat {
+                    kind: VfsKind::File,
+                    size,
+                })
+            }
+            None => None,
+        }
+    }
+
+    /// VFS-01: number of direct children of a directory.
+    pub fn vfs_child_count(&self, dir: &[u8]) -> usize {
+        let mut count = 0;
+        while self.vfs_child_at(dir, count).is_some() {
+            count += 1;
+        }
+        count
+    }
+
+    /// VFS-01: the `index`-th direct child of `dir` as
+    /// (kind, basename, size). Table entries come
+    /// first in persisted order, then legacy root
+    /// objects when listing `/`.
+    pub fn vfs_child_at(&self, dir: &[u8], index: usize) -> Option<(VfsKind, &[u8], usize)> {
+        if self.vfs_stat(dir).map(|stat| stat.kind) != Some(VfsKind::Dir) {
+            return None;
+        }
+        let mut seen = 0usize;
+        for entry in 0..self.vfs_entry_count() {
+            let (kind, path) = self.vfs_entry_at(entry)?;
+            if vfs_parent(path) != dir {
+                continue;
+            }
+            if seen == index {
+                let size = if kind == VfsKind::File {
+                    self.object_size(vfs_basename(path))?
+                } else {
+                    0
+                };
+                return Some((kind, vfs_basename(path), size));
+            }
+            seen += 1;
+        }
+        if dir == b"/" {
+            for object in 0..self.object_count() {
+                let (name, data) = self.object_at(object)?;
+                if self.vfs_file_path_for(name).is_some() {
+                    continue;
+                }
+                if seen == index {
+                    return Some((VfsKind::File, name, data.len()));
+                }
+                seen += 1;
+            }
+            if let Some(big) = self.big_object() {
+                if self.vfs_file_path_for(big.name_bytes()).is_none() && seen == index {
+                    // Name slice borrowed from the region,
+                    // not from the parsed descriptor copy.
+                    let mut at = 1usize;
+                    for object in 0..self.object_count() {
+                        let (name, data) = self.object_at(object)?;
+                        at += 2 + name.len() + data.len();
+                    }
+                    let name = &self.objects[at + 1..at + 1 + big.name_len];
+                    return Some((VfsKind::File, name, big.total_len));
+                }
+            }
+        }
+        None
+    }
+
+    /// VFS-01: persisted path of the file object
+    /// `name`, if it has a table entry.
+    pub fn vfs_file_path_for(&self, name: &[u8]) -> Option<&[u8]> {
+        (0..self.vfs_entry_count()).find_map(|index| {
+            let (kind, path) = self.vfs_entry_at(index)?;
+            (kind == VfsKind::File && vfs_basename(path) == name).then_some(path)
+        })
+    }
+}
+
+/// VFS-01 (ADR-154): directory-table entry kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VfsKind {
+    Dir,
+    File,
+}
+
+impl VfsKind {
+    fn from_byte(byte: u8) -> Option<Self> {
+        match byte {
+            1 => Some(Self::Dir),
+            2 => Some(Self::File),
+            _ => None,
+        }
+    }
+    fn to_byte(self) -> u8 {
+        match self {
+            Self::Dir => 1,
+            Self::File => 2,
+        }
+    }
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dir => "dir",
+            Self::File => "file",
+        }
+    }
+}
+
+/// VFS-01: stat result for one path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VfsStat {
+    pub kind: VfsKind,
+    pub size: usize,
+}
+
+/// VFS-01 path contract: absolute, 2..=63 bytes (the
+/// root `/` is handled separately), at most 4
+/// components, each a valid object name (so no `.`,
+/// `..`, empty components, trailing slash or other
+/// separators can ever be represented).
+pub fn vfs_path_is_valid(path: &[u8]) -> bool {
+    if path.len() < 2 || path.len() > VFS_PATH_MAX_BYTES || path[0] != b'/' {
+        return false;
+    }
+    let mut depth = 0usize;
+    for component in path[1..].split(|&byte| byte == b'/') {
+        depth += 1;
+        if depth > VFS_MAX_DEPTH || !object_name_is_valid(component) {
+            return false;
+        }
+    }
+    true
+}
+
+/// VFS-01: parent directory of a valid non-root path
+/// (`/` for a root child).
+pub fn vfs_parent(path: &[u8]) -> &[u8] {
+    match path.iter().rposition(|&byte| byte == b'/') {
+        Some(0) | None => b"/",
+        Some(at) => &path[..at],
+    }
+}
+
+/// VFS-01: final component of a valid non-root path.
+pub fn vfs_basename(path: &[u8]) -> &[u8] {
+    match path.iter().rposition(|&byte| byte == b'/') {
+        Some(at) => &path[at + 1..],
+        None => path,
+    }
 }
 
 /// STO-19 (ADR-152): multi-sector object descriptor.
@@ -279,10 +522,13 @@ fn parse_big_descriptor(
     for _ in 0..count {
         cursor += 2 + usize::from(region[cursor]) + usize::from(region[cursor + 1]);
     }
-    if cursor >= objects_len {
+    if cursor >= objects_len || region[cursor] == VFS_TABLE_MARKER {
         return None;
     }
     let name_len = usize::from(region[cursor]);
+    if name_len == 0 || name_len > OBJECT_NAME_MAX_BYTES {
+        return None;
+    }
     let mut at = cursor + 1;
     let mut name = [0u8; OBJECT_NAME_MAX_BYTES];
     name[..name_len].copy_from_slice(&region[at..at + name_len]);
@@ -524,6 +770,14 @@ pub enum FsError {
     /// append refuses and nothing is written. The
     /// syscall surface answers `-ENOSPC`.
     SequenceExhausted,
+    /// VFS-01: path already exists.
+    Exists,
+    /// VFS-01: a path component is a file.
+    NotDir,
+    /// VFS-01: the path is a directory.
+    IsDir,
+    /// VFS-01: directory still has children.
+    NotEmpty,
 }
 
 /// Object name contract: 1..=16 bytes, first byte
@@ -541,7 +795,8 @@ pub fn object_name_is_valid(name: &[u8]) -> bool {
 /// Validate a packed object region (the bytes after the
 /// count byte are entries; the rest of the sector tail
 /// must be zero padding). Returns the used length.
-fn validate_object_region(region: &[u8; OBJECT_REGION_BYTES], allow_big: bool) -> Option<usize> {
+fn validate_object_region(region: &[u8; OBJECT_REGION_BYTES], version: u32) -> Option<usize> {
+    let allow_big = version >= RECORD_VERSION_V4;
     let count = usize::from(region[0]);
     if count > MAX_OBJECTS || (count == 0 && !allow_big) {
         return None;
@@ -575,7 +830,11 @@ fn validate_object_region(region: &[u8; OBJECT_REGION_BYTES], allow_big: bool) -
     // STO-19: a v4 region may carry one big-object
     // descriptor tail after the small entries; a v3
     // region must end exactly at the small entries.
-    if cursor < OBJECT_REGION_BYTES && region[cursor] != 0 {
+    let mut big_name: &[u8] = &[];
+    if cursor < OBJECT_REGION_BYTES
+        && region[cursor] != 0
+        && !(version == RECORD_VERSION_V5 && region[cursor] == VFS_TABLE_MARKER)
+    {
         if !allow_big {
             return None;
         }
@@ -609,14 +868,93 @@ fn validate_object_region(region: &[u8; OBJECT_REGION_BYTES], allow_big: bool) -
         {
             return None;
         }
+        big_name = name;
         cursor = fixed + 4 * chunk_count;
         if cursor > OBJECT_REGION_BYTES {
             return None;
         }
-    } else if allow_big && count == 0 {
+    } else if version == RECORD_VERSION_V4 && count == 0 {
         // v4 with neither small objects nor a descriptor
         // is not a form this writer produces.
         return None;
+    }
+    // VFS-01: a v5 region carries a directory table
+    // after the small entries/descriptor; earlier
+    // versions must end exactly there.
+    if version == RECORD_VERSION_V5 {
+        if cursor + 2 > OBJECT_REGION_BYTES || region[cursor] != VFS_TABLE_MARKER {
+            return None;
+        }
+        let entries = usize::from(region[cursor + 1]);
+        if entries == 0 || entries > VFS_MAX_ENTRIES {
+            return None;
+        }
+        cursor += 2;
+        // Bounded entry index for cross-checks; paths
+        // borrow the region, nothing is copied.
+        let mut table: [(VfsKind, &[u8]); VFS_MAX_ENTRIES] = [(VfsKind::Dir, &[]); VFS_MAX_ENTRIES];
+        for slot in table.iter_mut().take(entries) {
+            if cursor + 2 > OBJECT_REGION_BYTES {
+                return None;
+            }
+            let kind = VfsKind::from_byte(region[cursor])?;
+            let path_len = usize::from(region[cursor + 1]);
+            let end = cursor + 2 + path_len;
+            if end > OBJECT_REGION_BYTES {
+                return None;
+            }
+            let path = &region[cursor + 2..end];
+            if !vfs_path_is_valid(path) {
+                return None;
+            }
+            *slot = (kind, path);
+            cursor = end;
+        }
+        for index in 0..entries {
+            let (kind, path) = table[index];
+            // Unique paths; unique file basenames (the
+            // flat object namespace underneath).
+            for &(other_kind, other_path) in &table[index + 1..entries] {
+                if path == other_path
+                    || (kind == VfsKind::File
+                        && other_kind == VfsKind::File
+                        && vfs_basename(path) == vfs_basename(other_path))
+                {
+                    return None;
+                }
+            }
+            // A non-root parent must be a directory entry.
+            let parent = vfs_parent(path);
+            if parent != b"/"
+                && !table[..entries]
+                    .iter()
+                    .any(|&(k, p)| k == VfsKind::Dir && p == parent)
+            {
+                return None;
+            }
+            match kind {
+                VfsKind::File => {
+                    // The backing object must exist.
+                    let base = vfs_basename(path);
+                    let backed =
+                        names[..count].iter().any(|(name, _)| *name == base) || big_name == base;
+                    if !backed {
+                        return None;
+                    }
+                }
+                VfsKind::Dir => {
+                    // A root directory must not shadow a
+                    // legacy flat object of the same name.
+                    if parent == b"/" {
+                        let base = vfs_basename(path);
+                        if names[..count].iter().any(|(name, _)| *name == base) || big_name == base
+                        {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
     }
     if region[cursor..].iter().any(|&byte| byte != 0) {
         return None;
@@ -753,6 +1091,8 @@ pub fn encode_record(record: &Record) -> [u8; SECTOR_BYTES] {
     sector[..8].copy_from_slice(RECORD_MAGIC);
     let version = if record.objects_len == 0 {
         RECORD_VERSION
+    } else if record.vfs_entry_count() > 0 {
+        RECORD_VERSION_V5
     } else if record.big_object().is_some() {
         RECORD_VERSION_V4
     } else {
@@ -798,6 +1138,7 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
         && version != RECORD_VERSION_V1
         && version != RECORD_VERSION_V3
         && version != RECORD_VERSION_V4
+        && version != RECORD_VERSION_V5
         && stored_crc == sector_crc(sector)
     {
         return (SlotClass::Unsupported, None);
@@ -806,7 +1147,8 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
         || (version != RECORD_VERSION
             && version != RECORD_VERSION_V1
             && version != RECORD_VERSION_V3
-            && version != RECORD_VERSION_V4)
+            && version != RECORD_VERSION_V4
+            && version != RECORD_VERSION_V5)
         || stored_crc != sector_crc(sector)
     {
         return (SlotClass::Corrupt, None);
@@ -839,8 +1181,8 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
     // node identity, exactly like v2.
     let mut region = [0u8; OBJECT_REGION_BYTES];
     region.copy_from_slice(&sector[OBJECTS_OFFSET..]);
-    let objects_len = if version == RECORD_VERSION_V3 || version == RECORD_VERSION_V4 {
-        match validate_object_region(&region, version == RECORD_VERSION_V4) {
+    let objects_len = if version >= RECORD_VERSION_V3 {
+        match validate_object_region(&region, version) {
             Some(used) => used,
             None => return (SlotClass::Corrupt, None),
         }
@@ -1307,6 +1649,16 @@ pub struct StoreState {
     pub formats: u64,
 }
 
+/// VFS-01: one directory-table change applied while
+/// rebuilding a record region.
+#[derive(Clone, Copy)]
+enum VfsAction<'a> {
+    Keep,
+    Add(VfsKind, &'a [u8]),
+    Remove(&'a [u8]),
+    Rename(&'a [u8], &'a [u8]),
+}
+
 impl StoreState {
     /// Mount from a slot scan, before the boot append: the
     /// boot counter is the last-good counter (0 when no
@@ -1647,6 +1999,307 @@ impl StoreState {
         &self.record.objects[cursor..self.record.objects_len]
     }
 
+    /// VFS-01: descriptor tail without the directory
+    /// table (empty when no big object).
+    fn descriptor_tail(&self) -> &[u8] {
+        let tail = self.big_tail();
+        match self.record.big_object() {
+            Some(big) => &tail[..big_descriptor_len(big.name_len, big.chunk_count)],
+            None => &[],
+        }
+    }
+
+    /// VFS-01: write the directory table at `cursor`
+    /// in a rebuilt region, applying `action` to the
+    /// mounted entries. Returns the new region length,
+    /// `cursor` itself when no entries remain (the
+    /// record drops back to v2/v3/v4 form), or `None`
+    /// on entry/region capacity (nothing appended).
+    fn write_vfs_table(
+        &self,
+        objects: &mut [u8; OBJECT_REGION_BYTES],
+        cursor: usize,
+        action: VfsAction<'_>,
+    ) -> Option<usize> {
+        if cursor + 2 > OBJECT_REGION_BYTES {
+            return None;
+        }
+        let mut at = cursor + 2;
+        let mut count = 0usize;
+        let emit = |objects: &mut [u8; OBJECT_REGION_BYTES],
+                    at: &mut usize,
+                    count: &mut usize,
+                    kind: VfsKind,
+                    path: &[u8]|
+         -> Option<()> {
+            if *count >= VFS_MAX_ENTRIES || *at + 2 + path.len() > OBJECT_REGION_BYTES {
+                return None;
+            }
+            objects[*at] = kind.to_byte();
+            objects[*at + 1] = path.len() as u8;
+            objects[*at + 2..*at + 2 + path.len()].copy_from_slice(path);
+            *at += 2 + path.len();
+            *count += 1;
+            Some(())
+        };
+        for index in 0..self.record.vfs_entry_count() {
+            let (kind, path) = self.record.vfs_entry_at(index)?;
+            match action {
+                VfsAction::Remove(target) if path == target => continue,
+                VfsAction::Rename(from, to) if path == from => {
+                    emit(objects, &mut at, &mut count, kind, to)?;
+                }
+                _ => emit(objects, &mut at, &mut count, kind, path)?,
+            }
+        }
+        if let VfsAction::Add(kind, path) = action {
+            emit(objects, &mut at, &mut count, kind, path)?;
+        }
+        if count == 0 {
+            return Some(cursor);
+        }
+        objects[cursor] = VFS_TABLE_MARKER;
+        objects[cursor + 1] = count as u8;
+        Some(at)
+    }
+
+    /// VFS-01: the parent of `path` must be the root
+    /// or an existing directory entry.
+    fn vfs_parent_check(&self, path: &[u8]) -> Result<(), FsError> {
+        let parent = vfs_parent(path);
+        if parent == b"/" {
+            return Ok(());
+        }
+        match self.record.vfs_find(parent) {
+            Some(VfsKind::Dir) => Ok(()),
+            Some(VfsKind::File) => Err(FsError::NotDir),
+            None if self.record.vfs_stat(parent).is_some() => Err(FsError::NotDir),
+            None => Err(FsError::NotFound),
+        }
+    }
+
+    /// VFS-01: record copying the mounted region up
+    /// to the directory table, with `action` applied.
+    fn vfs_table_record(&self, action: VfsAction<'_>) -> Result<Record, FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        let mut record = self.next_record().ok_or(FsError::SequenceExhausted)?;
+        let mut objects = [0u8; OBJECT_REGION_BYTES];
+        let base = self
+            .record
+            .vfs_table_offset()
+            .unwrap_or(self.record.objects_len);
+        let base = if base == 0 { 1 } else { base };
+        objects[..base].copy_from_slice(&self.record.objects[..base]);
+        let len = self
+            .write_vfs_table(&mut objects, base, action)
+            .ok_or(FsError::Full)?;
+        // A lone zero count byte is the empty region.
+        record.objects_len = if len == 1 && objects[0] == 0 { 0 } else { len };
+        record.objects = objects;
+        Ok(record)
+    }
+
+    /// VFS-01: `mkdir` record for one absolute path.
+    pub fn vfs_mkdir_record(&self, path: &[u8]) -> Result<Record, FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        if !vfs_path_is_valid(path) {
+            return Err(FsError::InvalidName);
+        }
+        self.vfs_parent_check(path)?;
+        if self.record.vfs_stat(path).is_some() {
+            return Err(FsError::Exists);
+        }
+        self.vfs_table_record(VfsAction::Add(VfsKind::Dir, path))
+    }
+
+    /// VFS-01: `rmdir` record; only an empty directory.
+    pub fn vfs_rmdir_record(&self, path: &[u8]) -> Result<Record, FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        if !vfs_path_is_valid(path) {
+            return Err(FsError::InvalidName);
+        }
+        match self.record.vfs_stat(path) {
+            None => return Err(FsError::NotFound),
+            Some(stat) if stat.kind == VfsKind::File => return Err(FsError::NotDir),
+            _ => {}
+        }
+        if self.record.vfs_child_count(path) > 0 {
+            return Err(FsError::NotEmpty);
+        }
+        self.vfs_table_record(VfsAction::Remove(path))
+    }
+
+    /// VFS-01: put a small file at an absolute path.
+    pub fn vfs_put_record(&self, path: &[u8], data: &[u8]) -> Result<Record, FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        if !vfs_path_is_valid(path) {
+            return Err(FsError::InvalidName);
+        }
+        self.vfs_parent_check(path)?;
+        if self.record.vfs_find(path) == Some(VfsKind::Dir) {
+            return Err(FsError::IsDir);
+        }
+        let name = vfs_basename(path);
+        if let Some(existing) = self.record.vfs_file_path_for(name) {
+            if existing != path {
+                return Err(FsError::Exists);
+            }
+            return self.fs_put_inner(name, data, VfsAction::Keep);
+        }
+        self.fs_put_inner(name, data, VfsAction::Add(VfsKind::File, path))
+    }
+
+    /// VFS-01: put a big file at an absolute path;
+    /// chunk/header ordering is the caller's, exactly
+    /// like `fs_put_big_record`.
+    pub fn vfs_put_big_record(
+        &self,
+        path: &[u8],
+        total_len: usize,
+        start_slot: usize,
+    ) -> Result<Record, FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        if !vfs_path_is_valid(path) {
+            return Err(FsError::InvalidName);
+        }
+        self.vfs_parent_check(path)?;
+        if self.record.vfs_find(path) == Some(VfsKind::Dir) {
+            return Err(FsError::IsDir);
+        }
+        let name = vfs_basename(path);
+        if let Some(existing) = self.record.vfs_file_path_for(name) {
+            if existing != path {
+                return Err(FsError::Exists);
+            }
+            return self.fs_put_big_inner(name, total_len, start_slot, VfsAction::Keep);
+        }
+        self.fs_put_big_inner(
+            name,
+            total_len,
+            start_slot,
+            VfsAction::Add(VfsKind::File, path),
+        )
+    }
+
+    /// VFS-01: delete the file at an absolute path
+    /// (object and table entry in one append).
+    pub fn vfs_delete_record(&self, path: &[u8]) -> Result<Record, FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        if !vfs_path_is_valid(path) {
+            return Err(FsError::InvalidName);
+        }
+        match self.record.vfs_stat(path) {
+            None => Err(FsError::NotFound),
+            Some(stat) if stat.kind == VfsKind::Dir => Err(FsError::IsDir),
+            Some(_) => {
+                let action = if self.record.vfs_find(path).is_some() {
+                    VfsAction::Remove(path)
+                } else {
+                    VfsAction::Keep
+                };
+                self.fs_delete_inner(vfs_basename(path), action)
+            }
+        }
+    }
+
+    /// VFS-01: rename a file within its directory.
+    /// Object name and table entry change in the same
+    /// append, so a torn rename keeps the old name.
+    pub fn vfs_rename_record(&self, from: &[u8], to: &[u8]) -> Result<Record, FsError> {
+        if !vfs_path_is_valid(from) || !vfs_path_is_valid(to) {
+            return Err(FsError::InvalidName);
+        }
+        if vfs_parent(from) != vfs_parent(to) {
+            return Err(FsError::InvalidName);
+        }
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        match self.record.vfs_stat(from) {
+            None => return Err(FsError::NotFound),
+            Some(stat) if stat.kind == VfsKind::Dir => return Err(FsError::IsDir),
+            _ => {}
+        }
+        if self.record.vfs_stat(to).is_some() || self.record.object_size(vfs_basename(to)).is_some()
+        {
+            return Err(FsError::Exists);
+        }
+        let mut record = self.next_record().ok_or(FsError::SequenceExhausted)?;
+        let old_name = vfs_basename(from);
+        let new_name = vfs_basename(to);
+        let mut objects = [0u8; OBJECT_REGION_BYTES];
+        let count = self.record.object_count();
+        objects[0] = count as u8;
+        let mut cursor = 1usize;
+        for index in 0..count {
+            let (name, data) = self.record.object_at(index).expect("validated");
+            let name = if name == old_name { new_name } else { name };
+            let end = cursor + 2 + name.len() + data.len();
+            if end > OBJECT_REGION_BYTES {
+                return Err(FsError::Full);
+            }
+            objects[cursor] = name.len() as u8;
+            objects[cursor + 1] = data.len() as u8;
+            objects[cursor + 2..cursor + 2 + name.len()].copy_from_slice(name);
+            objects[cursor + 2 + name.len()..end].copy_from_slice(data);
+            cursor = end;
+        }
+        if let Some(big) = self.record.big_object() {
+            let name = if big.name_bytes() == old_name {
+                new_name
+            } else {
+                big.name_bytes()
+            };
+            let descriptor_len = big_descriptor_len(name.len(), big.chunk_count);
+            if cursor + descriptor_len > OBJECT_REGION_BYTES {
+                return Err(FsError::Full);
+            }
+            let mut at = cursor;
+            objects[at] = name.len() as u8;
+            at += 1;
+            objects[at..at + name.len()].copy_from_slice(name);
+            at += name.len();
+            objects[at..at + 2].copy_from_slice(&(big.total_len as u16).to_le_bytes());
+            at += 2;
+            objects[at] = big.chunk_count as u8;
+            at += 1;
+            objects[at..at + 8].copy_from_slice(&big.generation.to_le_bytes());
+            at += 8;
+            objects[at..at + 4].copy_from_slice(&big.first_chunk_slot.to_le_bytes());
+            at += 4;
+            objects[at..at + 4].copy_from_slice(&big.total_crc.to_le_bytes());
+            at += 4;
+            for crc in big.chunk_crcs.iter().take(big.chunk_count) {
+                objects[at..at + 4].copy_from_slice(&crc.to_le_bytes());
+                at += 4;
+            }
+            cursor = at;
+        }
+        let action = if self.record.vfs_find(from).is_some() {
+            VfsAction::Rename(from, to)
+        } else {
+            VfsAction::Keep
+        };
+        let len = self
+            .write_vfs_table(&mut objects, cursor, action)
+            .ok_or(FsError::Full)?;
+        record.objects_len = if len == 1 && objects[0] == 0 { 0 } else { len };
+        record.objects = objects;
+        Ok(record)
+    }
+
     /// STO-19: first slot of a `span`-slot append that
     /// overwrites neither the last-good header nor the
     /// live big-object chunks, searching forward from
@@ -1697,6 +2350,22 @@ impl StoreState {
     /// Replacement keeps the object's list position.
     /// Every refusal appends nothing.
     pub fn fs_put_record(&self, name: &[u8], data: &[u8]) -> Result<Record, FsError> {
+        // VFS-01: the flat surface is root-scoped; a
+        // same-basename file in a directory conflicts.
+        if let Some(path) = self.record.vfs_file_path_for(name) {
+            if vfs_parent(path) != b"/" {
+                return Err(FsError::Exists);
+            }
+        }
+        self.fs_put_inner(name, data, VfsAction::Keep)
+    }
+
+    fn fs_put_inner(
+        &self,
+        name: &[u8],
+        data: &[u8],
+        action: VfsAction<'_>,
+    ) -> Result<Record, FsError> {
         if !self.writable() {
             return Err(FsError::ReadOnly);
         }
@@ -1756,12 +2425,15 @@ impl StoreState {
             objects[cursor + 2 + name.len()..end].copy_from_slice(data);
             cursor = end;
         }
-        let tail = self.big_tail();
+        let tail = self.descriptor_tail();
         if cursor + tail.len() > OBJECT_REGION_BYTES {
             return Err(FsError::Full);
         }
         objects[cursor..cursor + tail.len()].copy_from_slice(tail);
-        record.objects_len = cursor + tail.len();
+        cursor += tail.len();
+        record.objects_len = self
+            .write_vfs_table(&mut objects, cursor, action)
+            .ok_or(FsError::Full)?;
         record.objects = objects;
         Ok(record)
     }
@@ -1779,6 +2451,21 @@ impl StoreState {
         name: &[u8],
         total_len: usize,
         start_slot: usize,
+    ) -> Result<Record, FsError> {
+        if let Some(path) = self.record.vfs_file_path_for(name) {
+            if vfs_parent(path) != b"/" {
+                return Err(FsError::Exists);
+            }
+        }
+        self.fs_put_big_inner(name, total_len, start_slot, VfsAction::Keep)
+    }
+
+    fn fs_put_big_inner(
+        &self,
+        name: &[u8],
+        total_len: usize,
+        start_slot: usize,
+        action: VfsAction<'_>,
     ) -> Result<Record, FsError> {
         if !self.writable() {
             return Err(FsError::ReadOnly);
@@ -1799,7 +2486,11 @@ impl StoreState {
             return Err(FsError::Full);
         }
         let chunk_count = total_len.div_ceil(CHUNK_DATA_BYTES);
-        let small_end = self.record.objects_len - self.big_tail().len();
+        let small_end = self
+            .record
+            .vfs_table_offset()
+            .unwrap_or(self.record.objects_len)
+            - self.descriptor_tail().len();
         let descriptor_len = big_descriptor_len(name.len(), chunk_count);
         // With no small objects the region still carries
         // the zero count byte before the descriptor.
@@ -1832,7 +2523,9 @@ impl StoreState {
             objects[at..at + 4].copy_from_slice(&big_pattern_crc(seed, start, len).to_le_bytes());
             at += 4;
         }
-        record.objects_len = at;
+        record.objects_len = self
+            .write_vfs_table(&mut objects, at, action)
+            .ok_or(FsError::Full)?;
         record.objects = objects;
         Ok(record)
     }
@@ -1842,6 +2535,16 @@ impl StoreState {
     /// Deleting the last object returns the record to
     /// v2 form. Every refusal appends nothing.
     pub fn fs_delete_record(&self, name: &[u8]) -> Result<Record, FsError> {
+        // VFS-01: root-scoped; deleting a root file
+        // also drops its table entry in the same append.
+        match self.record.vfs_file_path_for(name) {
+            Some(path) if vfs_parent(path) != b"/" => Err(FsError::NotFound),
+            Some(path) => self.fs_delete_inner(name, VfsAction::Remove(path)),
+            None => self.fs_delete_inner(name, VfsAction::Keep),
+        }
+    }
+
+    fn fs_delete_inner(&self, name: &[u8], action: VfsAction<'_>) -> Result<Record, FsError> {
         if !self.writable() {
             return Err(FsError::ReadOnly);
         }
@@ -1857,12 +2560,11 @@ impl StoreState {
             return Err(FsError::NotFound);
         }
         let count = self.record.object_count();
-        let tail = if big_match { &[][..] } else { self.big_tail() };
-        if count == 0 || (count == 1 && !big_match && tail.is_empty()) {
-            record.objects_len = 0;
-            record.objects = [0; OBJECT_REGION_BYTES];
-            return Ok(record);
-        }
+        let tail = if big_match {
+            &[][..]
+        } else {
+            self.descriptor_tail()
+        };
         let kept = if big_match { count } else { count - 1 };
         let mut objects = [0u8; OBJECT_REGION_BYTES];
         objects[0] = kept as u8;
@@ -1880,7 +2582,11 @@ impl StoreState {
             cursor = end;
         }
         objects[cursor..cursor + tail.len()].copy_from_slice(tail);
-        record.objects_len = cursor + tail.len();
+        cursor += tail.len();
+        let len = self
+            .write_vfs_table(&mut objects, cursor, action)
+            .ok_or(FsError::Full)?;
+        record.objects_len = if len == 1 && objects[0] == 0 { 0 } else { len };
         record.objects = objects;
         Ok(record)
     }
@@ -2792,5 +3498,138 @@ mod tests {
             *byte = big_pattern_byte(b'x', index);
         }
         assert_eq!(big_pattern_crc(b'x', 0, 1000), crc32_update(0, &whole));
+    }
+    #[test]
+    fn vfs01_directories_paths_torn_and_legacy() {
+        // Path contract.
+        for good in [&b"/a"[..], b"/a/b/file.txt", b"/a/b/c/d"] {
+            assert!(vfs_path_is_valid(good), "{good:?}");
+        }
+        for bad in [
+            &b""[..],
+            b"/",
+            b"a/b",
+            b"/a/",
+            b"/a//b",
+            b"/./a",
+            b"/../a",
+            b"/a/b/c/d/e",
+            b"/A",
+            b"/a b",
+            b"/-a",
+        ] {
+            assert!(!vfs_path_is_valid(bad), "{bad:?}");
+        }
+        assert_eq!(vfs_parent(b"/a/b"), b"/a");
+        assert_eq!(vfs_parent(b"/a"), b"/");
+        assert_eq!(vfs_basename(b"/a/b"), b"b");
+
+        // Legacy flat object first: it appears in root.
+        let mut slots = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        let mut state = StoreState::mount(&scan_slots(&slots));
+        let boot = state.boot_record_with_identity(7).unwrap();
+        slots[state.next_slot] = encode_record(&boot);
+        state.commit_append(boot);
+        let legacy = state.fs_put_record(b"legacy", b"old").unwrap();
+        slots[state.next_slot] = encode_record(&legacy);
+        state.commit_append(legacy);
+        assert_eq!(
+            state.record.vfs_stat(b"/legacy"),
+            Some(VfsStat {
+                kind: VfsKind::File,
+                size: 3
+            })
+        );
+
+        // Nested mkdir, small + big files inside.
+        for dir in [&b"/docs"[..], b"/docs/notes"] {
+            let rec = state.vfs_mkdir_record(dir).unwrap();
+            slots[state.next_slot] = encode_record(&rec);
+            state.commit_append(rec);
+        }
+        assert_eq!(state.vfs_mkdir_record(b"/docs"), Err(FsError::Exists));
+        assert_eq!(state.vfs_mkdir_record(b"/nope/x"), Err(FsError::NotFound));
+        assert_eq!(state.vfs_mkdir_record(b"/legacy/x"), Err(FsError::NotDir));
+        let rec = state
+            .vfs_put_record(b"/docs/notes/todo", b"ship-it")
+            .unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        let start = state.prepare_append(3).expect("span");
+        let header = state.vfs_put_big_record(b"/docs/blob", 900, start).unwrap();
+        let descriptor = header.big_object().expect("descriptor");
+        for index in 0..descriptor.chunk_count {
+            let len = descriptor.chunk_len(index);
+            let mut data = [0u8; CHUNK_DATA_BYTES];
+            for offset in 0..len {
+                data[offset] = big_pattern_byte(b'b', index * CHUNK_DATA_BYTES + offset);
+            }
+            slots[(start + 1 + index) % SLOT_COUNT] = encode_chunk(
+                descriptor.generation,
+                index,
+                descriptor.chunk_count,
+                900,
+                &data[..len],
+            );
+        }
+        slots[start] = encode_record(&header);
+        assert_eq!(
+            u32::from_le_bytes(slots[start][8..12].try_into().unwrap()),
+            RECORD_VERSION_V5
+        );
+        state.commit_append_span(header, start, 3);
+
+        // Stat/list semantics.
+        assert_eq!(state.record.vfs_stat(b"/docs/blob").unwrap().size, 900);
+        assert_eq!(state.record.vfs_child_count(b"/"), 2); // docs + legacy
+        assert_eq!(state.record.vfs_child_count(b"/docs"), 2); // notes + blob
+        assert_eq!(
+            state.record.vfs_child_at(b"/docs/notes", 0),
+            Some((VfsKind::File, &b"todo"[..], 7))
+        );
+        assert_eq!(state.vfs_rmdir_record(b"/docs"), Err(FsError::NotEmpty));
+        assert_eq!(state.fs_put_record(b"todo", b"x"), Err(FsError::Exists));
+
+        // Rename within the directory, then reboot scan.
+        let rec = state
+            .vfs_rename_record(b"/docs/notes/todo", b"/docs/notes/done")
+            .unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        let scan = scan_slots(&slots);
+        assert_eq!(scan.corrupt_slots, 0);
+        let mounted = StoreState::mount(&scan);
+        assert_eq!(
+            mounted.record.vfs_stat(b"/docs/notes/done").unwrap().size,
+            7
+        );
+        assert_eq!(mounted.record.vfs_stat(b"/docs/notes/todo"), None);
+        assert_eq!(mounted.record.vfs_stat(b"/legacy").unwrap().size, 3);
+        assert!(mounted.record.big_object().is_some());
+
+        // Torn newest (mkdir) record: ignored, last-good
+        // directory table survives unchanged.
+        let torn_state = mounted;
+        let rec = torn_state.vfs_mkdir_record(b"/extra").unwrap();
+        let mut torn = slots;
+        torn[torn_state.next_slot] = encode_record(&rec);
+        torn[torn_state.next_slot][200] ^= 0xff;
+        let scan = scan_slots(&torn);
+        assert_eq!(scan.corrupt_slots, 1);
+        let mounted = StoreState::mount(&scan);
+        assert_eq!(mounted.record.vfs_stat(b"/extra"), None);
+        assert_eq!(
+            mounted.record.vfs_stat(b"/docs/notes/done").unwrap().size,
+            7
+        );
+
+        // Delete file + empty dirs drops back cleanly.
+        let mut state = mounted;
+        let rec = state.vfs_delete_record(b"/docs/notes/done").unwrap();
+        state.commit_append(rec);
+        let rec = state.vfs_rmdir_record(b"/docs/notes").unwrap();
+        state.commit_append(rec);
+        assert_eq!(state.record.vfs_stat(b"/docs/notes"), None);
+        assert_eq!(state.record.vfs_stat(b"/docs/blob").unwrap().size, 900);
     }
 }

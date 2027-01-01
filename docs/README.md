@@ -26,6 +26,7 @@ The root [CHANGELOG](../CHANGELOG.md) records unreleased source changes and vali
 | [INSTALL_PLAN.md](INSTALL_PLAN.md) | Target-disk identity and install plan: classed blockers, consent suffix |
 | [STORE_CAPACITY.md](STORE_CAPACITY.md) | Journal-recorded store slot capacity up to 1024; legacy 16-slot headers exact |
 | [BIG_OBJECT.md](BIG_OBJECT.md) | Multi-sector named object: v4 descriptor, chunk chain written before the header, CRC-validated get |
+| [VFS.md](VFS.md) | Directories/paths over the named-object store: v5 table, bounded absolute paths, paginated list |
 | [STORE_IDENTITY.md](STORE_IDENTITY.md) | Store identity provisioning on the formatted data partition; reuse, mismatch and duplicate classes |
 | [DATA_STORE_MOUNT.md](DATA_STORE_MOUNT.md) | Named-object store mounted on the formatted data partition at a checked offset |
 | [INSTALL_FORMAT.md](INSTALL_FORMAT.md) | Consent-gated journaled data-partition format: two header sectors, power-loss states |

@@ -45,6 +45,13 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- Directories and paths candidate (VFS-01, ADR-154):
+  v5 directory table over the named-object store,
+  bounded absolute paths, mkdir/rmdir/list/stat/
+  rename, small+big files in directories, legacy
+  flat objects in the root, ABI v0.24 `STORE_FS_VFS`.
+  Candidate until exact-commit CI.
+
 - Multi-sector named objects candidate (STO-19,
   ADR-152): one big object up to 3840 bytes over 8
   chunk sectors, v4 descriptor, chunks flushed before
