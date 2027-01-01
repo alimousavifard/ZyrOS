@@ -1,3 +1,36 @@
+## Persistent system log (LOG-01, ADR-160, candidate)
+
+Bounded log ring (at most 6 entries: monotonic
+seq, boot counter, level info/warn/error, source
+kernel/boot/login/service/perm/install, sanitized
+message at most 20 bytes `[a-z0-9._-]`) in record
+v9 after the v8 unit table (password/unit tables
+possibly empty; older records decode zero
+entries, older kernels class v9 unsupported;
+validator rejects non-increasing seq and
+unsanitized bytes even with repaired CRC; wrap
+drops the oldest; a full packed region drops the
+event, never the operation; a mutation that
+cannot fit beside the ring evicts oldest
+entries, in the limit the whole ring). The boot event
+rides the boot-counter append atomically. ABI
+v0.29 `STORE_LOG` (14, init-only:
+append/list with level filter; kernel sanitizes
+messages so no secret persists). Init emits
+login ok/fail (name only), service
+start/exited/failed/crash/stop, shell permission
+denials, and install/repair/format success;
+consent refusals stay zero-write and are not
+persisted. Shell `log [tail <n>] [level]`
+(operator code 80, root/operator sessions only).
+Init text 11 -> 12 pages, frame claim 24 -> 25,
+Buddy delta 131/115/99, ELF page quota 16, frame
+quota 25, ELF file cap 72 KiB. Acceptance after
+exact-commit CI; guest proof
+`scripts/test_log_guest.py` passes locally and
+its CI wiring rides the pending manual workflow
+package.
+
 ## Service units (SVC-02, ADR-159, candidate)
 
 Persisted service-manager units (at most 4) in

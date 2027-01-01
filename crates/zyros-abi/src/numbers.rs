@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.28. SVC-02 appends
+//! Append-only user/kernel ABI v0.29. LOG-01 appends
+//! the `STORE_LOG` system-log store op; SVC-02 appends
 //! the `STORE_UNITS` service-unit store op; USR-04 appends password subops; USR-03 appended
 //! the process-uid syscalls (`getuid`/`setuid`/
 //! `spawn_as`, below) and caller-uid enforcement on
@@ -38,7 +39,7 @@
 #[allow(dead_code)]
 pub const ABI_VERSION_MAJOR: u64 = 0;
 #[allow(dead_code)]
-pub const ABI_VERSION_MINOR: u64 = 28;
+pub const ABI_VERSION_MINOR: u64 = 29;
 /// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
 /// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
 /// publishes magic at `DATA_VA` and pid at
@@ -313,6 +314,28 @@ pub const USER_OP_SECRET_NEXT: u8 = 12;
 /// `-EAGAIN` quota, `-EIO` contained device
 /// failure.
 pub const STORE_UNITS: u64 = 13;
+/// LOG-01 (ADR-160): persistent system log,
+/// init-only. Buffer shape mirrors `STORE_UNITS`
+/// (`[subop u8][arg_len u8][arg][payload]`, arg
+/// always empty): 1 append (payload
+/// `[level u8][source u8][msg]`, level 0 info /
+/// 1 warn / 2 error, source 0 kernel / 1 boot /
+/// 2 login / 3 service / 4 perm / 5 install; the
+/// kernel sanitizes msg to `[a-z0-9._-]` truncated
+/// to 20 bytes, so no secret can persist), 2 list
+/// (payload `[level_filter u8]`, 255 = all; buffer
+/// gets `[count]` then
+/// `seq:boot:level:source:msg` entries oldest
+/// first joined by single spaces, returns that
+/// length). Append is one whole-record append
+/// (v9 log ring after the v8 unit table) flushed
+/// before returning; list serves last-good.
+/// Refusals mirror `STORE_UNITS`.
+pub const STORE_LOG: u64 = 14;
+#[allow(dead_code)]
+pub const LOG_OP_APPEND: u8 = 1;
+#[allow(dead_code)]
+pub const LOG_OP_LIST: u8 = 2;
 #[allow(dead_code)]
 pub const UNIT_OP_DEFINE: u8 = 1;
 #[allow(dead_code)]

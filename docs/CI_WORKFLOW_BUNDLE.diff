@@ -33,7 +33,7 @@ index a828f51..13985d7 100644
        - name: Record Rust compiler cache identity
          id: rust_cache
          shell: bash
-@@ -415,6 +423,90 @@ jobs:
+@@ -415,6 +423,93 @@ jobs:
        - name: Memory capacity guest proof (FIX-CI-01)
          run: python3 scripts/test_memory_sizes.py
 
@@ -111,6 +111,9 @@ index a828f51..13985d7 100644
 +
 +      - name: Service units guest proof (SVC-02)
 +        run: python3 scripts/test_service_units_guest.py
++
++      - name: System log guest proof (LOG-01)
++        run: python3 scripts/test_log_guest.py
 +
 +      # Keyboard proof needs its own scenario ISO; build
 +      # it last so the serial ISO above stays untouched.

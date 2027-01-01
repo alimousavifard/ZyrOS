@@ -195,6 +195,11 @@ pub enum OperatorCommand {
     /// line and enforces the session-owner rule.
     /// Code appends after SecretLine.
     Service,
+    /// LOG-01 (ADR-160): `log [tail <n>]
+    /// [info|warn|error]` shell line; init enforces
+    /// the root/operator-only session rule.
+    /// Code appends after Service.
+    ShellLog,
     Unknown,
     Empty,
 }
@@ -290,6 +295,7 @@ impl OperatorCommand {
             Self::ShellPasswd => 77,
             Self::SecretLine => 78,
             Self::Service => 79,
+            Self::ShellLog => 80,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -378,6 +384,7 @@ impl OperatorCommand {
             Self::ShellPasswd => "sh-passwd",
             Self::SecretLine => "secret-line",
             Self::Service => "service",
+            Self::ShellLog => "sh-log",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -502,6 +509,32 @@ pub fn service_line_is_valid(line: &[u8]) -> bool {
         && (b'0'..=b'3').contains(&restarts[0])
         && dep.is_none_or(unit_name_is_valid)
         && tokens.next().is_none()
+}
+
+/// LOG-01: exact shape of a `log ...` shell line:
+/// `log`, `log tail <n 1..=6>`, `log
+/// <info|warn|error>`, or `log tail <n>
+/// <info|warn|error>`. Single spaces only.
+pub fn log_line_is_valid(line: &[u8]) -> bool {
+    let Some(rest) = line.strip_prefix(b"log ".as_slice()) else {
+        return false;
+    };
+    let mut tokens = rest.split(|&byte| byte == b' ');
+    let first = tokens.next().unwrap_or(&[]);
+    if matches!(first, b"info" | b"warn" | b"error") {
+        return tokens.next().is_none();
+    }
+    if first != b"tail" {
+        return false;
+    }
+    let count = tokens.next().unwrap_or(&[]);
+    if count.len() != 1 || !(b'1'..=b'6').contains(&count[0]) {
+        return false;
+    }
+    match tokens.next() {
+        None => true,
+        Some(level) => matches!(level, b"info" | b"warn" | b"error") && tokens.next().is_none(),
+    }
 }
 
 /// USR-02: a chmod/chown/as target: the root, an
@@ -914,6 +947,7 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         b"history" => OperatorCommand::ShellHistory,
         b"exit" => OperatorCommand::ShellExit,
         b"logout" => OperatorCommand::ShellLogout,
+        b"log" => OperatorCommand::ShellLog,
         b"user list" => OperatorCommand::UserList,
         b"device" => OperatorCommand::Device,
         b"agent" => OperatorCommand::Agent,
@@ -975,6 +1009,7 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         _ if user_name_arg(trimmed, b"login ").is_some() => OperatorCommand::ShellLogin,
         _ if user_name_arg(trimmed, b"passwd ").is_some() => OperatorCommand::ShellPasswd,
         _ if service_line_is_valid(trimmed) => OperatorCommand::Service,
+        _ if log_line_is_valid(trimmed) => OperatorCommand::ShellLog,
         _ if fs_put_parts(trimmed).is_some() => OperatorCommand::FsPut,
         _ if fs_target_arg(trimmed, b"fs get ").is_some() => OperatorCommand::FsGet,
         _ if fs_target_arg(trimmed, b"fs rm ").is_some() => OperatorCommand::FsDelete,

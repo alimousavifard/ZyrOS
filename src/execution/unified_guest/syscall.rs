@@ -1067,6 +1067,157 @@ fn handle_store_units(
     }
 }
 
+fn log_log_refused(subop: u8, class: &str, errno: i64) {
+    serial::write_str("[RT-LOG] op=");
+    serial::write_str(match subop {
+        1 => "append",
+        2 => "list",
+        _ => "log",
+    });
+    serial::write_str(" result=refused class=");
+    serial::write_str(class);
+    serial::write_str(" errno=");
+    serial::write_dec_u64(errno as u64);
+    serial::write_str("\r\n");
+}
+
+/// LOG-01 (ADR-160): STORE_LOG dispatch, init-only
+/// (pid 1, root; the administrative gate above).
+/// Shape, buffer, model class, quota, then device,
+/// mirroring `handle_store_units`. Append
+/// sanitizes the message in the storage model, so
+/// no secret can persist; list serves last-good
+/// oldest first with an optional level filter.
+#[inline(never)]
+fn handle_store_log(
+    context: &mut UnifiedContext,
+    id: u64,
+    slot: usize,
+    root: u64,
+    mut frame: UserFrame,
+) {
+    let input_len = frame.rdx;
+    if !(2..=NODE_LINE_BYTES as u64).contains(&input_len)
+        || !node_buffer_valid(context, root, frame.rsi)
+    {
+        frame.rax = (-EINVAL) as u64;
+        resume(context, id, slot, frame);
+        return;
+    }
+    let Some(input) = copyin256(context, root, frame.rsi, input_len) else {
+        frame.rax = (-EFAULT) as u64;
+        resume(context, id, slot, frame);
+        return;
+    };
+    let subop = input[0];
+    let arg_len = usize::from(input[1]);
+    let total = input_len as usize;
+    let payload = &input[2..total];
+    let shape_ok = arg_len == 0
+        && match subop {
+            1 => {
+                payload.len() >= 3
+                    && payload[0] <= crate::storage::LOG_LEVEL_ERROR
+                    && payload[1] <= crate::storage::LOG_SRC_INSTALL
+            }
+            2 => {
+                payload.len() == 1
+                    && (payload[0] <= crate::storage::LOG_LEVEL_ERROR || payload[0] == 255)
+            }
+            _ => false,
+        };
+    if !shape_ok {
+        log_log_refused(subop, "invalid", EINVAL);
+        frame.rax = (-EINVAL) as u64;
+        resume(context, id, slot, frame);
+        return;
+    }
+    let tick = exceptions::userpreempt::tick_cell();
+    if subop == 2 {
+        if !context.quotas.admit_storage_read(tick) {
+            log_log_refused(subop, "quota-storage", EAGAIN);
+            frame.rax = (-EAGAIN) as u64;
+            resume(context, id, slot, frame);
+            return;
+        }
+        context.store.reads += 1;
+        let record = &context.store.record;
+        let filter = payload[0];
+        let mut out = [0u8; NODE_LINE_BYTES];
+        let mut out_len = 1usize;
+        let mut returned = 0usize;
+        for index in 0..record.log_count() {
+            let entry = record.log_at(index).expect("counted");
+            if filter != 255 && entry.level != filter {
+                continue;
+            }
+            if returned > 0 {
+                out[out_len] = b' ';
+                out_len += 1;
+            }
+            // seq:boot:level:source:msg
+            out_len += write_dec(&mut out[out_len..], entry.seq as usize);
+            out[out_len] = b':';
+            out_len += 1;
+            out_len += write_dec(&mut out[out_len..], usize::from(entry.boot));
+            out[out_len] = b':';
+            out_len += 1;
+            out_len += write_dec(&mut out[out_len..], usize::from(entry.level));
+            out[out_len] = b':';
+            out_len += 1;
+            out_len += write_dec(&mut out[out_len..], usize::from(entry.source));
+            out[out_len] = b':';
+            out_len += 1;
+            out[out_len..out_len + entry.msg_len].copy_from_slice(entry.msg_bytes());
+            out_len += entry.msg_len;
+            returned += 1;
+        }
+        out[0] = returned as u8;
+        copyout(context, root, frame.rsi, &out[..out_len]);
+        serial::write_str("[RT-LOG] op=list result=ok seq=");
+        serial::write_dec_u64(context.store.record.seq);
+        serial::write_str(" entries=");
+        serial::write_dec_u64(returned as u64);
+        serial::write_str(" len=");
+        serial::write_dec_u64(out_len as u64);
+        serial::write_str("\r\n");
+        frame.rax = out_len as u64;
+        resume(context, id, slot, frame);
+        return;
+    }
+    let record = match context
+        .store
+        .log_append_record(payload[0], payload[1], &payload[2..])
+    {
+        Ok(record) => record,
+        Err(error) => {
+            let (class, errno) = fs_error_class(error);
+            log_log_refused(subop, class, errno);
+            frame.rax = (-errno) as u64;
+            resume(context, id, slot, frame);
+            return;
+        }
+    };
+    if !context
+        .quotas
+        .admit_storage_write(tick, payload.len() as u64)
+    {
+        log_log_refused(subop, "quota-storage", EAGAIN);
+        frame.rax = (-EAGAIN) as u64;
+        resume(context, id, slot, frame);
+        return;
+    }
+    let append = io::PendingAppend {
+        record,
+        owner: slot as u8,
+        kind: io::AppendKind::Log,
+    };
+    if let Some(errno) = io::start(context, id, frame, Some(append)) {
+        frame.rax = (-errno) as u64;
+        resume(context, id, slot, frame);
+    }
+}
+
 /// Decimal digits of `value` into `out`; returns the
 /// digit count. Values are bounded (sizes <= 3840).
 fn write_dec(out: &mut [u8], value: usize) -> usize {
@@ -2010,6 +2161,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     | STORE_INSTALL_FORMAT
                     | STORE_GPT_REPAIR
                     | STORE_UNITS
+                    | STORE_LOG
             );
             if (admin_op && (pid != 1 || uid != 0))
                 || (!admin_op
@@ -2347,6 +2499,9 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 return;
             } else if op == STORE_UNITS {
                 handle_store_units(context, id, slot, root, frame);
+                return;
+            } else if op == STORE_LOG {
+                handle_store_log(context, id, slot, root, frame);
                 return;
             } else if matches!(
                 op,

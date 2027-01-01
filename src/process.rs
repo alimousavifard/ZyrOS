@@ -240,6 +240,7 @@ pub const STORE_USERS: u64 = abi::STORE_USERS;
 /// store, init-only.
 #[allow(dead_code)]
 pub const STORE_UNITS: u64 = abi::STORE_UNITS;
+pub const STORE_LOG: u64 = abi::STORE_LOG;
 /// USR-03 (ADR-157, ABI v0.26 append): process uid
 /// syscalls. `getuid` returns the caller descriptor
 /// uid; `setuid` is a root-only audited transition;
@@ -2687,6 +2688,7 @@ mod tests {
         assert_eq!(STORE_FS_VFS, 11);
         assert_eq!((STORE_USERS, EACCES), (12, 13));
         assert_eq!(STORE_UNITS, 13);
+        assert_eq!(STORE_LOG, 14);
         // USR-03 append pins: process-uid syscalls.
         assert_eq!((SYS_GETUID, SYS_SETUID, SYS_SPAWN_AS), (21, 22, 23));
         assert_eq!(IMAGE_UIDPROBE, 14);
