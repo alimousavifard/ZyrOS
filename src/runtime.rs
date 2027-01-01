@@ -1489,9 +1489,13 @@ mod tests {
         assert!(e.is_clean());
         e.net_dma_frames = 24;
         assert!(!e.consistent());
-        e.buddy_delta_frames = 142;
+        // Store +4 and net +8 over the baseline geometry.
+        e.buddy_delta_frames = BUDDY_DELTA_FRAMES + 12;
         assert!(e.is_clean());
-        assert_eq!(expected_buddy_delta(WORKERS, 5, 1, 20), Some(134));
+        assert_eq!(
+            expected_buddy_delta(WORKERS, 5, 1, 20),
+            Some(BUDDY_DELTA_FRAMES + 4)
+        );
         assert_eq!(expected_buddy_delta(WORKERS, 9, 0, 16), None);
         // STO-20: retained session DMA frames make any
         // store total up to 24 a valid shape when the
@@ -1506,7 +1510,10 @@ mod tests {
         e.store_dma_frames = 25;
         e.buddy_delta_frames += 17;
         assert!(!e.consistent());
-        assert_eq!(expected_buddy_delta(WORKERS, 9, 0, 0), Some(118));
+        assert_eq!(
+            expected_buddy_delta(WORKERS, 9, 0, 0),
+            Some(BUDDY_DELTA_ABSENT_FRAMES + 4)
+        );
         assert_eq!(expected_buddy_delta(WORKERS, 5, 2, 0), None);
     }
 
