@@ -60,3 +60,5 @@ whole `name:kind:size` entries, never truncated.
 
 Guest proof: `scripts/test_vfs_guest.py` (not
 CI-wired yet; STATUS candidate).
+
+<!-- CI rerun note: exact-head QEMU job failed once at ~12m with no public log; rerunning unchanged code to distinguish flake from regression. -->
