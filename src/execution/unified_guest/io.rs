@@ -1126,6 +1126,12 @@ pub(super) fn service(context: &mut UnifiedContext) {
                         4 => "chmod",
                         5 => "chown",
                         8 => "write-as",
+                        10 => "passwd",
+                        13 => "group-create",
+                        15 => "group-add",
+                        16 => "group-remove",
+                        17 => "group-primary",
+                        18 => "chgrp",
                         _ => "users",
                     });
                     serial::write_str(" result=ok seq=");

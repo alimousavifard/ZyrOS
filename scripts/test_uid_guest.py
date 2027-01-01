@@ -67,7 +67,7 @@ def main():
          ("spawn-as root", ROOT_LINE),
          ("spawn-as ghost", b"spawn-as: missing"),
          ("fs stat /home/alice/aprobe",
-          b"fs: /home/alice/aprobe file:5 uid=2 mode=644"),
+          b"fs: /home/alice/aprobe file:5 uid=2 gid=2 mode=644"),
          ("user disable bob", b"user: disabled"),
          ("spawn-as bob", b"spawn-as: denied")],
         [b"[RT-UID] op=spawn-as pid=1 uid=2 image=14 result=ok",

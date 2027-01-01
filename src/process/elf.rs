@@ -28,26 +28,30 @@ pub const IMAGE_ELF_MALFORMED: u64 = 7;
 /// the distinct pages its segments cover -- 10 frames for a
 /// blob or the hand-laid ELF, more for a multi-page Rust
 /// program, never a flat reservation. LOG-01
-/// (ADR-160) raises the file cap 64 -> 72 KiB: the
-/// init file with the log command is ~66 KiB while
-/// its mapped memsz stays under the 60 KiB quota.
-pub const ELF_MAX_FILE_BYTES: usize = 73728;
+/// (ADR-160) raised the file cap 64 -> 72 KiB;
+/// USR-05 (ADR-161) raises it 72 -> 80 KiB: the
+/// init file with the group commands is ~74 KiB
+/// while its mapped memsz stays under the 68 KiB
+/// quota.
+pub const ELF_MAX_FILE_BYTES: usize = 81920;
 pub const ELF_MAX_PHDRS: usize = 8;
 pub const ELF_MAX_SEGMENTS: usize = 4;
 /// Per-process quota: total mapped segment bytes.
 /// NET-03 (ADR-130) raised 32 -> 40 KiB for netsvc;
 /// SHL-01 (ADR-156) raised 40 -> 48 KiB for the
 /// shell; SVC-02 (ADR-159) raised 48 -> 60 KiB;
-/// LOG-01 (ADR-160) keeps 60 KiB: init with the log
-/// command is ~56 KiB total memsz over 16 segment
-/// pages, so the page bound rises 15 -> 16 and the
-/// child-frame bound 24 -> 25.
-pub const ELF_QUOTA_MEM_BYTES: u64 = 61440;
+/// LOG-01 (ADR-160) kept 60 KiB over 16 segment
+/// pages. USR-05 (ADR-161) raises 60 -> 68 KiB:
+/// init with the group commands is ~65 KiB total
+/// memsz over 18 segment pages (text 12 -> 14), so
+/// the page bound rises 16 -> 18 and the
+/// child-frame bound 25 -> 27.
+pub const ELF_QUOTA_MEM_BYTES: u64 = 69632;
 /// Per-process quota: distinct mapped segment pages.
-pub const ELF_QUOTA_PAGES: u64 = 16;
+pub const ELF_QUOTA_PAGES: u64 = 18;
 /// Per-process quota: total Buddy frames one child may
 /// claim (tables + stack + data page + segment pages).
-pub const PROCESS_FRAME_QUOTA: u64 = 25;
+pub const PROCESS_FRAME_QUOTA: u64 = 27;
 /// Frames every child claims for its cloned page tables
 /// (root, PDPT, PD, PT).
 pub const PROCESS_TABLE_FRAMES: u64 = 4;
@@ -614,7 +618,7 @@ pub static ELF_MALFORMED_IMAGE: [u8; 535] = [
 
 /// Over-quota twin (image 12, AD-07): one RX segment at
 /// 0x410000 claiming 70,000 mapped bytes against the
-/// 61,440-byte per-process quota (SVC-02 raised it). Spawn must reject it
+/// 69,632-byte per-process quota (USR-05 raised it). Spawn must reject it
 /// classed `quota` (`-ENOMEM`) before any frame claim;
 /// init survives and spawns the Rust hello program next.
 pub static ELF_QUOTA_IMAGE: [u8; 192] = [

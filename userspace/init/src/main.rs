@@ -44,11 +44,12 @@ use zyros_abi::{
     ENOTDIR, ENOTEMPTY, EPERM, EPIPE, INIT_BOOT_FLAG_DEMO, LOG_OP_APPEND, LOG_OP_LIST,
     NODE_OP_AGENT, NODE_OP_DEVICE, NODE_OP_HEALTH, NODE_OP_STATUS, POWER_REBOOT, POWER_SHUTDOWN,
     SVC_CONTROL_RESTART, SVC_CONTROL_START, SVC_CONTROL_STOP, UNIT_OP_DEFINE, UNIT_OP_LIST,
-    UNIT_OP_RECORD_EXIT, UNIT_OP_SET_AUTOSTART, USER_OP_AUTH, USER_OP_CHECK, USER_OP_CHMOD,
-    USER_OP_CHOWN, USER_OP_CREATE, USER_OP_DISABLE, USER_OP_LIST, USER_OP_META, USER_OP_PASSWD,
-    USER_OP_READ_AS, USER_OP_SECRET_NEXT, USER_OP_WRITE_AS, VFS_OP_DELETE, VFS_OP_GET,
-    VFS_OP_GET_BIG, VFS_OP_LIST, VFS_OP_MKDIR, VFS_OP_PUT, VFS_OP_PUT_BIG, VFS_OP_RENAME,
-    VFS_OP_RMDIR, VFS_OP_STAT,
+    UNIT_OP_RECORD_EXIT, UNIT_OP_SET_AUTOSTART, USER_OP_AUTH, USER_OP_CHECK, USER_OP_CHGRP,
+    USER_OP_CHMOD, USER_OP_CHOWN, USER_OP_CREATE, USER_OP_DISABLE, USER_OP_GROUPS_OF,
+    USER_OP_GROUP_ADD, USER_OP_GROUP_CREATE, USER_OP_GROUP_LIST, USER_OP_GROUP_PRIMARY,
+    USER_OP_GROUP_REMOVE, USER_OP_LIST, USER_OP_META_GROUP, USER_OP_PASSWD, USER_OP_READ_AS,
+    USER_OP_SECRET_NEXT, USER_OP_WRITE_AS, VFS_OP_DELETE, VFS_OP_GET, VFS_OP_GET_BIG, VFS_OP_LIST,
+    VFS_OP_MKDIR, VFS_OP_PUT, VFS_OP_PUT_BIG, VFS_OP_RENAME, VFS_OP_RMDIR, VFS_OP_STAT,
 };
 
 /// Operator reply texts, byte-exact with the blob's
@@ -637,7 +638,9 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
         // Code 74 (spawn-as) is an operator command,
         // not a shell command, despite sitting inside
         // the shell code range.
-        if matches!(code, 59..=73 | 75..=80) || (sh_active() && code == 1) {
+        if matches!(code, 59..=73 | 75..=81 | 83..=85) && (code != 81 || sh_active())
+            || (sh_active() && code == 1)
+        {
             shell_command(code);
             continue;
         }
@@ -761,6 +764,9 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
             58 => as_write_command(),
             // USR-03 spawn-as uid probe (code 74).
             74 => spawn_as_command(),
+            // USR-05 group commands (81/82).
+            81 => group_command(false),
+            82 => fs_chgrp_command(),
             _ => bad(),
         }
     }
@@ -1304,26 +1310,31 @@ fn fs_stat_command() {
     let (path, len) = line_arg(8, total);
     match sdk::store_fs_vfs(out(), VFS_OP_STAT, &path[..len], &[]) {
         Ok(reply_len) if reply_len <= 16 => {
-            // Buffer holds `kind:size`; USR-02 meta adds
-            // `uid:mode` (mode three octal digits).
+            // Buffer holds `kind:size`; USR-05 meta adds
+            // `uid:gid:mode` (mode three octal digits).
             let mut stat = [0u8; 16];
             stat[..reply_len].copy_from_slice(&out()[..reply_len]);
-            match sdk::store_users(out(), USER_OP_META, &path[..len], &[]) {
+            match sdk::store_users(out(), USER_OP_META_GROUP, &path[..len], &[]) {
                 Ok(meta_len) if meta_len <= 16 => {
                     let mut meta = [0u8; 16];
                     meta[..meta_len].copy_from_slice(&out()[..meta_len]);
-                    let colon = meta[..meta_len]
+                    let mut colons = meta[..meta_len]
                         .iter()
-                        .position(|&byte| byte == b':')
-                        .unwrap_or_else(|| bad());
+                        .enumerate()
+                        .filter(|(_, &byte)| byte == b':')
+                        .map(|(at, _)| at);
+                    let colon = colons.next().unwrap_or_else(|| bad());
+                    let colon2 = colons.next().unwrap_or_else(|| bad());
                     let mut cursor = push_bytes(0, b"fs: ");
                     cursor = push_bytes(cursor, &path[..len]);
                     cursor = push_bytes(cursor, b" ");
                     cursor = push_bytes(cursor, &stat[..reply_len]);
                     cursor = push_bytes(cursor, b" uid=");
                     cursor = push_bytes(cursor, &meta[..colon]);
+                    cursor = push_bytes(cursor, b" gid=");
+                    cursor = push_bytes(cursor, &meta[colon + 1..colon2]);
                     cursor = push_bytes(cursor, b" mode=");
-                    cursor = push_bytes(cursor, &meta[colon + 1..meta_len]);
+                    cursor = push_bytes(cursor, &meta[colon2 + 1..meta_len]);
                     out()[cursor] = b'\n';
                     write_exact(&out()[..cursor + 1]);
                 }
@@ -1753,6 +1764,140 @@ fn fs_chown_command() {
     }
     let (path, len) = target_path(&target[..target_len]);
     match sdk::store_users(out(), USER_OP_CHOWN, &path[..len], &user[..user_len]) {
+        Ok(0) => reply(REPLY_FS_OK),
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+/// USR-05 errno mapping for the group surface.
+fn group_error_reply(error: Error) {
+    match error {
+        Error(EEXIST) => reply(b"group: exists\n"),
+        Error(ENOENT) => reply(b"group: missing\n"),
+        Error(EACCES) => reply(b"group: denied\n"),
+        Error(ENOSPC) => reply(b"group: full\n"),
+        Error(EPERM) | Error(EAGAIN) => reply(b"group: refused\n"),
+        _ => reply(b"group: error\n"),
+    }
+}
+
+/// USR-05 paginated `group list`: whole
+/// `gid:name:members:primary` entries, streamed
+/// page by page like `user list`.
+fn group_list_command() {
+    let mut offset = 0u8;
+    let mut first = true;
+    loop {
+        match sdk::store_users(out(), USER_OP_GROUP_LIST, &[], &[offset]) {
+            Ok(1) => {
+                if first {
+                    bad();
+                }
+                reply(b"\n");
+                return;
+            }
+            Ok(page_len) if page_len <= 256 => {
+                let returned = out()[0];
+                if returned == 0 {
+                    bad();
+                }
+                if first {
+                    out().copy_within(1..page_len, 7);
+                    out()[..7].copy_from_slice(b"group: ");
+                    write_exact(&out()[..page_len + 6]);
+                } else {
+                    out().copy_within(1..page_len, 2);
+                    out()[1] = b' ';
+                    write_exact(&out()[..page_len + 1]);
+                }
+                first = false;
+                offset += returned;
+            }
+            Ok(_) => bad(),
+            Err(error) => {
+                group_error_reply(error);
+                return;
+            }
+        }
+    }
+}
+
+/// USR-05 `group create|list|add|remove|primary`
+/// (code 81): operator surface, or a root/operator
+/// shell session. The kernel re-validates every
+/// edit and appends one v10 record.
+fn group_command(session: bool) {
+    if session {
+        let (user, user_len) = sh_user();
+        if &user[..user_len] != b"root" && &user[..user_len] != b"operator" {
+            sh_denied();
+            return;
+        }
+    }
+    let total = line_len();
+    let mut text = [0u8; 128];
+    text[..total].copy_from_slice(&line()[..total]);
+    let mut tokens = text[..total].split(|&byte| byte == b' ');
+    let _ = tokens.next();
+    let verb = tokens.next().unwrap_or(&[]);
+    match verb {
+        b"list" => group_list_command(),
+        b"create" => {
+            let name = tokens.next().unwrap_or(&[]);
+            let mut arg = [0u8; 16];
+            arg[..name.len()].copy_from_slice(name);
+            match sdk::store_users(out(), USER_OP_GROUP_CREATE, &arg[..name.len()], &[]) {
+                Ok(gid) => {
+                    let mut cursor = push_bytes(0, b"group: created gid=");
+                    cursor = push_dec(cursor, gid as u32);
+                    out()[cursor] = b'\n';
+                    write_exact(&out()[..cursor + 1]);
+                }
+                Err(error) => group_error_reply(error),
+            }
+        }
+        b"add" | b"remove" | b"primary" => {
+            let user = tokens.next().unwrap_or(&[]);
+            let group = tokens.next().unwrap_or(&[]);
+            let mut arg = [0u8; 16];
+            arg[..user.len()].copy_from_slice(user);
+            let mut payload = [0u8; 16];
+            payload[..group.len()].copy_from_slice(group);
+            let subop = match verb {
+                b"add" => USER_OP_GROUP_ADD,
+                b"remove" => USER_OP_GROUP_REMOVE,
+                _ => USER_OP_GROUP_PRIMARY,
+            };
+            match sdk::store_users(out(), subop, &arg[..user.len()], &payload[..group.len()]) {
+                Ok(0) => reply(b"group: ok\n"),
+                Ok(_) => bad(),
+                Err(error) => group_error_reply(error),
+            }
+        }
+        _ => bad(),
+    }
+}
+
+/// USR-05 operator `fs chgrp <group> <target>`
+/// (code 82): preserves owner/mode.
+fn fs_chgrp_command() {
+    let total = line_len();
+    let mut split = 9usize;
+    while split < total && line()[split] != b' ' {
+        split += 1;
+    }
+    if split >= total || split == 9 {
+        bad();
+    }
+    let (group, group_len) = line_arg(9, split);
+    let (target, target_len) = line_arg(split + 1, total);
+    if target_basename(&target[..target_len]) == FABRIC_KEY_OBJECT {
+        reply(REPLY_FS_REFUSED);
+        return;
+    }
+    let (path, len) = target_path(&target[..target_len]);
+    match sdk::store_users(out(), USER_OP_CHGRP, &path[..len], &group[..group_len]) {
         Ok(0) => reply(REPLY_FS_OK),
         Ok(_) => bad(),
         Err(error) => fs_error_reply(error),
@@ -2238,7 +2383,7 @@ fn shell_command(code: u64) {
     }
     match code {
         1 => reply(
-            b"sh: pwd cd ls cat echo mkdir rmdir rm mv stat whoami su login logout passwd service log history help exit\n",
+            b"sh: pwd cd ls cat echo mkdir rmdir rm mv stat whoami groups chmod chgrp group su login logout passwd service log history help exit\n",
         ),
         60 => {
             let (cwd, cwd_len) = sh_cwd();
@@ -2300,6 +2445,10 @@ fn shell_command(code: u64) {
         }
         79 => service_command(),
         80 => sh_log(),
+        81 => group_command(true),
+        83 => sh_groups(),
+        84 => sh_chmod(),
+        85 => sh_chgrp(),
         73 => {
             sh_clear_pending();
             // SAFETY: single-threaded init statics.
@@ -2805,21 +2954,26 @@ fn sh_stat() {
         Ok(reply_len) if reply_len <= 16 => {
             let mut stat = [0u8; 16];
             stat[..reply_len].copy_from_slice(&out()[..reply_len]);
-            match sdk::store_users(out(), USER_OP_META, &path[..len], &[]) {
+            match sdk::store_users(out(), USER_OP_META_GROUP, &path[..len], &[]) {
                 Ok(meta_len) if meta_len <= 16 => {
                     let mut meta = [0u8; 16];
                     meta[..meta_len].copy_from_slice(&out()[..meta_len]);
-                    let colon = meta[..meta_len]
+                    let mut colons = meta[..meta_len]
                         .iter()
-                        .position(|&byte| byte == b':')
-                        .unwrap_or_else(|| bad());
+                        .enumerate()
+                        .filter(|(_, &byte)| byte == b':')
+                        .map(|(at, _)| at);
+                    let colon = colons.next().unwrap_or_else(|| bad());
+                    let colon2 = colons.next().unwrap_or_else(|| bad());
                     let mut cursor = push_bytes(0, &path[..len]);
                     cursor = push_bytes(cursor, b" ");
                     cursor = push_bytes(cursor, &stat[..reply_len]);
                     cursor = push_bytes(cursor, b" uid=");
                     cursor = push_bytes(cursor, &meta[..colon]);
+                    cursor = push_bytes(cursor, b" gid=");
+                    cursor = push_bytes(cursor, &meta[colon + 1..colon2]);
                     cursor = push_bytes(cursor, b" mode=");
-                    cursor = push_bytes(cursor, &meta[colon + 1..meta_len]);
+                    cursor = push_bytes(cursor, &meta[colon2 + 1..meta_len]);
                     out()[cursor] = b'\n';
                     write_exact(&out()[..cursor + 1]);
                 }
@@ -2827,6 +2981,220 @@ fn sh_stat() {
                 Err(error) => fs_error_reply(error),
             }
         }
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+/// USR-05 shell `groups`: the session user's
+/// primary gid and additional gids.
+fn sh_groups() {
+    let (user, user_len) = sh_user();
+    match sdk::store_users(out(), USER_OP_GROUPS_OF, &user[..user_len], &[]) {
+        Ok(len) if (3..=64).contains(&len) => {
+            let mut listing = [0u8; 64];
+            listing[..len].copy_from_slice(&out()[..len]);
+            let colon = listing[..len]
+                .iter()
+                .position(|&byte| byte == b':')
+                .unwrap_or_else(|| bad());
+            let mut cursor = push_bytes(0, b"groups: primary=");
+            cursor = push_bytes(cursor, &listing[..colon]);
+            cursor = push_bytes(cursor, b" additional=");
+            cursor = push_bytes(cursor, &listing[colon + 1..len]);
+            out()[cursor] = b'\n';
+            write_exact(&out()[..cursor + 1]);
+        }
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+/// USR-05: (owner uid, gid) of a path from the
+/// meta-group subop, or None after the error reply.
+fn sh_meta_owner_gid(path: &[u8]) -> Option<(u64, u64)> {
+    match sdk::store_users(out(), USER_OP_META_GROUP, path, &[]) {
+        Ok(len) if len <= 16 => {
+            let mut meta = [0u8; 16];
+            meta[..len].copy_from_slice(&out()[..len]);
+            let mut fields = meta[..len].split(|&byte| byte == b':');
+            let parse = |field: &[u8]| {
+                let mut value = 0u64;
+                for &digit in field {
+                    if !digit.is_ascii_digit() {
+                        bad();
+                    }
+                    value = value * 10 + u64::from(digit - b'0');
+                }
+                value
+            };
+            let owner = parse(fields.next()?);
+            let gid = parse(fields.next()?);
+            Some((owner, gid))
+        }
+        Ok(_) => bad(),
+        Err(error) => {
+            fs_error_reply(error);
+            None
+        }
+    }
+}
+
+/// USR-05: gid of a group name from the paginated
+/// group list, or None when absent.
+fn sh_group_gid(name: &[u8]) -> Option<u64> {
+    let mut offset = 0u8;
+    loop {
+        match sdk::store_users(out(), USER_OP_GROUP_LIST, &[], &[offset]) {
+            Ok(1) => return None,
+            Ok(page_len) if page_len <= 256 => {
+                let returned = out()[0];
+                if returned == 0 {
+                    bad();
+                }
+                let mut page = [0u8; 256];
+                page[..page_len].copy_from_slice(&out()[..page_len]);
+                for entry in page[1..page_len].split(|&byte| byte == b' ') {
+                    let mut fields = entry.split(|&byte| byte == b':');
+                    let gid_field = fields.next()?;
+                    if fields.next()? != name {
+                        continue;
+                    }
+                    let mut gid = 0u64;
+                    for &digit in gid_field {
+                        if !digit.is_ascii_digit() {
+                            bad();
+                        }
+                        gid = gid * 10 + u64::from(digit - b'0');
+                    }
+                    return Some(gid);
+                }
+                offset += returned;
+            }
+            Ok(_) => bad(),
+            Err(_) => return None,
+        }
+    }
+}
+
+/// USR-05: whether the session user may administer
+/// a path's mode/group: root, or the path owner.
+/// Replies denied and returns false otherwise.
+fn sh_owns(path: &[u8]) -> bool {
+    let (user, user_len) = sh_user();
+    if &user[..user_len] == b"root" {
+        return true;
+    }
+    let Some((owner, _)) = sh_meta_owner_gid(path) else {
+        return false;
+    };
+    match sh_lookup_user(&user[..user_len]) {
+        Some((uid, _, _, true)) if uid == owner => true,
+        _ => {
+            sh_denied();
+            false
+        }
+    }
+}
+
+/// USR-05 shell `chmod <mode> <path>`: owner (or
+/// root) only; group bits then apply to members
+/// through the kernel access decision.
+fn sh_chmod() {
+    let total = line_len();
+    let mut mode = 0u16;
+    for &digit in &line()[6..9] {
+        mode = mode * 8 + u16::from(digit - b'0');
+    }
+    let mut token = [0u8; 64];
+    let token_len = total - 10;
+    if token_len == 0 || token_len > token.len() {
+        reply(b"sh: refused\n");
+        return;
+    }
+    token[..token_len].copy_from_slice(&line()[10..total]);
+    let Some((path, len)) = sh_resolve(&token[..token_len]) else {
+        reply(b"sh: refused\n");
+        return;
+    };
+    if target_basename(&path[..len]) == FABRIC_KEY_OBJECT {
+        reply(b"sh: refused\n");
+        return;
+    }
+    if !sh_owns(&path[..len]) {
+        return;
+    }
+    match sdk::store_users(out(), USER_OP_CHMOD, &path[..len], &mode.to_le_bytes()) {
+        Ok(0) => reply(b"sh: ok\n"),
+        Ok(_) => bad(),
+        Err(error) => fs_error_reply(error),
+    }
+}
+
+/// USR-05 shell `chgrp <group> <path>`: owner (or
+/// root) only, and a non-root owner must be a
+/// member of the target group.
+fn sh_chgrp() {
+    let total = line_len();
+    let mut split = 6usize;
+    while split < total && line()[split] != b' ' {
+        split += 1;
+    }
+    if split >= total || split == 6 {
+        bad();
+    }
+    let (group, group_len) = line_arg(6, split);
+    let mut token = [0u8; 64];
+    let token_len = total - split - 1;
+    if token_len == 0 || token_len > token.len() {
+        reply(b"sh: refused\n");
+        return;
+    }
+    token[..token_len].copy_from_slice(&line()[split + 1..total]);
+    let Some((path, len)) = sh_resolve(&token[..token_len]) else {
+        reply(b"sh: refused\n");
+        return;
+    };
+    if target_basename(&path[..len]) == FABRIC_KEY_OBJECT {
+        reply(b"sh: refused\n");
+        return;
+    }
+    if !sh_owns(&path[..len]) {
+        return;
+    }
+    let (user, user_len) = sh_user();
+    if &user[..user_len] != b"root" {
+        // Membership: the target gid must appear in
+        // the session user's primary/additional list.
+        let Some(gid) = sh_group_gid(&group[..group_len]) else {
+            reply(b"group: missing\n");
+            return;
+        };
+        let member = match sdk::store_users(out(), USER_OP_GROUPS_OF, &user[..user_len], &[]) {
+            Ok(list_len) if (3..=64).contains(&list_len) => {
+                let mut listing = [0u8; 64];
+                listing[..list_len].copy_from_slice(&out()[..list_len]);
+                listing[..list_len]
+                    .split(|&byte| byte == b':' || byte == b',')
+                    .any(|field| {
+                        let mut value = 0u64;
+                        !field.is_empty() && field.iter().all(|&digit| digit.is_ascii_digit()) && {
+                            for &digit in field {
+                                value = value * 10 + u64::from(digit - b'0');
+                            }
+                            value == gid
+                        }
+                    })
+            }
+            _ => false,
+        };
+        if !member {
+            sh_denied();
+            return;
+        }
+    }
+    match sdk::store_users(out(), USER_OP_CHGRP, &path[..len], &group[..group_len]) {
+        Ok(0) => reply(b"sh: ok\n"),
         Ok(_) => bad(),
         Err(error) => fs_error_reply(error),
     }

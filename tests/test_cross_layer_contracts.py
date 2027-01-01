@@ -804,7 +804,7 @@ class FsContractTests(unittest.TestCase):
         self.assertEqual(abi["STORE_INSTALL_FORMAT"], 7)
         self.assertEqual(
             (abi["ABI_VERSION_MAJOR"], abi["ABI_VERSION_MINOR"]),
-            (0, 29))
+            (0, 30))
         syscall = read("src/execution/unified_guest/syscall.rs")
         self.assertIn("op == STORE_INSTALL_FORMAT", syscall)
         self.assertIn("check_consent", syscall)
@@ -924,7 +924,7 @@ class FsContractTests(unittest.TestCase):
         self.assertEqual(abi["EACCES"], 13)
         # USR-04: ABI v0.27 password subops; SVC-02
         # appends v0.29 STORE_LOG (below).
-        self.assertEqual(abi["ABI_VERSION_MINOR"], 29)
+        self.assertEqual(abi["ABI_VERSION_MINOR"], 30)
         numbers = read("crates/zyros-abi/src/numbers.rs")
         for pin in ("pub const USER_OP_PASSWD: u8 = 10;",
                     "pub const USER_OP_AUTH: u8 = 11;",
@@ -973,7 +973,7 @@ class FsContractTests(unittest.TestCase):
             self.assertIn(pin, init)
         abi = abi_consts()
         self.assertEqual(abi["STORE_UNITS"], 13)
-        self.assertEqual(abi["ABI_VERSION_MINOR"], 29)
+        self.assertEqual(abi["ABI_VERSION_MINOR"], 30)
         numbers = read("crates/zyros-abi/src/numbers.rs")
         for pin in ("pub const UNIT_OP_DEFINE: u8 = 1;",
                     "pub const UNIT_OP_LIST: u8 = 2;",
@@ -1010,7 +1010,7 @@ class FsContractTests(unittest.TestCase):
             self.assertIn(pin, init)
         abi = abi_consts()
         self.assertEqual(abi["STORE_LOG"], 14)
-        self.assertEqual(abi["ABI_VERSION_MINOR"], 29)
+        self.assertEqual(abi["ABI_VERSION_MINOR"], 30)
         numbers = read("crates/zyros-abi/src/numbers.rs")
         for pin in ("pub const LOG_OP_APPEND: u8 = 1;",
                     "pub const LOG_OP_LIST: u8 = 2;"):

@@ -1814,7 +1814,7 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
   # store DMA accounting, so the validation Buddy delta
   # is 131 with a NIC and 115 without (LOG-01 init
   # claim 25; the grep carries +2 store DMA frames).
-  if ! grep -Eq '\[RT-RESULT\] terminal=clean ticks=[1-9][0-9]* .*spurious=0 .*dispatcher_ticks=0 irq_ticks=0 .*buddy_delta=(117|133) .*mode=validation watchdog=bounded .*retained=1 if=0' "$SERIAL_LOG" 2>/dev/null; then
+  if ! grep -Eq '\[RT-RESULT\] terminal=clean ticks=[1-9][0-9]* .*spurious=0 .*dispatcher_ticks=0 irq_ticks=0 .*buddy_delta=(119|135) .*mode=validation watchdog=bounded .*retained=1 if=0' "$SERIAL_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: NV-01b clean terminal evidence is missing or inconsistent." >&2
     exit 1
   fi

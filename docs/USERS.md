@@ -33,9 +33,9 @@ whose mode bits apply.
 
 ## Enforcement
 
-Owner bits apply when the uid owns the path, other
-bits otherwise (group bits persist for future
-groups; no groups yet). Every ancestor directory
+Owner bits apply when the uid owns the path, group
+bits when the uid is a member of the path's group,
+other bits otherwise (USR-05, below). Every ancestor directory
 needs execute; directory write needs write+execute
 on the directory. `as <user> read <target>` returns
 the file only when allowed; `as <user> write
@@ -126,3 +126,57 @@ root, legacy users class must-set, 3 failures lock
 login/su for 5 commands. ABI v0.27 (`STORE_USERS`
 subops 10 passwd, 11 auth, 12 secret-next).
 Guest proof: `scripts/test_login_guest.py`.
+
+## Groups and group permissions (USR-05)
+
+Persistent groups (ADR-161): record v10 carries a
+group table (at most 8 groups including built-in
+root gid 0 and operator gid 1; member/primary
+masks over append-only user indices; monotonic
+gid, unique name) between the user and metadata
+tables, and metadata entries carry a gid. Legacy
+records synthesize one personal group per user
+(gid == uid, sole member/primary); creating a user
+alone does not materialize the table (the packed
+404-byte region is the bound), an explicit group
+operation or `chgrp` materializes v10, and once
+materialized a new user gains a personal group
+when room/name allow, else primary falls back to
+the operator group. Every user has exactly one
+primary group plus any additional memberships;
+root membership is fixed to the root group.
+
+Enforcement is owner/group/other precedence on the
+target and every ancestor directory: owner bits
+for the owner (even if also a member), else group
+bits for members of the path gid, else other bits.
+A new path created by a non-root caller defaults
+to owner = caller, gid = caller's primary group;
+root creations keep root/root 644/755; existing
+files keep owner/gid/mode on write. `chmod`
+preserves owner/gid, `chown` preserves an explicit
+gid (on legacy records the implicit gid follows
+the new owner's primary), `chgrp` preserves
+owner/mode. Removing a user's primary group is
+refused; group ops that cannot fit the packed
+region refuse `group: full` and append nothing.
+
+```
+group list
+group create team
+group add bob team
+group primary bob team
+group remove bob team
+fs chgrp team /home/alice/shared
+fs stat /home/alice/shared
+```
+
+Shell: `groups` (primary/additional gids),
+`chmod <mode> <path>` and `chgrp <group> <path>`
+(owner-or-root; a non-root owner may chgrp only
+to a group they belong to), and `group ...`
+inside a root/operator session only. ABI v0.30
+(`STORE_USERS` subops 13-20; meta-group reports
+`uid:gid:mode`, groups-of reports
+`primary:additional`). Guest proof:
+`scripts/test_groups_guest.py`.
