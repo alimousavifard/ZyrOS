@@ -60,6 +60,9 @@ WORK_UNITS = 6_000_000
 # (tables+stack+data+7 segment pages since STO-19 grew
 # init text to 5 pages), blob was 10.
 PRE_DEVICE_FRAMES = 64 + 16 + 5 + 16
+# STO-20: q35 AHCI ABAR HHDM mapping claims two retained
+# page-table frames, counted in store DMA accounting.
+MMIO_TABLE_FRAMES = 2
 INIT_FRAMES = 16
 INIT_SLEEP_REQUESTED = 112
 INIT_SPIN = 24_000_000
@@ -737,7 +740,8 @@ def check_runtime(serial):
             "net presence differs between records and result")
     require(v["buddy_free_before"] == free_before
             and free_before - v["buddy_free_after"] == v["buddy_delta"]
-            == PRE_DEVICE_FRAMES + store_frames + v["net_dma_frames"],
+            == PRE_DEVICE_FRAMES + store_frames
+            + MMIO_TABLE_FRAMES + v["net_dma_frames"],
             "Buddy delta is not the exact retained geometry")
     require(v["arena_frames"] == 64 and v["stack_frames"] == 16
             and v["table_frames"] == 5
@@ -1210,7 +1214,7 @@ def check_runtime(serial):
             and v["store_seq"] == int(base_seq) + 1
             and v["store_note_at_boot"] == note_at_boot
             and v["store_corrupt_slots"] == int(corrupt_slots)
-            and v["store_dma_frames"] == store_frames
+            and v["store_dma_frames"] == store_frames + MMIO_TABLE_FRAMES
             and v["store_reads"] == 2 and v["store_writes"] == 1
             and v["store_flushes"] == 3 and v["store_requests"] == 21
             and v["store_note_len"] == len(NOTE),
