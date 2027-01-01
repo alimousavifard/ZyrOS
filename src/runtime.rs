@@ -1490,8 +1490,18 @@ mod tests {
         assert!(e.is_clean());
         assert_eq!(expected_buddy_delta(WORKERS, 5, 1, 20), Some(126));
         assert_eq!(expected_buddy_delta(WORKERS, 9, 0, 16), None);
+        // STO-20: retained session DMA frames make any
+        // store total up to 24 a valid shape when the
+        // Buddy delta tracks it exactly; a delta that is
+        // off by one, or a total past the bound, is not.
         e.store_dma_frames = 8;
         e.buddy_delta_frames -= 1;
+        assert!(e.is_clean());
+        e.buddy_delta_frames -= 1;
+        assert!(!e.consistent());
+        e.buddy_delta_frames += 1;
+        e.store_dma_frames = 25;
+        e.buddy_delta_frames += 17;
         assert!(!e.consistent());
         assert_eq!(expected_buddy_delta(WORKERS, 9, 0, 0), Some(110));
         assert_eq!(expected_buddy_delta(WORKERS, 5, 2, 0), None);
