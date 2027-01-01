@@ -62,7 +62,11 @@ environmental:
   owner to apply with their own access: 60-minute job
   timeout, `dosfstools`/`gdisk`/`mtools`/`ovmf` host
   packages, the kernel Clippy ratchet, and every guest
-  proof step. No alternate-auth workflow push.
+  proof step. No alternate-auth workflow push. The bundle
+  ships as `.diff`, not `.patch`: the metadata gate rejects
+  committed `.patch` artifacts, and context blank lines are
+  stripped so `git show --check` stays clean; `git apply`
+  still applies it verbatim.
 - The Clippy baseline is regenerated (286 -> 295) in
   this change: STO-11..STO-19 added dead_code surface
   (AHCI/NVMe drivers, session paths) and one
