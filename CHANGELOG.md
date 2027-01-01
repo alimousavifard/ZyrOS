@@ -45,6 +45,15 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- Users and owner/mode candidate (USR-02, ADR-155):
+  v6 user/metadata tables over the named-object
+  store, built-in root/operator plus bounded
+  create/list/disable with provisioned homes,
+  chmod/chown, mode-bit enforcement on the operator
+  `as <user> read|write` surface (operator-selected
+  identity, no passwords), ABI v0.25 `STORE_USERS`.
+  Candidate until exact-commit CI.
+
 - Directories and paths candidate (VFS-01, ADR-154):
   v5 directory table over the named-object store,
   bounded absolute paths, mkdir/rmdir/list/stat/

@@ -132,6 +132,36 @@ pub const VFS_MAX_ENTRIES: usize = 12;
 /// VFS-01 directory-table marker. It cannot collide
 /// with a big-object descriptor name length (<= 16).
 pub const VFS_TABLE_MARKER: u8 = 0x56;
+/// USR-02 (ADR-155) record version carrying a user
+/// table and a file-metadata table after the v5
+/// directory table. Older kernels class it
+/// unsupported (FIX-02) and never overwrite it.
+pub const RECORD_VERSION_V6: u32 = 6;
+/// USR-02: maximum persisted users, including the
+/// built-in root and operator identities.
+pub const MAX_USERS: usize = 6;
+/// USR-02: maximum user name length in bytes.
+pub const USER_NAME_MAX_BYTES: usize = 16;
+/// USR-02 user-table marker after the directory table.
+pub const USER_TABLE_MARKER: u8 = 0x55;
+/// USR-02: maximum persisted owner/mode entries. The
+/// 404-byte packed region is the tighter bound when
+/// long paths, users and objects coexist.
+pub const MAX_META_ENTRIES: usize = 12;
+/// USR-02 metadata-table marker after the user table.
+pub const META_TABLE_MARKER: u8 = 0x4d;
+/// USR-02 built-in root uid. Root bypasses mode bits
+/// in access checks; it cannot be disabled.
+pub const ROOT_UID: u16 = 0;
+/// USR-02 built-in operator uid: the identity the
+/// operator shell selects by default. Selection is
+/// not authentication (there are no passwords).
+pub const OPERATOR_UID: u16 = 1;
+/// USR-02 legacy/default file mode (owner rw, other r).
+pub const DEFAULT_FILE_MODE: u16 = 0o644;
+/// USR-02 legacy/default directory mode (owner rwx,
+/// other rx).
+pub const DEFAULT_DIR_MODE: u16 = 0o755;
 /// Legacy NV-07 record version, still accepted on decode.
 pub const RECORD_VERSION_V1: u32 = 1;
 /// Byte offset of the node identity inside a v2 record.
@@ -396,6 +426,276 @@ impl Record {
             (kind == VfsKind::File && vfs_basename(path) == name).then_some(path)
         })
     }
+
+    /// USR-02: byte offset of the user table in the
+    /// packed region, if this record carries the v6
+    /// tail (directory table, then user table, then
+    /// metadata table). Validated at decode/mutation.
+    pub fn user_table_offset(&self) -> Option<usize> {
+        let mut cursor = self.vfs_table_offset()? + 2;
+        for _ in 0..self.vfs_entry_count() {
+            cursor += 2 + usize::from(self.objects[cursor + 1]);
+        }
+        (cursor < self.objects_len && self.objects[cursor] == USER_TABLE_MARKER).then_some(cursor)
+    }
+
+    /// USR-02: whether the v6 user/metadata tail is
+    /// persisted in this record.
+    pub fn has_user_table(&self) -> bool {
+        self.user_table_offset().is_some()
+    }
+
+    /// USR-02: logical user count. Legacy records
+    /// (no v6 tail) still have the two built-ins.
+    pub fn user_count(&self) -> usize {
+        self.user_table_offset()
+            .map_or(2, |at| usize::from(self.objects[at + 1]))
+    }
+
+    /// USR-02: the `index`-th user (built-ins first).
+    pub fn user_at(&self, index: usize) -> Option<UserInfo> {
+        if index >= self.user_count() {
+            return None;
+        }
+        let Some(mut cursor) = self.user_table_offset().map(|at| at + 2) else {
+            return Some(builtin_user(index));
+        };
+        for entry in 0..self.user_count() {
+            let uid = u16::from_le_bytes([self.objects[cursor], self.objects[cursor + 1]]);
+            let disabled = self.objects[cursor + 2] & 1 != 0;
+            let name_len = usize::from(self.objects[cursor + 3]);
+            let name_at = cursor + 4;
+            let home_len = usize::from(self.objects[name_at + name_len]);
+            let home_at = name_at + name_len + 1;
+            if entry == index {
+                let mut user = UserInfo {
+                    uid,
+                    disabled,
+                    name_len,
+                    name: [0; USER_NAME_MAX_BYTES],
+                    home_len,
+                    home: [0; VFS_PATH_MAX_BYTES],
+                };
+                user.name[..name_len].copy_from_slice(&self.objects[name_at..name_at + name_len]);
+                user.home[..home_len].copy_from_slice(&self.objects[home_at..home_at + home_len]);
+                return Some(user);
+            }
+            cursor = home_at + home_len;
+        }
+        None
+    }
+
+    /// USR-02: user with this exact name, if any.
+    pub fn user_by_name(&self, name: &[u8]) -> Option<UserInfo> {
+        (0..self.user_count()).find_map(|index| {
+            let user = self.user_at(index)?;
+            (user.name_bytes() == name).then_some(user)
+        })
+    }
+
+    /// USR-02: user with this uid, if any.
+    pub fn user_by_uid(&self, uid: u16) -> Option<UserInfo> {
+        (0..self.user_count()).find_map(|index| {
+            let user = self.user_at(index)?;
+            (user.uid == uid).then_some(user)
+        })
+    }
+
+    /// USR-02: byte offset of the metadata table.
+    pub fn meta_table_offset(&self) -> Option<usize> {
+        let mut cursor = self.user_table_offset()? + 2;
+        for _ in 0..self.user_count() {
+            let name_len = usize::from(self.objects[cursor + 3]);
+            let home_len = usize::from(self.objects[cursor + 4 + name_len]);
+            cursor += 5 + name_len + home_len;
+        }
+        (cursor < self.objects_len && self.objects[cursor] == META_TABLE_MARKER).then_some(cursor)
+    }
+
+    /// USR-02: number of persisted owner/mode entries.
+    pub fn meta_count(&self) -> usize {
+        self.meta_table_offset()
+            .map_or(0, |at| usize::from(self.objects[at + 1]))
+    }
+
+    /// USR-02: the `index`-th metadata entry as
+    /// (path, owner uid, mode).
+    pub fn meta_at(&self, index: usize) -> Option<(&[u8], u16, u16)> {
+        let mut cursor = self.meta_table_offset()? + 2;
+        for entry in 0..self.meta_count() {
+            let owner = u16::from_le_bytes([self.objects[cursor], self.objects[cursor + 1]]);
+            let mode = u16::from_le_bytes([self.objects[cursor + 2], self.objects[cursor + 3]]);
+            let path_len = usize::from(self.objects[cursor + 4]);
+            let path = &self.objects[cursor + 5..cursor + 5 + path_len];
+            if entry == index {
+                return Some((path, owner, mode));
+            }
+            cursor += 5 + path_len;
+        }
+        None
+    }
+
+    /// USR-02: persisted (owner, mode) for `path`, if
+    /// an explicit metadata entry exists.
+    pub fn meta_for(&self, path: &[u8]) -> Option<(u16, u16)> {
+        (0..self.meta_count()).find_map(|index| {
+            let (entry_path, owner, mode) = self.meta_at(index)?;
+            (entry_path == path).then_some((owner, mode))
+        })
+    }
+
+    /// USR-02: effective (owner, mode) for an existing
+    /// path: the metadata entry, else the legacy
+    /// default (root, 644 file / 755 dir). `None` when
+    /// the path does not exist.
+    pub fn path_owner_mode(&self, path: &[u8]) -> Option<(u16, u16)> {
+        let stat = self.vfs_stat(path)?;
+        Some(self.meta_for(path).unwrap_or((
+            ROOT_UID,
+            if stat.kind == VfsKind::Dir {
+                DEFAULT_DIR_MODE
+            } else {
+                DEFAULT_FILE_MODE
+            },
+        )))
+    }
+
+    /// USR-02: access decision for `uid` on `path`
+    /// (`write` false is read). `None` when the user
+    /// or path does not exist. Root bypasses mode
+    /// bits; a disabled user is denied everything;
+    /// every ancestor directory needs execute for the
+    /// caller's class (owner bits when uid owns it,
+    /// other bits otherwise; group bits are persisted
+    /// but no groups exist yet). A directory write
+    /// (creating/removing entries) needs write+execute
+    /// on the directory itself.
+    pub fn access_allowed(&self, uid: u16, path: &[u8], write: bool) -> Option<bool> {
+        let user = self.user_by_uid(uid)?;
+        let stat = self.vfs_stat(path)?;
+        if user.disabled {
+            return Some(false);
+        }
+        if uid == ROOT_UID {
+            return Some(true);
+        }
+        // Ancestors: `/`, then each parent prefix.
+        let mut ancestor: &[u8] = b"/";
+        loop {
+            if ancestor == path {
+                break;
+            }
+            let (owner, mode) = self.path_owner_mode(ancestor)?;
+            if !mode_allows(mode, owner, uid, 1) {
+                return Some(false);
+            }
+            if vfs_parent(path) == ancestor {
+                break;
+            }
+            // Next prefix: extend ancestor by one
+            // component of `path`.
+            let rest = if ancestor == b"/" {
+                &path[1..]
+            } else {
+                &path[ancestor.len() + 1..]
+            };
+            let component = match rest.iter().position(|&byte| byte == b'/') {
+                Some(at) => &rest[..at],
+                None => rest,
+            };
+            let next_len = if ancestor == b"/" {
+                1 + component.len()
+            } else {
+                ancestor.len() + 1 + component.len()
+            };
+            ancestor = &path[..next_len];
+        }
+        let (owner, mode) = self.path_owner_mode(path)?;
+        let bits = match (stat.kind, write) {
+            (_, false) => 4,
+            (VfsKind::File, true) => 2,
+            (VfsKind::Dir, true) => 3,
+        };
+        Some(mode_allows(mode, owner, uid, bits))
+    }
+
+    /// USR-02: access decision by user name, classed
+    /// for the operator surface (`as <user> ...`).
+    pub fn access_check(
+        &self,
+        user_name: &[u8],
+        path: &[u8],
+        write: bool,
+    ) -> Result<bool, FsError> {
+        if path != b"/" && !vfs_path_is_valid(path) {
+            return Err(FsError::InvalidName);
+        }
+        let user = self.user_by_name(user_name).ok_or(FsError::NotFound)?;
+        self.access_allowed(user.uid, path, write)
+            .ok_or(FsError::NotFound)
+    }
+}
+
+/// USR-02: one user identity. This is operator-selected
+/// identity, not authentication: no password or secret
+/// is stored anywhere in the record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UserInfo {
+    pub uid: u16,
+    pub disabled: bool,
+    pub name_len: usize,
+    pub name: [u8; USER_NAME_MAX_BYTES],
+    pub home_len: usize,
+    pub home: [u8; VFS_PATH_MAX_BYTES],
+}
+
+impl UserInfo {
+    pub fn name_bytes(&self) -> &[u8] {
+        &self.name[..self.name_len]
+    }
+    pub fn home_bytes(&self) -> &[u8] {
+        &self.home[..self.home_len]
+    }
+}
+
+/// USR-02 built-in identities, present on every mount
+/// (persisted verbatim once a v6 tail is written).
+fn builtin_user(index: usize) -> UserInfo {
+    let (uid, name, home): (u16, &[u8], &[u8]) = if index == 0 {
+        (ROOT_UID, b"root", b"/")
+    } else {
+        (OPERATOR_UID, b"operator", b"/home/operator")
+    };
+    let mut user = UserInfo {
+        uid,
+        disabled: false,
+        name_len: name.len(),
+        name: [0; USER_NAME_MAX_BYTES],
+        home_len: home.len(),
+        home: [0; VFS_PATH_MAX_BYTES],
+    };
+    user.name[..name.len()].copy_from_slice(name);
+    user.home[..home.len()].copy_from_slice(home);
+    user
+}
+
+/// USR-02 user name contract: 1..=16 bytes, first
+/// `[a-z]`, rest `[a-z0-9_-]` (a valid home-directory
+/// component and console-safe verbatim).
+pub fn user_name_is_valid(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name.len() <= USER_NAME_MAX_BYTES
+        && name[0].is_ascii_lowercase()
+        && name.iter().all(|&byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+        })
+}
+
+/// USR-02: whether `mode` grants every bit in `bits`
+/// (r=4, w=2, x=1) to `uid`'s class for `owner`.
+fn mode_allows(mode: u16, owner: u16, uid: u16, bits: u16) -> bool {
+    let shift = if uid == owner { 6 } else { 0 };
+    (mode >> shift) & bits == bits
 }
 
 /// VFS-01 (ADR-154): directory-table entry kind.
@@ -778,6 +1078,10 @@ pub enum FsError {
     IsDir,
     /// VFS-01: directory still has children.
     NotEmpty,
+    /// USR-02: mode bits / disabled identity deny the
+    /// selected user, or a built-in identity was asked
+    /// to change state it cannot (disable root).
+    PermissionDenied,
 }
 
 /// Object name contract: 1..=16 bytes, first byte
@@ -790,6 +1094,126 @@ pub fn object_name_is_valid(name: &[u8]) -> bool {
         && name.iter().all(|&byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
         })
+}
+
+/// USR-02: validate the v6 user + metadata tables at
+/// `cursor` (after the directory table) exactly:
+/// built-ins first and enabled, unique uid/name/home,
+/// metadata owners known, modes within 0o777, unique
+/// paths that exist (table entry, legacy root object
+/// or `/`). Returns the end cursor. Separate frame:
+/// the mount-scan call chain is bootstrap-stack gated.
+#[inline(never)]
+fn validate_user_meta_tail(
+    region: &[u8; OBJECT_REGION_BYTES],
+    mut cursor: usize,
+    names: &[(&[u8], usize)],
+    big_name: &[u8],
+    table: &[(VfsKind, &[u8])],
+) -> Option<usize> {
+    if cursor + 2 > OBJECT_REGION_BYTES || region[cursor] != USER_TABLE_MARKER {
+        return None;
+    }
+    let users = usize::from(region[cursor + 1]);
+    if !(2..=MAX_USERS).contains(&users) {
+        return None;
+    }
+    cursor += 2;
+    let mut user_table: [(u16, &[u8], &[u8], bool); MAX_USERS] = [(0, &[], &[], false); MAX_USERS];
+    for (index, slot) in user_table.iter_mut().take(users).enumerate() {
+        if cursor + 4 > OBJECT_REGION_BYTES {
+            return None;
+        }
+        let uid = u16::from_le_bytes([region[cursor], region[cursor + 1]]);
+        let flags = region[cursor + 2];
+        let name_len = usize::from(region[cursor + 3]);
+        let name_at = cursor + 4;
+        if flags & !1 != 0 || name_at + name_len >= OBJECT_REGION_BYTES {
+            return None;
+        }
+        let name = &region[name_at..name_at + name_len];
+        let home_len = usize::from(region[name_at + name_len]);
+        let home_at = name_at + name_len + 1;
+        if home_at + home_len > OBJECT_REGION_BYTES {
+            return None;
+        }
+        let home = &region[home_at..home_at + home_len];
+        let builtin_ok = match index {
+            0 => uid == ROOT_UID && name == b"root" && home == b"/" && flags == 0,
+            1 => {
+                uid == OPERATOR_UID
+                    && name == b"operator"
+                    && home == b"/home/operator"
+                    && flags == 0
+            }
+            _ => uid >= 2 && user_name_is_valid(name) && vfs_path_is_valid(home),
+        };
+        if !builtin_ok {
+            return None;
+        }
+        *slot = (uid, name, home, flags & 1 != 0);
+        cursor = home_at + home_len;
+    }
+    for index in 0..users {
+        for other in index + 1..users {
+            let (uid, name, home, _) = user_table[index];
+            let (other_uid, other_name, other_home, _) = user_table[other];
+            if uid == other_uid || name == other_name || home == other_home {
+                return None;
+            }
+        }
+    }
+    if cursor + 2 > OBJECT_REGION_BYTES || region[cursor] != META_TABLE_MARKER {
+        return None;
+    }
+    let metas = usize::from(region[cursor + 1]);
+    if metas > MAX_META_ENTRIES {
+        return None;
+    }
+    cursor += 2;
+    let mut meta_table: [(&[u8], u16, u16); MAX_META_ENTRIES] = [(&[], 0, 0); MAX_META_ENTRIES];
+    for slot in meta_table.iter_mut().take(metas) {
+        if cursor + 5 > OBJECT_REGION_BYTES {
+            return None;
+        }
+        let owner = u16::from_le_bytes([region[cursor], region[cursor + 1]]);
+        let mode = u16::from_le_bytes([region[cursor + 2], region[cursor + 3]]);
+        let path_len = usize::from(region[cursor + 4]);
+        let end = cursor + 5 + path_len;
+        if end > OBJECT_REGION_BYTES || mode > 0o777 {
+            return None;
+        }
+        let path = &region[cursor + 5..end];
+        if path != b"/" && !vfs_path_is_valid(path) {
+            return None;
+        }
+        if !user_table[..users]
+            .iter()
+            .any(|&(uid, _, _, _)| uid == owner)
+        {
+            return None;
+        }
+        // The path must exist: root, a directory-table
+        // entry, or a legacy flat object in the root.
+        let exists = path == b"/"
+            || table.iter().any(|&(_, entry)| entry == path)
+            || (vfs_parent(path) == b"/"
+                && (names.iter().any(|(name, _)| *name == vfs_basename(path))
+                    || big_name == vfs_basename(path)));
+        if !exists {
+            return None;
+        }
+        *slot = (path, owner, mode);
+        cursor = end;
+    }
+    for index in 0..metas {
+        for other in index + 1..metas {
+            if meta_table[index].0 == meta_table[other].0 {
+                return None;
+            }
+        }
+    }
+    Some(cursor)
 }
 
 /// Validate a packed object region (the bytes after the
@@ -833,7 +1257,7 @@ fn validate_object_region(region: &[u8; OBJECT_REGION_BYTES], version: u32) -> O
     let mut big_name: &[u8] = &[];
     if cursor < OBJECT_REGION_BYTES
         && region[cursor] != 0
-        && !(version == RECORD_VERSION_V5 && region[cursor] == VFS_TABLE_MARKER)
+        && !(version >= RECORD_VERSION_V5 && region[cursor] == VFS_TABLE_MARKER)
     {
         if !allow_big {
             return None;
@@ -880,13 +1304,16 @@ fn validate_object_region(region: &[u8; OBJECT_REGION_BYTES], version: u32) -> O
     }
     // VFS-01: a v5 region carries a directory table
     // after the small entries/descriptor; earlier
-    // versions must end exactly there.
-    if version == RECORD_VERSION_V5 {
+    // versions must end exactly there. USR-02: a v6
+    // region carries the same table (possibly empty,
+    // when only users/metadata remain) followed by
+    // the user and metadata tables.
+    if version >= RECORD_VERSION_V5 {
         if cursor + 2 > OBJECT_REGION_BYTES || region[cursor] != VFS_TABLE_MARKER {
             return None;
         }
         let entries = usize::from(region[cursor + 1]);
-        if entries == 0 || entries > VFS_MAX_ENTRIES {
+        if entries > VFS_MAX_ENTRIES || (version == RECORD_VERSION_V5 && entries == 0) {
             return None;
         }
         cursor += 2;
@@ -954,6 +1381,15 @@ fn validate_object_region(region: &[u8; OBJECT_REGION_BYTES], version: u32) -> O
                     }
                 }
             }
+        }
+        if version == RECORD_VERSION_V6 {
+            cursor = validate_user_meta_tail(
+                region,
+                cursor,
+                &names[..count],
+                big_name,
+                &table[..entries],
+            )?;
         }
     }
     if region[cursor..].iter().any(|&byte| byte != 0) {
@@ -1091,6 +1527,8 @@ pub fn encode_record(record: &Record) -> [u8; SECTOR_BYTES] {
     sector[..8].copy_from_slice(RECORD_MAGIC);
     let version = if record.objects_len == 0 {
         RECORD_VERSION
+    } else if record.has_user_table() {
+        RECORD_VERSION_V6
     } else if record.vfs_entry_count() > 0 {
         RECORD_VERSION_V5
     } else if record.big_object().is_some() {
@@ -1139,6 +1577,7 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
         && version != RECORD_VERSION_V3
         && version != RECORD_VERSION_V4
         && version != RECORD_VERSION_V5
+        && version != RECORD_VERSION_V6
         && stored_crc == sector_crc(sector)
     {
         return (SlotClass::Unsupported, None);
@@ -1148,7 +1587,8 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
             && version != RECORD_VERSION_V1
             && version != RECORD_VERSION_V3
             && version != RECORD_VERSION_V4
-            && version != RECORD_VERSION_V5)
+            && version != RECORD_VERSION_V5
+            && version != RECORD_VERSION_V6)
         || stored_crc != sector_crc(sector)
     {
         return (SlotClass::Corrupt, None);
@@ -1654,9 +2094,35 @@ pub struct StoreState {
 #[derive(Clone, Copy)]
 enum VfsAction<'a> {
     Keep,
-    Add(VfsKind, &'a [u8]),
+    /// Add one entry, plus an optional second
+    /// directory (USR-02 home provisioning adds
+    /// `/home` and the home directory in one append).
+    Add {
+        kind: VfsKind,
+        path: &'a [u8],
+        second_dir: Option<&'a [u8]>,
+    },
     Remove(&'a [u8]),
     Rename(&'a [u8], &'a [u8]),
+}
+
+/// USR-02: one user/metadata-table change applied
+/// while rebuilding a record region, in the same
+/// append as the directory-table change.
+#[derive(Clone, Copy)]
+enum TailEdit<'a> {
+    Keep,
+    CreateUser {
+        uid: u16,
+        name: &'a [u8],
+        home: &'a [u8],
+    },
+    DisableUser(&'a [u8]),
+    SetMeta {
+        path: &'a [u8],
+        owner: u16,
+        mode: u16,
+    },
 }
 
 impl StoreState {
@@ -2009,17 +2475,24 @@ impl StoreState {
         }
     }
 
-    /// VFS-01: write the directory table at `cursor`
-    /// in a rebuilt region, applying `action` to the
-    /// mounted entries. Returns the new region length,
-    /// `cursor` itself when no entries remain (the
+    /// VFS-01/USR-02: write the directory table at
+    /// `cursor` in a rebuilt region, applying
+    /// `action` to the mounted entries, then the v6
+    /// user + metadata tables when the mounted record
+    /// carries them or `tail` creates them (applying
+    /// the same remove/rename to metadata paths, so
+    /// no orphan entry can survive its file). Returns
+    /// the new region length, `cursor` itself when no
+    /// entries remain and no v6 tail exists (the
     /// record drops back to v2/v3/v4 form), or `None`
     /// on entry/region capacity (nothing appended).
+    #[inline(never)]
     fn write_vfs_table(
         &self,
         objects: &mut [u8; OBJECT_REGION_BYTES],
         cursor: usize,
         action: VfsAction<'_>,
+        tail: TailEdit<'_>,
     ) -> Option<usize> {
         if cursor + 2 > OBJECT_REGION_BYTES {
             return None;
@@ -2052,14 +2525,131 @@ impl StoreState {
                 _ => emit(objects, &mut at, &mut count, kind, path)?,
             }
         }
-        if let VfsAction::Add(kind, path) = action {
+        if let VfsAction::Add {
+            kind,
+            path,
+            second_dir,
+        } = action
+        {
             emit(objects, &mut at, &mut count, kind, path)?;
+            if let Some(second) = second_dir {
+                emit(objects, &mut at, &mut count, VfsKind::Dir, second)?;
+            }
         }
-        if count == 0 {
+        let v6 = self.record.has_user_table() || !matches!(tail, TailEdit::Keep);
+        if count == 0 && !v6 {
             return Some(cursor);
         }
         objects[cursor] = VFS_TABLE_MARKER;
         objects[cursor + 1] = count as u8;
+        if !v6 {
+            return Some(at);
+        }
+        // User table: mounted (or built-in) users with
+        // the tail edit applied.
+        if at + 2 > OBJECT_REGION_BYTES {
+            return None;
+        }
+        let user_at = at;
+        at += 2;
+        let mut users = 0usize;
+        let emit_user = |objects: &mut [u8; OBJECT_REGION_BYTES],
+                         at: &mut usize,
+                         users: &mut usize,
+                         uid: u16,
+                         disabled: bool,
+                         name: &[u8],
+                         home: &[u8]|
+         -> Option<()> {
+            if *users >= MAX_USERS || *at + 5 + name.len() + home.len() > OBJECT_REGION_BYTES {
+                return None;
+            }
+            objects[*at..*at + 2].copy_from_slice(&uid.to_le_bytes());
+            objects[*at + 2] = u8::from(disabled);
+            objects[*at + 3] = name.len() as u8;
+            objects[*at + 4..*at + 4 + name.len()].copy_from_slice(name);
+            objects[*at + 4 + name.len()] = home.len() as u8;
+            objects[*at + 5 + name.len()..*at + 5 + name.len() + home.len()].copy_from_slice(home);
+            *at += 5 + name.len() + home.len();
+            *users += 1;
+            Some(())
+        };
+        for index in 0..self.record.user_count() {
+            let user = self.record.user_at(index)?;
+            let disabled = user.disabled
+                || matches!(tail, TailEdit::DisableUser(name) if name == user.name_bytes());
+            emit_user(
+                objects,
+                &mut at,
+                &mut users,
+                user.uid,
+                disabled,
+                user.name_bytes(),
+                user.home_bytes(),
+            )?;
+        }
+        if let TailEdit::CreateUser { uid, name, home } = tail {
+            emit_user(objects, &mut at, &mut users, uid, false, name, home)?;
+        }
+        objects[user_at] = USER_TABLE_MARKER;
+        objects[user_at + 1] = users as u8;
+        // Metadata table: mounted entries follow the
+        // directory action; the tail edit replaces or
+        // appends its entry (a created user's home is
+        // owned by that user, mode 755).
+        if at + 2 > OBJECT_REGION_BYTES {
+            return None;
+        }
+        let meta_at = at;
+        at += 2;
+        let mut metas = 0usize;
+        let emit_meta = |objects: &mut [u8; OBJECT_REGION_BYTES],
+                         at: &mut usize,
+                         metas: &mut usize,
+                         path: &[u8],
+                         owner: u16,
+                         mode: u16|
+         -> Option<()> {
+            if *metas >= MAX_META_ENTRIES || *at + 5 + path.len() > OBJECT_REGION_BYTES {
+                return None;
+            }
+            objects[*at..*at + 2].copy_from_slice(&owner.to_le_bytes());
+            objects[*at + 2..*at + 4].copy_from_slice(&mode.to_le_bytes());
+            objects[*at + 4] = path.len() as u8;
+            objects[*at + 5..*at + 5 + path.len()].copy_from_slice(path);
+            *at += 5 + path.len();
+            *metas += 1;
+            Some(())
+        };
+        let replaced: Option<&[u8]> = match tail {
+            TailEdit::SetMeta { path, .. } => Some(path),
+            TailEdit::CreateUser { home, .. } => Some(home),
+            _ => None,
+        };
+        for index in 0..self.record.meta_count() {
+            let (path, owner, mode) = self.record.meta_at(index)?;
+            if replaced == Some(path) {
+                continue;
+            }
+            match action {
+                VfsAction::Remove(target) if path == target => continue,
+                VfsAction::Rename(from, to) if path == from => {
+                    emit_meta(objects, &mut at, &mut metas, to, owner, mode)?;
+                }
+                _ => emit_meta(objects, &mut at, &mut metas, path, owner, mode)?,
+            }
+        }
+        match tail {
+            TailEdit::SetMeta { path, owner, mode } => {
+                emit_meta(objects, &mut at, &mut metas, path, owner, mode)?;
+            }
+            TailEdit::CreateUser { uid, home, .. } => {
+                emit_meta(objects, &mut at, &mut metas, home, uid, DEFAULT_DIR_MODE)?;
+            }
+            _ => {}
+        }
+        objects[meta_at] = META_TABLE_MARKER;
+        objects[meta_at + 1] = metas as u8;
         Some(at)
     }
 
@@ -2080,7 +2670,11 @@ impl StoreState {
 
     /// VFS-01: record copying the mounted region up
     /// to the directory table, with `action` applied.
-    fn vfs_table_record(&self, action: VfsAction<'_>) -> Result<Record, FsError> {
+    fn vfs_table_record(
+        &self,
+        action: VfsAction<'_>,
+        tail: TailEdit<'_>,
+    ) -> Result<Record, FsError> {
         if !self.writable() {
             return Err(FsError::ReadOnly);
         }
@@ -2093,7 +2687,7 @@ impl StoreState {
         let base = if base == 0 { 1 } else { base };
         objects[..base].copy_from_slice(&self.record.objects[..base]);
         let len = self
-            .write_vfs_table(&mut objects, base, action)
+            .write_vfs_table(&mut objects, base, action, tail)
             .ok_or(FsError::Full)?;
         // A lone zero count byte is the empty region.
         record.objects_len = if len == 1 && objects[0] == 0 { 0 } else { len };
@@ -2113,7 +2707,14 @@ impl StoreState {
         if self.record.vfs_stat(path).is_some() {
             return Err(FsError::Exists);
         }
-        self.vfs_table_record(VfsAction::Add(VfsKind::Dir, path))
+        self.vfs_table_record(
+            VfsAction::Add {
+                kind: VfsKind::Dir,
+                path,
+                second_dir: None,
+            },
+            TailEdit::Keep,
+        )
     }
 
     /// VFS-01: `rmdir` record; only an empty directory.
@@ -2132,7 +2733,7 @@ impl StoreState {
         if self.record.vfs_child_count(path) > 0 {
             return Err(FsError::NotEmpty);
         }
-        self.vfs_table_record(VfsAction::Remove(path))
+        self.vfs_table_record(VfsAction::Remove(path), TailEdit::Keep)
     }
 
     /// VFS-01: put a small file at an absolute path.
@@ -2152,9 +2753,18 @@ impl StoreState {
             if existing != path {
                 return Err(FsError::Exists);
             }
-            return self.fs_put_inner(name, data, VfsAction::Keep);
+            return self.fs_put_inner(name, data, VfsAction::Keep, TailEdit::Keep);
         }
-        self.fs_put_inner(name, data, VfsAction::Add(VfsKind::File, path))
+        self.fs_put_inner(
+            name,
+            data,
+            VfsAction::Add {
+                kind: VfsKind::File,
+                path,
+                second_dir: None,
+            },
+            TailEdit::Keep,
+        )
     }
 
     /// VFS-01: put a big file at an absolute path;
@@ -2181,13 +2791,24 @@ impl StoreState {
             if existing != path {
                 return Err(FsError::Exists);
             }
-            return self.fs_put_big_inner(name, total_len, start_slot, VfsAction::Keep);
+            return self.fs_put_big_inner(
+                name,
+                total_len,
+                start_slot,
+                VfsAction::Keep,
+                TailEdit::Keep,
+            );
         }
         self.fs_put_big_inner(
             name,
             total_len,
             start_slot,
-            VfsAction::Add(VfsKind::File, path),
+            VfsAction::Add {
+                kind: VfsKind::File,
+                path,
+                second_dir: None,
+            },
+            TailEdit::Keep,
         )
     }
 
@@ -2203,14 +2824,10 @@ impl StoreState {
         match self.record.vfs_stat(path) {
             None => Err(FsError::NotFound),
             Some(stat) if stat.kind == VfsKind::Dir => Err(FsError::IsDir),
-            Some(_) => {
-                let action = if self.record.vfs_find(path).is_some() {
-                    VfsAction::Remove(path)
-                } else {
-                    VfsAction::Keep
-                };
-                self.fs_delete_inner(vfs_basename(path), action)
-            }
+            // Remove also drops any metadata entry,
+            // including for a legacy root file with no
+            // directory-table entry (USR-02).
+            Some(_) => self.fs_delete_inner(vfs_basename(path), VfsAction::Remove(path)),
         }
     }
 
@@ -2287,17 +2904,233 @@ impl StoreState {
             }
             cursor = at;
         }
-        let action = if self.record.vfs_find(from).is_some() {
-            VfsAction::Rename(from, to)
-        } else {
-            VfsAction::Keep
-        };
+        // Rename also moves any metadata entry,
+        // including for a legacy root file (USR-02).
+        let action = VfsAction::Rename(from, to);
         let len = self
-            .write_vfs_table(&mut objects, cursor, action)
+            .write_vfs_table(&mut objects, cursor, action, TailEdit::Keep)
             .ok_or(FsError::Full)?;
         record.objects_len = if len == 1 && objects[0] == 0 { 0 } else { len };
         record.objects = objects;
         Ok(record)
+    }
+
+    /// USR-02: create a user (operator-selected
+    /// identity, no password) and provision its home
+    /// directory in the same append: the default home
+    /// `/home/<name>` also creates `/home` when
+    /// missing; a custom home's parent must already
+    /// exist. The home directory is owned by the new
+    /// user with mode 755. Returns the record and the
+    /// assigned uid (never reused; disabled users keep
+    /// theirs). Every refusal appends nothing.
+    #[inline(never)]
+    pub fn user_create_record(
+        &self,
+        name: &[u8],
+        home: Option<&[u8]>,
+    ) -> Result<(Record, u16), FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        if !user_name_is_valid(name) {
+            return Err(FsError::InvalidName);
+        }
+        if self.record.user_by_name(name).is_some() {
+            return Err(FsError::Exists);
+        }
+        if self.record.user_count() >= MAX_USERS {
+            return Err(FsError::Full);
+        }
+        let uid = (0..self.record.user_count())
+            .filter_map(|index| self.record.user_at(index))
+            .map(|user| user.uid)
+            .max()
+            .unwrap_or(OPERATOR_UID)
+            .checked_add(1)
+            .ok_or(FsError::Full)?;
+        let mut default_home = [0u8; VFS_PATH_MAX_BYTES];
+        let home: &[u8] = match home {
+            Some(home) => home,
+            None => {
+                default_home[..6].copy_from_slice(b"/home/");
+                default_home[6..6 + name.len()].copy_from_slice(name);
+                &default_home[..6 + name.len()]
+            }
+        };
+        if !vfs_path_is_valid(home) {
+            return Err(FsError::InvalidName);
+        }
+        if (0..self.record.user_count()).any(|index| {
+            self.record
+                .user_at(index)
+                .is_some_and(|user| user.home_bytes() == home)
+        }) {
+            return Err(FsError::Exists);
+        }
+        let action = match self.record.vfs_stat(home) {
+            Some(stat) if stat.kind == VfsKind::Dir => VfsAction::Keep,
+            Some(_) => return Err(FsError::Exists),
+            None => {
+                let parent = vfs_parent(home);
+                match self.record.vfs_stat(parent) {
+                    Some(stat) if stat.kind == VfsKind::Dir => VfsAction::Add {
+                        kind: VfsKind::Dir,
+                        path: home,
+                        second_dir: None,
+                    },
+                    Some(_) => return Err(FsError::NotDir),
+                    None if parent == b"/home" && home.starts_with(b"/home/") => {
+                        // Default-home provisioning also
+                        // creates `/home` in this append.
+                        VfsAction::Add {
+                            kind: VfsKind::Dir,
+                            path: b"/home",
+                            second_dir: Some(home),
+                        }
+                    }
+                    None => return Err(FsError::NotFound),
+                }
+            }
+        };
+        let record = self.vfs_table_record(action, TailEdit::CreateUser { uid, name, home })?;
+        Ok((record, uid))
+    }
+
+    /// USR-02: disable a created user. The identity,
+    /// uid, home and owned files stay; access checks
+    /// deny it everything. Built-ins cannot be
+    /// disabled. Disabling twice is idempotent.
+    pub fn user_disable_record(&self, name: &[u8]) -> Result<Record, FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        let user = self.record.user_by_name(name).ok_or(FsError::NotFound)?;
+        if user.uid <= OPERATOR_UID {
+            return Err(FsError::PermissionDenied);
+        }
+        self.vfs_table_record(VfsAction::Keep, TailEdit::DisableUser(name))
+    }
+
+    /// USR-02: set the mode of an existing path
+    /// (owner/group/other rwx bits; enforcement uses
+    /// owner/other, group bits persist for future
+    /// groups). Operator-only surface; one append.
+    pub fn chmod_record(&self, path: &[u8], mode: u16) -> Result<Record, FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        if mode > 0o777 {
+            return Err(FsError::InvalidData);
+        }
+        if path != b"/" && !vfs_path_is_valid(path) {
+            return Err(FsError::InvalidName);
+        }
+        let (owner, _) = self.record.path_owner_mode(path).ok_or(FsError::NotFound)?;
+        self.vfs_table_record(VfsAction::Keep, TailEdit::SetMeta { path, owner, mode })
+    }
+
+    /// USR-02: set the owner of an existing path to
+    /// an enabled user, preserving its mode.
+    pub fn chown_record(&self, path: &[u8], owner_name: &[u8]) -> Result<Record, FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        if path != b"/" && !vfs_path_is_valid(path) {
+            return Err(FsError::InvalidName);
+        }
+        let user = self
+            .record
+            .user_by_name(owner_name)
+            .ok_or(FsError::NotFound)?;
+        if user.disabled {
+            return Err(FsError::PermissionDenied);
+        }
+        let (_, mode) = self.record.path_owner_mode(path).ok_or(FsError::NotFound)?;
+        self.vfs_table_record(
+            VfsAction::Keep,
+            TailEdit::SetMeta {
+                path,
+                owner: user.uid,
+                mode,
+            },
+        )
+    }
+
+    /// USR-02: write a small file as the selected
+    /// user, enforcing mode bits in the same append:
+    /// an existing file needs write access (owner and
+    /// mode preserved); a new file needs write+execute
+    /// on its parent directory and is owned by the
+    /// user with mode 644. Denial appends nothing.
+    #[inline(never)]
+    pub fn write_as_record(
+        &self,
+        user_name: &[u8],
+        path: &[u8],
+        data: &[u8],
+    ) -> Result<Record, FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        if !vfs_path_is_valid(path) {
+            return Err(FsError::InvalidName);
+        }
+        let user = self
+            .record
+            .user_by_name(user_name)
+            .ok_or(FsError::NotFound)?;
+        if user.disabled {
+            return Err(FsError::PermissionDenied);
+        }
+        self.vfs_parent_check(path)?;
+        let name = vfs_basename(path);
+        match self.record.vfs_stat(path) {
+            Some(stat) if stat.kind == VfsKind::Dir => Err(FsError::IsDir),
+            Some(_) => {
+                if self.record.access_allowed(user.uid, path, true) != Some(true) {
+                    return Err(FsError::PermissionDenied);
+                }
+                let action = if self.record.vfs_find(path).is_some() {
+                    VfsAction::Keep
+                } else {
+                    VfsAction::Add {
+                        kind: VfsKind::File,
+                        path,
+                        second_dir: None,
+                    }
+                };
+                self.fs_put_inner(name, data, action, TailEdit::Keep)
+            }
+            None => {
+                if self.record.object_size(name).is_some() {
+                    return Err(FsError::Exists);
+                }
+                let parent = vfs_parent(path);
+                if self.record.access_allowed(user.uid, parent, true) != Some(true) {
+                    return Err(FsError::PermissionDenied);
+                }
+                let tail = if user.uid == ROOT_UID {
+                    TailEdit::Keep
+                } else {
+                    TailEdit::SetMeta {
+                        path,
+                        owner: user.uid,
+                        mode: DEFAULT_FILE_MODE,
+                    }
+                };
+                self.fs_put_inner(
+                    name,
+                    data,
+                    VfsAction::Add {
+                        kind: VfsKind::File,
+                        path,
+                        second_dir: None,
+                    },
+                    tail,
+                )
+            }
+        }
     }
 
     /// STO-19: first slot of a `span`-slot append that
@@ -2357,7 +3190,7 @@ impl StoreState {
                 return Err(FsError::Exists);
             }
         }
-        self.fs_put_inner(name, data, VfsAction::Keep)
+        self.fs_put_inner(name, data, VfsAction::Keep, TailEdit::Keep)
     }
 
     fn fs_put_inner(
@@ -2365,6 +3198,7 @@ impl StoreState {
         name: &[u8],
         data: &[u8],
         action: VfsAction<'_>,
+        tail: TailEdit<'_>,
     ) -> Result<Record, FsError> {
         if !self.writable() {
             return Err(FsError::ReadOnly);
@@ -2425,14 +3259,14 @@ impl StoreState {
             objects[cursor + 2 + name.len()..end].copy_from_slice(data);
             cursor = end;
         }
-        let tail = self.descriptor_tail();
-        if cursor + tail.len() > OBJECT_REGION_BYTES {
+        let descriptor = self.descriptor_tail();
+        if cursor + descriptor.len() > OBJECT_REGION_BYTES {
             return Err(FsError::Full);
         }
-        objects[cursor..cursor + tail.len()].copy_from_slice(tail);
-        cursor += tail.len();
+        objects[cursor..cursor + descriptor.len()].copy_from_slice(descriptor);
+        cursor += descriptor.len();
         record.objects_len = self
-            .write_vfs_table(&mut objects, cursor, action)
+            .write_vfs_table(&mut objects, cursor, action, tail)
             .ok_or(FsError::Full)?;
         record.objects = objects;
         Ok(record)
@@ -2457,7 +3291,7 @@ impl StoreState {
                 return Err(FsError::Exists);
             }
         }
-        self.fs_put_big_inner(name, total_len, start_slot, VfsAction::Keep)
+        self.fs_put_big_inner(name, total_len, start_slot, VfsAction::Keep, TailEdit::Keep)
     }
 
     fn fs_put_big_inner(
@@ -2466,6 +3300,7 @@ impl StoreState {
         total_len: usize,
         start_slot: usize,
         action: VfsAction<'_>,
+        tail: TailEdit<'_>,
     ) -> Result<Record, FsError> {
         if !self.writable() {
             return Err(FsError::ReadOnly);
@@ -2524,7 +3359,7 @@ impl StoreState {
             at += 4;
         }
         record.objects_len = self
-            .write_vfs_table(&mut objects, at, action)
+            .write_vfs_table(&mut objects, at, action, tail)
             .ok_or(FsError::Full)?;
         record.objects = objects;
         Ok(record)
@@ -2540,7 +3375,17 @@ impl StoreState {
         match self.record.vfs_file_path_for(name) {
             Some(path) if vfs_parent(path) != b"/" => Err(FsError::NotFound),
             Some(path) => self.fs_delete_inner(name, VfsAction::Remove(path)),
-            None => self.fs_delete_inner(name, VfsAction::Keep),
+            None => {
+                // Legacy root file: Remove drops its
+                // metadata entry too (USR-02).
+                let mut path = [0u8; 1 + OBJECT_NAME_MAX_BYTES];
+                if name.len() > OBJECT_NAME_MAX_BYTES {
+                    return Err(FsError::InvalidName);
+                }
+                path[0] = b'/';
+                path[1..1 + name.len()].copy_from_slice(name);
+                self.fs_delete_inner(name, VfsAction::Remove(&path[..1 + name.len()]))
+            }
         }
     }
 
@@ -2584,7 +3429,7 @@ impl StoreState {
         objects[cursor..cursor + tail.len()].copy_from_slice(tail);
         cursor += tail.len();
         let len = self
-            .write_vfs_table(&mut objects, cursor, action)
+            .write_vfs_table(&mut objects, cursor, action, TailEdit::Keep)
             .ok_or(FsError::Full)?;
         record.objects_len = if len == 1 && objects[0] == 0 { 0 } else { len };
         record.objects = objects;
@@ -3631,5 +4476,213 @@ mod tests {
         state.commit_append(rec);
         assert_eq!(state.record.vfs_stat(b"/docs/notes"), None);
         assert_eq!(state.record.vfs_stat(b"/docs/blob").unwrap().size, 900);
+    }
+    #[test]
+    fn usr02_users_modes_enforcement_torn_and_legacy() {
+        // Legacy twin: flat object, built-ins only,
+        // legacy default owner/mode.
+        let mut slots = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        let mut state = StoreState::mount(&scan_slots(&slots));
+        let boot = state.boot_record_with_identity(7).unwrap();
+        slots[state.next_slot] = encode_record(&boot);
+        state.commit_append(boot);
+        let rec = state.fs_put_record(b"legacy", b"old").unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        assert_eq!(state.record.user_count(), 2);
+        assert_eq!(state.record.user_by_name(b"root").unwrap().uid, 0);
+        assert_eq!(state.record.user_by_name(b"operator").unwrap().uid, 1);
+        assert_eq!(
+            state.record.path_owner_mode(b"/legacy"),
+            Some((0, DEFAULT_FILE_MODE))
+        );
+        assert_eq!(
+            state.record.path_owner_mode(b"/"),
+            Some((0, DEFAULT_DIR_MODE))
+        );
+        assert_eq!(
+            state.record.access_check(b"operator", b"/legacy", false),
+            Ok(true)
+        );
+        assert_eq!(
+            state.record.access_check(b"operator", b"/legacy", true),
+            Ok(false)
+        );
+        assert_eq!(
+            state.record.access_check(b"ghost", b"/legacy", false),
+            Err(FsError::NotFound)
+        );
+
+        // Create alice + bob: homes provisioned in the
+        // same append, owned by each user, v6 record.
+        let (rec, uid) = state.user_create_record(b"alice", None).unwrap();
+        assert_eq!(uid, 2);
+        slots[state.next_slot] = encode_record(&rec);
+        assert_eq!(
+            u32::from_le_bytes(slots[state.next_slot][8..12].try_into().unwrap()),
+            RECORD_VERSION_V6
+        );
+        state.commit_append(rec);
+        let (rec, uid) = state.user_create_record(b"bob", None).unwrap();
+        assert_eq!(uid, 3);
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        assert_eq!(
+            state.user_create_record(b"alice", None),
+            Err(FsError::Exists)
+        );
+        assert_eq!(
+            state.user_create_record(b"Bad", None),
+            Err(FsError::InvalidName)
+        );
+        let alice = state.record.user_by_name(b"alice").unwrap();
+        assert_eq!(alice.home_bytes(), b"/home/alice");
+        assert_eq!(
+            state.record.path_owner_mode(b"/home/alice"),
+            Some((2, DEFAULT_DIR_MODE))
+        );
+
+        // Alice writes her secret (owned, 644), then
+        // chmod 600: bob and operator denied, alice
+        // and root allowed, traversal included.
+        let rec = state
+            .write_as_record(b"alice", b"/home/alice/secret", b"s3cret")
+            .unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        assert_eq!(
+            state.record.path_owner_mode(b"/home/alice/secret"),
+            Some((2, DEFAULT_FILE_MODE))
+        );
+        let rec = state.chmod_record(b"/home/alice/secret", 0o600).unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        for (user, read, write) in [
+            (&b"alice"[..], true, true),
+            (b"bob", false, false),
+            (b"operator", false, false),
+            (b"root", true, true),
+        ] {
+            assert_eq!(
+                state
+                    .record
+                    .access_check(user, b"/home/alice/secret", false),
+                Ok(read),
+                "{user:?} read"
+            );
+            assert_eq!(
+                state.record.access_check(user, b"/home/alice/secret", true),
+                Ok(write),
+                "{user:?} write"
+            );
+        }
+        assert_eq!(
+            state.write_as_record(b"bob", b"/home/alice/secret", b"pwned"),
+            Err(FsError::PermissionDenied)
+        );
+        assert_eq!(
+            state.write_as_record(b"bob", b"/home/alice/new", b"pwned"),
+            Err(FsError::PermissionDenied)
+        );
+        // Owner write succeeds and preserves owner/mode.
+        let rec = state
+            .write_as_record(b"alice", b"/home/alice/secret", b"rotated")
+            .unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        assert_eq!(
+            state.record.path_owner_mode(b"/home/alice/secret"),
+            Some((2, 0o600))
+        );
+        // Chown to bob flips the decision; chown back.
+        let rec = state.chown_record(b"/home/alice/secret", b"bob").unwrap();
+        state.commit_append(rec);
+        assert_eq!(
+            state
+                .record
+                .access_check(b"bob", b"/home/alice/secret", false),
+            Ok(true)
+        );
+        let rec = state.chown_record(b"/home/alice/secret", b"alice").unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+
+        // Reboot: users, home, owner and mode persist.
+        let scan = scan_slots(&slots);
+        assert_eq!(scan.corrupt_slots, 0);
+        let mut state = StoreState::mount(&scan);
+        assert_eq!(state.record.user_count(), 4);
+        assert_eq!(
+            state.record.path_owner_mode(b"/home/alice/secret"),
+            Some((2, 0o600))
+        );
+        assert_eq!(state.record.object_get(b"secret"), Some(&b"rotated"[..]));
+
+        // Torn newest (disable bob): last-good serves,
+        // bob still enabled there.
+        let rec = state.user_disable_record(b"bob").unwrap();
+        let mut torn = slots;
+        torn[state.next_slot] = encode_record(&rec);
+        torn[state.next_slot][200] ^= 0xff;
+        let scan = scan_slots(&torn);
+        assert_eq!(scan.corrupt_slots, 1);
+        let mounted = StoreState::mount(&scan);
+        assert!(!mounted.record.user_by_name(b"bob").unwrap().disabled);
+        assert_eq!(mounted.record.user_count(), 4);
+
+        // Disable for real: denied everything, uid and
+        // home retained, built-ins refuse.
+        state.commit_append(rec);
+        assert!(state.record.user_by_name(b"bob").unwrap().disabled);
+        assert_eq!(
+            state.record.access_check(b"bob", b"/legacy", false),
+            Ok(false)
+        );
+        assert_eq!(
+            state.write_as_record(b"bob", b"/home/bob/x", b"y"),
+            Err(FsError::PermissionDenied)
+        );
+        assert_eq!(
+            state.user_disable_record(b"root"),
+            Err(FsError::PermissionDenied)
+        );
+        assert_eq!(state.user_disable_record(b"ghost"), Err(FsError::NotFound));
+        assert_eq!(
+            state.chown_record(b"/legacy", b"bob"),
+            Err(FsError::PermissionDenied)
+        );
+
+        // Rename/delete move and drop metadata; chmod
+        // on a legacy file materialises the v6 tail.
+        let rec = state
+            .vfs_rename_record(b"/home/alice/secret", b"/home/alice/vault")
+            .unwrap();
+        state.commit_append(rec);
+        assert_eq!(
+            state.record.path_owner_mode(b"/home/alice/vault"),
+            Some((2, 0o600))
+        );
+        let rec = state.vfs_delete_record(b"/home/alice/vault").unwrap();
+        state.commit_append(rec);
+        assert_eq!(state.record.meta_for(b"/home/alice/vault"), None);
+        let rec = state.chmod_record(b"/legacy", 0o640).unwrap();
+        state.commit_append(rec);
+        assert_eq!(state.record.path_owner_mode(b"/legacy"), Some((0, 0o640)));
+        assert_eq!(
+            state.chmod_record(b"/legacy", 0o1000),
+            Err(FsError::InvalidData)
+        );
+        assert_eq!(state.chmod_record(b"/nope", 0o644), Err(FsError::NotFound));
+
+        // User cap: 6 total including built-ins.
+        for name in [&b"carol"[..], b"dave"] {
+            let (rec, _) = state.user_create_record(name, None).unwrap();
+            state.commit_append(rec);
+        }
+        assert_eq!(state.record.user_count(), MAX_USERS);
+        assert_eq!(state.user_create_record(b"erin", None), Err(FsError::Full));
+        // The capped record still round-trips.
+        let sector = encode_record(&state.record);
+        assert_eq!(decode_sector(&sector).0, SlotClass::Valid);
     }
 }

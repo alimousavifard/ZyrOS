@@ -1,3 +1,23 @@
+## Users and owner/mode (USR-02, ADR-155, candidate)
+
+A v6 record carries a user table (at most 6 users
+including built-in root/operator) and a metadata
+table (at most 12 owner/mode entries) after the
+directory table: create/list/disable users with
+provisioned homes, chmod/chown, and mode-bit
+enforcement on the operator `as <user> read|write`
+surface (identity is operator-selected, never
+authenticated; no passwords). Legacy files default
+to root 644/755. Every mutation is one flushed
+whole-record append; a torn append falls back to
+the previous tables. ABI v0.25 `STORE_USERS`,
+operator codes 52-58. Init text grew to 6 pages:
+frame claim 17 -> 18, Buddy delta 124/108/92.
+Acceptance after exact-commit CI; guest proof
+`scripts/test_users_guest.py` passes locally and
+its CI wiring rides the pending manual workflow
+package.
+
 ## Directories and paths (VFS-01, ADR-154, candidate)
 
 A v5 record carries a directory table (up to 12

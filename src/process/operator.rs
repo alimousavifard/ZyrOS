@@ -129,6 +129,21 @@ pub enum OperatorCommand {
     FsRmdir,
     FsStat,
     FsRename,
+    /// USR-02 (ADR-155): `user create <name> [home]`,
+    /// `user list`, `user disable <name>`,
+    /// `fs chmod <mode> <target>`,
+    /// `fs chown <user> <target>` and the enforcement
+    /// surface `as <user> read|write <target> [text]`
+    /// (identity is operator-selected, never
+    /// authenticated; there are no passwords). Codes
+    /// append after FsRename.
+    UserCreate,
+    UserList,
+    UserDisable,
+    FsChmod,
+    FsChown,
+    AsRead,
+    AsWrite,
     Unknown,
     Empty,
 }
@@ -196,6 +211,13 @@ impl OperatorCommand {
             Self::FsRmdir => 49,
             Self::FsStat => 50,
             Self::FsRename => 51,
+            Self::UserCreate => 52,
+            Self::UserList => 53,
+            Self::UserDisable => 54,
+            Self::FsChmod => 55,
+            Self::FsChown => 56,
+            Self::AsRead => 57,
+            Self::AsWrite => 58,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -256,6 +278,13 @@ impl OperatorCommand {
             Self::FsRmdir => "fs-rmdir",
             Self::FsStat => "fs-stat",
             Self::FsRename => "fs-mv",
+            Self::UserCreate => "user-create",
+            Self::UserList => "user-list",
+            Self::UserDisable => "user-disable",
+            Self::FsChmod => "fs-chmod",
+            Self::FsChown => "fs-chown",
+            Self::AsRead => "as-read",
+            Self::AsWrite => "as-write",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -315,6 +344,109 @@ pub fn vfs_path_is_valid(path: &[u8]) -> bool {
         }
     }
     true
+}
+
+/// USR-02 user name contract, duplicated from the
+/// storage model: 1..=16 bytes, first `[a-z]`, rest
+/// `[a-z0-9_-]`.
+pub fn user_name_is_valid(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name.len() <= 16
+        && name[0].is_ascii_lowercase()
+        && name.iter().all(|&byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+        })
+}
+
+/// USR-02: a chmod/chown/as target: the root, an
+/// absolute path, or a flat object name (init maps a
+/// flat name to its root path).
+pub fn fs_target_is_valid(target: &[u8]) -> bool {
+    target == b"/" || vfs_path_is_valid(target) || object_name_is_valid(target)
+}
+
+/// The (name, home) of a `user create <name> [home]`
+/// line: valid user name, optional absolute home
+/// path (the kernel provisions the default
+/// `/home/<name>` when absent).
+pub fn user_create_parts(line: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
+    let rest = line.strip_prefix(b"user create ".as_slice())?;
+    match rest.iter().position(|&byte| byte == b' ') {
+        None => user_name_is_valid(rest).then_some((rest, None)),
+        Some(split) => {
+            let (name, home) = (&rest[..split], &rest[split + 1..]);
+            (user_name_is_valid(name) && vfs_path_is_valid(home)).then_some((name, Some(home)))
+        }
+    }
+}
+
+/// The user name of a `user disable <name>` line.
+pub fn user_name_arg<'a>(line: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    let name = line.strip_prefix(prefix)?;
+    user_name_is_valid(name).then_some(name)
+}
+
+/// The (mode, target) of an `fs chmod <mode>
+/// <target>` line: exactly three octal digits.
+pub fn fs_chmod_parts(line: &[u8]) -> Option<(u16, &[u8])> {
+    let rest = line.strip_prefix(b"fs chmod ".as_slice())?;
+    if rest.len() < 5 || rest[3] != b' ' {
+        return None;
+    }
+    let mut mode = 0u16;
+    for &digit in &rest[..3] {
+        if !(b'0'..=b'7').contains(&digit) {
+            return None;
+        }
+        mode = mode * 8 + u16::from(digit - b'0');
+    }
+    let target = &rest[4..];
+    fs_target_is_valid(target).then_some((mode, target))
+}
+
+/// The (user, target) of an `fs chown <user>
+/// <target>` line.
+pub fn fs_chown_parts(line: &[u8]) -> Option<(&[u8], &[u8])> {
+    let rest = line.strip_prefix(b"fs chown ".as_slice())?;
+    let split = rest.iter().position(|&byte| byte == b' ')?;
+    let (user, target) = (&rest[..split], &rest[split + 1..]);
+    (user_name_is_valid(user) && fs_target_is_valid(target)).then_some((user, target))
+}
+
+/// The (user, target, text) parts of an `as` line.
+pub type AsParts<'a> = (&'a [u8], &'a [u8], Option<&'a [u8]>);
+
+/// The (user, target, text) of an `as <user>
+/// read|write <target> [text]` line. Read takes no
+/// text; write text is optional (absent is the
+/// allow/deny check form) and follows the `fs put`
+/// text contract.
+pub fn as_parts(line: &[u8], write: bool) -> Option<AsParts<'_>> {
+    let rest = line.strip_prefix(b"as ".as_slice())?;
+    let split = rest.iter().position(|&byte| byte == b' ')?;
+    let (user, rest) = (&rest[..split], &rest[split + 1..]);
+    if !user_name_is_valid(user) {
+        return None;
+    }
+    let rest = rest.strip_prefix(if write {
+        b"write ".as_slice()
+    } else {
+        b"read ".as_slice()
+    })?;
+    match rest.iter().position(|&byte| byte == b' ') {
+        None => fs_target_is_valid(rest).then_some((user, rest, None)),
+        Some(split) if write => {
+            let (target, text) = (&rest[..split], &rest[split + 1..]);
+            (fs_target_is_valid(target)
+                && !text.is_empty()
+                && text.len() <= 192
+                && text.iter().all(|&byte| (0x20..=0x7e).contains(&byte))
+                && text.first() != Some(&b' ')
+                && text.last() != Some(&b' '))
+            .then_some((user, target, Some(text)))
+        }
+        Some(_) => None,
+    }
 }
 
 /// A name or absolute path argument (FS-01 flat name
@@ -561,6 +693,7 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         b"kill net" => OperatorCommand::KillNet,
         b"udp" => OperatorCommand::Udp,
         b"fs ls" => OperatorCommand::FsList,
+        b"user list" => OperatorCommand::UserList,
         b"device" => OperatorCommand::Device,
         b"agent" => OperatorCommand::Agent,
         b"fabric" => OperatorCommand::Fabric,
@@ -601,6 +734,12 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         _ if fs_path_arg(trimmed, b"fs ls ").is_some() || trimmed == b"fs ls /" => {
             OperatorCommand::FsList
         }
+        _ if user_create_parts(trimmed).is_some() => OperatorCommand::UserCreate,
+        _ if user_name_arg(trimmed, b"user disable ").is_some() => OperatorCommand::UserDisable,
+        _ if fs_chmod_parts(trimmed).is_some() => OperatorCommand::FsChmod,
+        _ if fs_chown_parts(trimmed).is_some() => OperatorCommand::FsChown,
+        _ if as_parts(trimmed, false).is_some() => OperatorCommand::AsRead,
+        _ if as_parts(trimmed, true).is_some() => OperatorCommand::AsWrite,
         _ if fs_put_parts(trimmed).is_some() => OperatorCommand::FsPut,
         _ if fs_target_arg(trimmed, b"fs get ").is_some() => OperatorCommand::FsGet,
         _ if fs_target_arg(trimmed, b"fs rm ").is_some() => OperatorCommand::FsDelete,

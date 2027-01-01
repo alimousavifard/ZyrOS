@@ -287,6 +287,16 @@ pub(super) enum AppendKind {
         path_len: usize,
         result_len: usize,
     },
+    /// USR-02: user/owner/mode mutation; completion
+    /// logs the subop name and arg (user name or
+    /// path), answers `result_len` (new uid for
+    /// create, data length for write-as, else 0).
+    Users {
+        subop: u8,
+        arg: [u8; crate::storage::VFS_PATH_MAX_BYTES],
+        arg_len: usize,
+        result_len: usize,
+    },
 }
 
 /// One record append in flight (write, then flush,
@@ -1044,6 +1054,32 @@ pub(super) fn service(context: &mut UnifiedContext) {
                     serial::write_str(core::str::from_utf8(&path[..path_len]).unwrap_or("?"));
                     serial::write_str(" entries=");
                     serial::write_dec_u64(context.store.record.vfs_entry_count() as u64);
+                    serial::write_str(" flushed=1\r\n");
+                    result_len as u64
+                }
+                AppendKind::Users {
+                    subop,
+                    arg,
+                    arg_len,
+                    result_len,
+                } => {
+                    serial::write_str("[RT-USERS] op=");
+                    serial::write_str(match subop {
+                        1 => "create",
+                        3 => "disable",
+                        4 => "chmod",
+                        5 => "chown",
+                        8 => "write-as",
+                        _ => "users",
+                    });
+                    serial::write_str(" result=ok seq=");
+                    serial::write_dec_u64(context.store.record.seq);
+                    serial::write_str(" arg=");
+                    serial::write_str(core::str::from_utf8(&arg[..arg_len]).unwrap_or("?"));
+                    serial::write_str(" users=");
+                    serial::write_dec_u64(context.store.record.user_count() as u64);
+                    serial::write_str(" meta=");
+                    serial::write_dec_u64(context.store.record.meta_count() as u64);
                     serial::write_str(" flushed=1\r\n");
                     result_len as u64
                 }

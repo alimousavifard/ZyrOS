@@ -231,6 +231,12 @@ pub const STORE_FS_GET_BIG: u64 = abi::STORE_FS_GET_BIG;
 /// store op over the named-object store.
 #[allow(dead_code)]
 pub const STORE_FS_VFS: u64 = abi::STORE_FS_VFS;
+/// USR-02 (ADR-155, ABI v0.25 append): user/owner/
+/// mode store op over the named-object store.
+#[allow(dead_code)]
+pub const STORE_USERS: u64 = abi::STORE_USERS;
+#[allow(dead_code)]
+pub const EACCES: i64 = abi::EACCES;
 #[allow(dead_code)]
 pub const EEXIST: i64 = abi::EEXIST;
 #[allow(dead_code)]
@@ -2363,6 +2369,61 @@ mod tests {
             ),
             (b"fs getbig blob".as_slice(), OperatorCommand::FsGetBig, 47),
             (b"fs mkdir /docs".as_slice(), OperatorCommand::FsMkdir, 48),
+            (
+                b"user create alice".as_slice(),
+                OperatorCommand::UserCreate,
+                52,
+            ),
+            (
+                b"user create alice /home/alice".as_slice(),
+                OperatorCommand::UserCreate,
+                52,
+            ),
+            (b"user list".as_slice(), OperatorCommand::UserList, 53),
+            (
+                b"user disable alice".as_slice(),
+                OperatorCommand::UserDisable,
+                54,
+            ),
+            (
+                b"fs chmod 600 /home/alice/secret".as_slice(),
+                OperatorCommand::FsChmod,
+                55,
+            ),
+            (
+                b"fs chown alice /docs".as_slice(),
+                OperatorCommand::FsChown,
+                56,
+            ),
+            (
+                b"as alice read /home/alice/secret".as_slice(),
+                OperatorCommand::AsRead,
+                57,
+            ),
+            (
+                b"as bob write /home/alice/secret".as_slice(),
+                OperatorCommand::AsWrite,
+                58,
+            ),
+            (
+                b"as alice write /home/alice/secret rotated".as_slice(),
+                OperatorCommand::AsWrite,
+                58,
+            ),
+            (b"user create Alice".as_slice(), OperatorCommand::Unknown, 0),
+            (b"user create".as_slice(), OperatorCommand::Unknown, 0),
+            (
+                b"fs chmod 999 /docs".as_slice(),
+                OperatorCommand::Unknown,
+                0,
+            ),
+            (b"fs chmod 60 /docs".as_slice(), OperatorCommand::Unknown, 0),
+            (b"as alice read".as_slice(), OperatorCommand::Unknown, 0),
+            (
+                b"as alice read /docs extra".as_slice(),
+                OperatorCommand::Unknown,
+                0,
+            ),
             (b"fs rmdir /docs".as_slice(), OperatorCommand::FsRmdir, 49),
             (b"fs stat /docs".as_slice(), OperatorCommand::FsStat, 50),
             (b"fs stat /".as_slice(), OperatorCommand::FsStat, 50),
@@ -2480,6 +2541,7 @@ mod tests {
         assert_eq!(STORE_FORMAT, 6);
         assert_eq!((STORE_FS_PUT_BIG, STORE_FS_GET_BIG), (9, 10));
         assert_eq!(STORE_FS_VFS, 11);
+        assert_eq!((STORE_USERS, EACCES), (12, 13));
         assert_eq!(
             fs_putbig_parts(b"fs putbig blob 1500"),
             Some((b"blob".as_slice(), 1500))

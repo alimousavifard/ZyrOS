@@ -1,9 +1,13 @@
 # ZyrOS ABI & SDK (AD-09)
 
-The user/kernel contract is **frozen at ABI v0.24**
+The user/kernel contract is **frozen at ABI v0.25**
 (ADR-107, appended by ADR-112, ADR-113, ADR-115,
 ADR-116, ADR-118, ADR-119, ADR-120, ADR-122, ADR-124,
-ADR-140, ADR-150, ADR-152 and ADR-154). VFS-01 appends
+ADR-140, ADR-150, ADR-152, ADR-154 and ADR-155).
+USR-02 appends no syscall number: it adds the
+`STORE_USERS` (12) op to `store` (users and file
+owner/mode, init-only; identity is operator-selected,
+never authenticated). VFS-01 appends
 no syscall number: it adds the `STORE_FS_VFS` (11) op
 to `store` (directories/paths, init-only). STO-19 appends no
 syscall number: it adds the `STORE_FS_PUT_BIG` (9) and
@@ -39,7 +43,7 @@ Rust init (`userspace/init`) runs entirely on the SDK. The single source of trut
 every ring-3 program compile against the same
 constants, so the two sides cannot drift. The
 `zyros-abi` package version tracks the ABI minor
-(`0.24.0` for ABI v0.24, ADR-126); every append
+(`0.25.0` for ABI v0.25, ADR-126); every append
 bumps the package version and this document
 together.
 
@@ -50,8 +54,8 @@ Four distinct numbers; do not conflate them:
 | Number | Value | Source of truth |
 |---|---|---|
 | Kernel package | `0.4.1` | root `Cargo.toml` |
-| ABI protocol | v0.24 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
-| `zyros-abi` package | `0.24.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
+| ABI protocol | v0.25 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
+| `zyros-abi` package | `0.25.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
 | Entry ABI | v1 | `ENTRY_ABI_VERSION` in `crates/zyros-abi/src/numbers.rs` |
 
 ## Compatibility rules
@@ -221,6 +225,33 @@ torn chain/device failure. Operator surface:
 (codes 48-51); put/get/rm/ls/putbig/getbig also
 accept absolute paths.
 
+USR-02 `store` op (ABI v0.25, ADR-155):
+`STORE_USERS` 12, init-only, buffer
+`[subop u8][arg_len u8][arg][payload]`. Arg is a user
+name (create/disable), an absolute path
+(chmod/chown/check/read-as/write-as/meta) or empty
+(list). Subops: 1 create (payload optional home path,
+empty provisions `/home/<name>`; returns uid), 2 list
+(payload optional offset byte; output
+`[returned_count u8]` then whole
+`uid:name:home:enabled|disabled` entries), 3 disable
+(built-ins refuse `-EACCES`), 4 chmod (payload mode
+u16 LE, 0..=0o777), 5 chown (payload owner name),
+6 check (payload `[access u8][user name]`; returns
+1 allow / 0 deny), 7 read-as (payload user name;
+output `[0][data]` small or `[1][7-byte big header]`,
+denied `-EACCES`), 8 write-as (payload
+`[name_len u8][user name][data]`; enforced in the
+same append, new files owned by the user mode 644),
+9 meta (`uid:mode`, mode three octal digits). Root
+bypasses mode bits, disabled users are denied
+everything, ancestors need execute, at most 6 users
+(including built-in root 0 and operator 1) and 12
+metadata entries. Mutations append one v6 record
+and flush before returning. Operator surface:
+`user create|list|disable`, `fs chmod|chown`,
+`as <user> read|write <target> [text]` (codes 52-58).
+
 ## SDK
 
 Enable the `sdk` feature of `zyros-abi` for typed
@@ -270,8 +301,9 @@ STO-01 adds `store_format` (the caller owns the
 explicit-confirmation duty). FS-01 adds
 `store_fs_put`, `store_fs_get`,
 `store_fs_list` and `store_fs_delete`, STO-19 adds
-`store_fs_put_big`/`store_fs_get_big`, and VFS-01
-adds `store_fs_vfs` over the
+`store_fs_put_big`/`store_fs_get_big`, VFS-01
+adds `store_fs_vfs` and USR-02 adds `store_users`
+over the
 caller-supplied 256-byte buffer
 (the kernel still refuses non-init callers with
 `-EPERM`); negative results decode to `Error`, so a

@@ -1213,7 +1213,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     arena_bytes: usize,
     stack_window_base: u64,
     publish_stacks: &mut dyn FnMut(&[u64; 4]) -> bool,
-    init_frames: [u64; 17],
+    init_frames: [u64; 18],
     production_root: u64,
     arm_timer: &mut dyn FnMut() -> bool,
     close_timer: &mut dyn FnMut() -> bool,
@@ -1309,7 +1309,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     // (magic/pid/boot-flags slots), guard, 16 KiB stack
     // RW/NX. Frames are caller-claimed, zeroed and
     // retained: root, PDPT, PD, PT, segment pages,
-    // data, stack[4] -- 17 in total (INIT_FRAMES), and
+    // data, stack[4] -- 18 in total (INIT_FRAMES), and
     // the loader quota (24 frames) is enforced on init
     // exactly as on a child, so an over-quota init image
     // fails closed here instead of booting.
@@ -1327,9 +1327,9 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         fail("init-elf", init_elf.child_frames());
     }
     let init_entry = init_elf.entry;
-    let [root, pdpt, pd, pt, seg0, seg1, seg2, seg3, seg4, seg5, seg6, seg7, data, stack0, stack1, stack2, stack3] =
+    let [root, pdpt, pd, pt, seg0, seg1, seg2, seg3, seg4, seg5, seg6, seg7, seg8, data, stack0, stack1, stack2, stack3] =
         init_frames;
-    let segment_frames = [seg0, seg1, seg2, seg3, seg4, seg5, seg6, seg7];
+    let segment_frames = [seg0, seg1, seg2, seg3, seg4, seg5, seg6, seg7, seg8];
     let stacks = [stack0, stack1, stack2, stack3];
     for physical in init_frames {
         if physical == 0 || physical % PAGE_BYTES != 0 {
@@ -1338,7 +1338,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     }
     // Leaf plan, mirroring the spawn loader: segment
     // pages in page-plan order, then data, then stack.
-    let mut leaves = [(0u64, 0u64, 0u64); 13];
+    let mut leaves = [(0u64, 0u64, 0u64); 14];
     let mut leaf_count = 0usize;
     for (index, (page, flags)) in init_elf.page_plan()[..init_elf.page_count() as usize]
         .iter()
@@ -1401,7 +1401,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             user_leaves += 1;
         }
     }
-    if user_leaves != 13 || nonzero != 14 {
+    if user_leaves != 14 || nonzero != 15 {
         fail("init-clone", user_leaves);
     }
     for (va, physical, flags) in leaves {
@@ -1519,7 +1519,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     serial::write_hex_u64(root);
     serial::write_str(" production_root=");
     serial::write_hex_u64(production_root);
-    serial::write_str(" frames=17 user_leaves=13 guard=1 kernel_half_equal=1 image=13 entry=");
+    serial::write_str(" frames=18 user_leaves=14 guard=1 kernel_half_equal=1 image=13 entry=");
     serial::write_hex_u64(init_entry);
     serial::write_str(" segments=");
     serial::write_dec_u64(init_elf.segment_count as u64);
@@ -2590,7 +2590,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     serial::write_dec_u64(workers + 1);
     serial::write_str(" kind=user_process pid=1 root=");
     serial::write_hex_u64(root);
-    serial::write_str(" user_leaves=13 guard=1 frames=17 kernel_half_equal=1\r\n");
+    serial::write_str(" user_leaves=14 guard=1 frames=18 kernel_half_equal=1\r\n");
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_LOAD\r\n");
 
     // SAFETY: clone kernel half is byte-exact shared tables;

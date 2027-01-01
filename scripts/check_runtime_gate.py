@@ -59,11 +59,11 @@ WORK_UNITS = 6_000_000
 # USR-01 (ADR-116): Rust init ELF claim is 16 frames
 # (tables+stack+data+7 segment pages since STO-19 grew
 # init text to 5 pages), blob was 10.
-PRE_DEVICE_FRAMES = 64 + 16 + 5 + 17
+PRE_DEVICE_FRAMES = 64 + 16 + 5 + 18
 # STO-20: q35 AHCI ABAR HHDM mapping claims two retained
 # page-table frames, counted in store DMA accounting.
 MMIO_TABLE_FRAMES = 2
-INIT_FRAMES = 17
+INIT_FRAMES = 18
 INIT_SLEEP_REQUESTED = 112
 INIT_SPIN = 24_000_000
 INIT_WRITE_CHECKSUM = "0x4dcbdaaefdc849ad"
@@ -271,9 +271,9 @@ APIC = re.compile(
 )
 INIT_BASE = re.compile(
     r"\[RT-INIT-BASE\] pid=1 root=(0x[0-9a-f]{16}) "
-    r"production_root=(0x[0-9a-f]{16}) frames=17 user_leaves=13 "
+    r"production_root=(0x[0-9a-f]{16}) frames=18 user_leaves=14 "
     r"guard=1 kernel_half_equal=1 image=13 "
-    r"entry=(0x[0-9a-f]{16}) segments=3 pages=8 retained=1 if=0"
+    r"entry=(0x[0-9a-f]{16}) segments=3 pages=9 retained=1 if=0"
 )
 LOAD_WORKER = re.compile(
     r"\[RT-LOAD\] id=(\d+) kind=kernel_worker "
@@ -281,7 +281,7 @@ LOAD_WORKER = re.compile(
 )
 LOAD_INIT = re.compile(
     r"\[RT-LOAD\] id=5 kind=user_process pid=1 "
-    r"root=(0x[0-9a-f]{16}) user_leaves=13 guard=1 frames=17 "
+    r"root=(0x[0-9a-f]{16}) user_leaves=14 guard=1 frames=18 "
     r"kernel_half_equal=1"
 )
 LIVE = re.compile(
@@ -1641,7 +1641,7 @@ def check_operational(serial, mode, power,
                 f"{record}, found {serial.count(record)}")
     base = re.search(
         r"\[RT-BASE\] .*workers=0 users=1 entities=1 quantum=4 "
-        rf"tick_cap=0 init_pid=1 init_frames=17 .*mode={mode} "
+        rf"tick_cap=0 init_pid=1 init_frames=18 .*mode={mode} "
         r"watchdog=progress if=0", serial)
     require(base is not None,
             f"operational {mode} [RT-BASE] geometry mismatch")
@@ -1682,7 +1682,7 @@ def check_operational(serial, mode, power,
             and f["max_watermark"] == 0 and f["min_headroom"] == 0
             and f["stack_frames"] == 0 and f["guard_pages"] == 1
             and f["arena_frames"] == 64 and f["table_frames"] == 5
-            and f["init_frames"] == 17 and f["wake_sequence"] == 0
+            and f["init_frames"] == 18 and f["wake_sequence"] == 0
             and f["wakes"] >= f["init_wakes"],
             "operational zero-worker accounting broken")
     expected_delta = (f["arena_frames"] + f["table_frames"]
