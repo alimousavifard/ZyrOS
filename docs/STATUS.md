@@ -1,3 +1,40 @@
+## Groups and group permissions (USR-05, ADR-161, candidate)
+
+Persistent groups (at most 8 including built-in
+root/operator) in record v10 between the user and
+metadata tables (member/primary masks over
+append-only user indices, monotonic gid, unique
+name; validator rejects duplicate gid/name, bad
+built-ins, unknown-user masks, primary not subset
+of member, a user without exactly one primary,
+root outside the root group, metadata with unknown
+gid, even with repaired CRC; v10 always carries
+password/unit/log tails, possibly empty; older
+kernels class v10 unsupported). Legacy records
+synthesize one personal group per user (gid == uid);
+user creation alone does not materialize the table
+(packed-region bound), explicit group ops and
+`chgrp` do. Access is owner/group/other precedence
+on target and ancestors; root bypasses, disabled
+denied, `fabric.key` root-only; new non-root paths
+default to creator uid + primary gid. ABI v0.30
+`STORE_USERS` subops 13-20 (group-create/list/add/
+remove/primary, chgrp, meta-group `uid:gid:mode`,
+groups-of); administration init/root-only, root
+membership fixed, removing a primary refused.
+Operator `group ...` / `fs chgrp` (codes 81-82);
+shell `groups`, `chmod`, `chgrp` (codes 83-85,
+owner-or-root, non-root chgrp only to own groups);
+stat reports `uid= gid= mode=`. Init text 12 -> 14
+pages, frame claim 25 -> 27, Buddy delta
+133/117/101, ELF page quota 18, frame quota 27,
+mapped-bytes quota 68 KiB, ELF file cap 80 KiB.
+Acceptance after exact-commit CI; guest proof
+`scripts/test_groups_guest.py` passes locally
+(allow/deny, shell, reboot, torn, legacy) and its
+CI wiring rides the pending manual workflow
+package.
+
 ## Persistent system log (LOG-01, ADR-160, candidate)
 
 Bounded log ring (at most 6 entries: monotonic

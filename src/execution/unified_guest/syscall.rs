@@ -468,6 +468,14 @@ fn user_op_name(subop: u8) -> &'static str {
         10 => "passwd",
         11 => "auth",
         12 => "secret-next",
+        13 => "group-create",
+        14 => "group-list",
+        15 => "group-add",
+        16 => "group-remove",
+        17 => "group-primary",
+        18 => "chgrp",
+        19 => "meta-group",
+        20 => "groups-of",
         _ => "users",
     }
 }
@@ -483,7 +491,8 @@ fn log_users_refused(subop: u8, class: &str, errno: i64) {
 }
 
 /// USR-02 (ADR-155): STORE_USERS dispatch. USR-03:
-/// administrative subops (create/disable/chmod/chown)
+/// administrative subops (create/disable/chmod/chown
+/// and USR-05 group-create/add/remove/primary/chgrp)
 /// stay init/root-only; check/read-as/write-as may
 /// name only the caller unless the caller is root;
 /// meta needs caller read access; list needs a known
@@ -520,7 +529,7 @@ fn handle_store_users(
     let subop = input[0];
     let arg_len = usize::from(input[1]);
     let total = input_len as usize;
-    if !(1..=12).contains(&subop)
+    if !(1..=20).contains(&subop)
         || arg_len > crate::storage::VFS_PATH_MAX_BYTES
         || 2 + arg_len > total
     {
@@ -569,6 +578,15 @@ fn handle_store_users(
                 && payload.iter().all(|&byte| (0x21..=0x7e).contains(&byte))
         }
         12 => arg.is_empty() && payload.is_empty(),
+        // USR-05 group subops (see numbers.rs).
+        13 => crate::storage::group_name_is_valid(arg) && payload.is_empty(),
+        14 => arg.is_empty() && payload.len() <= 1,
+        15..=17 => {
+            crate::storage::user_name_is_valid(arg) && crate::storage::group_name_is_valid(payload)
+        }
+        18 => path_ok && crate::storage::group_name_is_valid(payload),
+        19 => path_ok && payload.is_empty(),
+        20 => crate::storage::user_name_is_valid(arg) && payload.is_empty(),
         _ => false,
     };
     if !shape_ok {
@@ -584,25 +602,25 @@ fn handle_store_users(
         8 => Some(&payload[1..1 + usize::from(payload[0])]),
         _ => None,
     };
-    let gate: Option<(&str, i64)> = if (matches!(subop, 1 | 3 | 4 | 5 | 10)
-        && (pid != 1 || uid != 0))
-        || (matches!(subop, 11 | 12) && pid != 1)
-    {
-        Some(("perm", EPERM))
-    } else if let Some(name) = named_user {
-        match context.store.record.user_by_name(name) {
-            // Unknown user keeps its ENOENT class below.
-            Some(user) if uid != 0 && user.uid != uid => Some(("denied", EACCES)),
-            _ => None,
-        }
-    } else if subop == 9
-        && context.store.record.vfs_stat(arg).is_some()
-        && context.store.record.access_allowed(uid, arg, false) != Some(true)
-    {
-        Some(("denied", EACCES))
-    } else {
-        None
-    };
+    let gate: Option<(&str, i64)> =
+        if (matches!(subop, 1 | 3 | 4 | 5 | 10 | 13 | 15 | 16 | 17 | 18) && (pid != 1 || uid != 0))
+            || (matches!(subop, 11 | 12) && pid != 1)
+        {
+            Some(("perm", EPERM))
+        } else if let Some(name) = named_user {
+            match context.store.record.user_by_name(name) {
+                // Unknown user keeps its ENOENT class below.
+                Some(user) if uid != 0 && user.uid != uid => Some(("denied", EACCES)),
+                _ => None,
+            }
+        } else if matches!(subop, 9 | 19)
+            && context.store.record.vfs_stat(arg).is_some()
+            && context.store.record.access_allowed(uid, arg, false) != Some(true)
+        {
+            Some(("denied", EACCES))
+        } else {
+            None
+        };
     if let Some((class, errno)) = gate {
         log_users_refused(subop, class, errno);
         frame.rax = (-errno) as u64;
@@ -612,7 +630,7 @@ fn handle_store_users(
     let tick = exceptions::userpreempt::tick_cell();
     match subop {
         // Read-only subops serve the mounted last-good.
-        2 | 6 | 7 | 9 | 11 | 12 => {
+        2 | 6 | 7 | 9 | 11 | 12 | 14 | 19 | 20 => {
             if !context.quotas.admit_storage_read(tick) {
                 log_users_refused(subop, "quota-storage", EAGAIN);
                 frame.rax = (-EAGAIN) as u64;
@@ -676,6 +694,98 @@ fn handle_store_users(
                         out_len += 1;
                         for shift in [6, 3, 0] {
                             out[out_len] = b'0' + ((mode >> shift) & 7) as u8;
+                            out_len += 1;
+                        }
+                        Ok(out_len)
+                    }
+                    14 => {
+                        // USR-05 group list, paginated
+                        // whole entries like user list:
+                        // gid:name:members:primary with
+                        // comma-joined uids or `-`.
+                        let offset = payload.first().copied().unwrap_or(0) as usize;
+                        let mut out_len = 1usize;
+                        let mut returned = 0usize;
+                        for index in offset..record.group_count() {
+                            let group = record.group_at(index).expect("counted");
+                            // Worst entry: gid + name +
+                            // 6 uids x2 lists + separators.
+                            let entry_len = 5 + 3 + group.name_len + 24;
+                            if out_len + entry_len + usize::from(returned > 0) > NODE_LINE_BYTES {
+                                break;
+                            }
+                            if returned > 0 {
+                                out[out_len] = b' ';
+                                out_len += 1;
+                            }
+                            out_len += write_dec(&mut out[out_len..], usize::from(group.gid));
+                            out[out_len] = b':';
+                            out_len += 1;
+                            out[out_len..out_len + group.name_len]
+                                .copy_from_slice(group.name_bytes());
+                            out_len += group.name_len;
+                            for mask in [group.member_mask, group.primary_mask] {
+                                out[out_len] = b':';
+                                out_len += 1;
+                                let mut any = false;
+                                for user_index in 0..record.user_count() {
+                                    if mask & (1u8 << user_index) == 0 {
+                                        continue;
+                                    }
+                                    if any {
+                                        out[out_len] = b',';
+                                        out_len += 1;
+                                    }
+                                    let member = record.user_at(user_index).expect("counted");
+                                    out_len +=
+                                        write_dec(&mut out[out_len..], usize::from(member.uid));
+                                    any = true;
+                                }
+                                if !any {
+                                    out[out_len] = b'-';
+                                    out_len += 1;
+                                }
+                            }
+                            returned += 1;
+                        }
+                        out[0] = returned as u8;
+                        Ok(out_len)
+                    }
+                    19 => {
+                        let (owner, gid, mode) = record.path_owner_group_mode(arg).ok_or(ENOENT)?;
+                        let mut out_len = write_dec(&mut out, usize::from(owner));
+                        out[out_len] = b':';
+                        out_len += 1;
+                        out_len += write_dec(&mut out[out_len..], usize::from(gid));
+                        out[out_len] = b':';
+                        out_len += 1;
+                        for shift in [6, 3, 0] {
+                            out[out_len] = b'0' + ((mode >> shift) & 7) as u8;
+                            out_len += 1;
+                        }
+                        Ok(out_len)
+                    }
+                    20 => {
+                        let user = record.user_by_name(arg).ok_or(ENOENT)?;
+                        let primary = record.user_primary_gid(user.uid).ok_or(EIO)?;
+                        let mut out_len = write_dec(&mut out, usize::from(primary));
+                        out[out_len] = b':';
+                        out_len += 1;
+                        let mut any = false;
+                        for index in 0..record.group_count() {
+                            let group = record.group_at(index).expect("counted");
+                            if group.gid == primary || !record.user_is_member(user.uid, group.gid) {
+                                continue;
+                            }
+                            if any {
+                                out[out_len] = b',';
+                                out_len += 1;
+                            }
+                            out_len += write_dec(&mut out[out_len..], usize::from(group.gid));
+                            any = true;
+                        }
+                        if !any {
+                            out[out_len] = b'-';
                             out_len += 1;
                         }
                         Ok(out_len)
@@ -814,6 +924,26 @@ fn handle_store_users(
                         .set_password_record(arg, payload, salt)
                         .map(|record| (record, 0))
                 }
+                13 => context
+                    .store
+                    .group_create_record(arg)
+                    .map(|(record, gid)| (record, usize::from(gid))),
+                15 => context
+                    .store
+                    .group_add_record(arg, payload)
+                    .map(|record| (record, 0)),
+                16 => context
+                    .store
+                    .group_remove_record(arg, payload)
+                    .map(|record| (record, 0)),
+                17 => context
+                    .store
+                    .group_primary_record(arg, payload)
+                    .map(|record| (record, 0)),
+                18 => context
+                    .store
+                    .chgrp_record(arg, payload)
+                    .map(|record| (record, 0)),
                 _ => {
                     let name_len = usize::from(payload[0]);
                     context

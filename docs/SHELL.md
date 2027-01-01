@@ -82,3 +82,13 @@ start|stop|restart|enable|disable` (operator
 code 79) manages persisted service units; see
 `docs/SERVICE_UNITS.md`. Root may act on any
 unit, other sessions only on their own.
+
+USR-05 (ADR-161): `groups` shows the session
+user's primary/additional gids; `chmod <mode>
+<path>` and `chgrp <group> <path>` (operator
+codes 83-85) are owner-or-root, and a non-root
+owner may chgrp only to a group they belong to.
+`group list|create|add|remove|primary` inside a
+session is root/operator only. Group mode bits
+apply through the kernel owner/group/other
+decision; `stat` reports `uid= gid= mode=`.

@@ -61,7 +61,7 @@ def main():
          ("echo hello shell > note", b"sh: ok"),
          ("cat note", b"hello shell\n"),
          ("ls", b"note:file:11"),
-         ("stat note", b"/home/alice/docs/note file:11 uid=2 mode=644"),
+         ("stat note", b"/home/alice/docs/note file:11 uid=2 gid=2 mode=644"),
          ("mv note memo", b"sh: ok"),
          ("cat memo", b"hello shell\n"),
          ("echo second > ../top", b"sh: ok"),

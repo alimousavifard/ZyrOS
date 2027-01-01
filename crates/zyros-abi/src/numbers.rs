@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.29. LOG-01 appends
+//! Append-only user/kernel ABI v0.30. USR-05 appends
+//! group subops to `STORE_USERS`; LOG-01 appends
 //! the `STORE_LOG` system-log store op; SVC-02 appends
 //! the `STORE_UNITS` service-unit store op; USR-04 appends password subops; USR-03 appended
 //! the process-uid syscalls (`getuid`/`setuid`/
@@ -39,7 +40,7 @@
 #[allow(dead_code)]
 pub const ABI_VERSION_MAJOR: u64 = 0;
 #[allow(dead_code)]
-pub const ABI_VERSION_MINOR: u64 = 29;
+pub const ABI_VERSION_MINOR: u64 = 30;
 /// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
 /// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
 /// publishes magic at `DATA_VA` and pid at
@@ -280,6 +281,51 @@ pub const USER_OP_AUTH: u8 = 11;
 /// 78. Init only, no arg/payload.
 #[allow(dead_code)]
 pub const USER_OP_SECRET_NEXT: u8 = 12;
+/// USR-05 (ADR-161): groups and group permissions
+/// over `STORE_USERS`. Groups are capped at 8
+/// including built-in root (gid 0) and operator
+/// (gid 1); every user has exactly one primary
+/// group (a personal group by default) plus any
+/// additional memberships. File/dir metadata
+/// carries a gid; group mode bits apply to members
+/// (owner class first). Subops: 13 group-create
+/// (arg group name; returns the new gid), 14
+/// group-list (payload `[offset]`, buffer gets
+/// `[returned][gid:name:members:primary]` entries
+/// joined by spaces, member/primary as comma-
+/// joined uids or `-`), 15 group-add (arg user
+/// name, payload group name), 16 group-remove
+/// (additional membership only; removing the
+/// primary is `-EACCES`), 17 group-primary (arg
+/// user, payload group; adds membership if
+/// needed), 18 chgrp (arg path, payload group
+/// name; preserves owner/mode), 19 meta-group
+/// (arg path; buffer gets `uid:gid:mode`), 20
+/// groups-of (arg user name; buffer gets
+/// `primary_gid:additional_gids_csv_or_-`).
+/// Administrative subops (13/15/16/17/18) are
+/// init/root-only like create/chmod/chown;
+/// group-list/groups-of/meta-group follow the
+/// list/meta caller rules. Root membership is
+/// fixed (`-EACCES`). Every mutation is one
+/// whole-record append (v10 group table) flushed
+/// before returning.
+#[allow(dead_code)]
+pub const USER_OP_GROUP_CREATE: u8 = 13;
+#[allow(dead_code)]
+pub const USER_OP_GROUP_LIST: u8 = 14;
+#[allow(dead_code)]
+pub const USER_OP_GROUP_ADD: u8 = 15;
+#[allow(dead_code)]
+pub const USER_OP_GROUP_REMOVE: u8 = 16;
+#[allow(dead_code)]
+pub const USER_OP_GROUP_PRIMARY: u8 = 17;
+#[allow(dead_code)]
+pub const USER_OP_CHGRP: u8 = 18;
+#[allow(dead_code)]
+pub const USER_OP_META_GROUP: u8 = 19;
+#[allow(dead_code)]
+pub const USER_OP_GROUPS_OF: u8 = 20;
 /// SVC-02 (ADR-159): persisted service units over
 /// the named-object store, init-only (pid 1) like
 /// the administrative store ops; init enforces the

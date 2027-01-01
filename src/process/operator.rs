@@ -200,6 +200,18 @@ pub enum OperatorCommand {
     /// the root/operator-only session rule.
     /// Code appends after Service.
     ShellLog,
+    /// USR-05 (ADR-161): groups. One code for every
+    /// `group ...` line (create/list/add/remove/
+    /// primary), operator surface and shell session
+    /// (init enforces root/operator in a session);
+    /// `fs chgrp <group> <target>` is the operator
+    /// form, and `groups`/`chmod`/`chgrp` are shell
+    /// session commands. Codes append after ShellLog.
+    Group,
+    FsChgrp,
+    ShellGroups,
+    ShellChmod,
+    ShellChgrp,
     Unknown,
     Empty,
 }
@@ -296,6 +308,11 @@ impl OperatorCommand {
             Self::SecretLine => 78,
             Self::Service => 79,
             Self::ShellLog => 80,
+            Self::Group => 81,
+            Self::FsChgrp => 82,
+            Self::ShellGroups => 83,
+            Self::ShellChmod => 84,
+            Self::ShellChgrp => 85,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -385,6 +402,11 @@ impl OperatorCommand {
             Self::SecretLine => "secret-line",
             Self::Service => "service",
             Self::ShellLog => "sh-log",
+            Self::Group => "group",
+            Self::FsChgrp => "fs-chgrp",
+            Self::ShellGroups => "sh-groups",
+            Self::ShellChmod => "sh-chmod",
+            Self::ShellChgrp => "sh-chgrp",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -590,6 +612,69 @@ pub fn fs_chown_parts(line: &[u8]) -> Option<(&[u8], &[u8])> {
     let split = rest.iter().position(|&byte| byte == b' ')?;
     let (user, target) = (&rest[..split], &rest[split + 1..]);
     (user_name_is_valid(user) && fs_target_is_valid(target)).then_some((user, target))
+}
+
+/// USR-05: exact shape of a `group ...` line:
+/// `group list`, `group create <name>`, or
+/// `group add|remove|primary <user> <group>`.
+/// Single spaces only; semantic checks are init's
+/// and the kernel's, never this parser's.
+pub fn group_line_is_valid(line: &[u8]) -> bool {
+    let Some(rest) = line.strip_prefix(b"group ".as_slice()) else {
+        return false;
+    };
+    if rest == b"list" {
+        return true;
+    }
+    let mut tokens = rest.split(|&byte| byte == b' ');
+    let verb = tokens.next().unwrap_or(&[]);
+    if verb == b"create" {
+        let name = tokens.next().unwrap_or(&[]);
+        return user_name_is_valid(name) && tokens.next().is_none();
+    }
+    if !matches!(verb, b"add" | b"remove" | b"primary") {
+        return false;
+    }
+    let user = tokens.next().unwrap_or(&[]);
+    let group = tokens.next().unwrap_or(&[]);
+    user_name_is_valid(user) && user_name_is_valid(group) && tokens.next().is_none()
+}
+
+/// USR-05: the (group, target) of an
+/// `fs chgrp <group> <target>` line.
+pub fn fs_chgrp_parts(line: &[u8]) -> Option<(&[u8], &[u8])> {
+    let rest = line.strip_prefix(b"fs chgrp ".as_slice())?;
+    let split = rest.iter().position(|&byte| byte == b' ')?;
+    let (group, target) = (&rest[..split], &rest[split + 1..]);
+    (user_name_is_valid(group) && fs_target_is_valid(target)).then_some((group, target))
+}
+
+/// USR-05: the (mode, path) of a shell
+/// `chmod <mode> <path>` line: three octal digits
+/// and a shell path token.
+pub fn shell_chmod_parts(line: &[u8]) -> Option<(u16, &[u8])> {
+    let rest = line.strip_prefix(b"chmod ".as_slice())?;
+    if rest.len() < 5 || rest[3] != b' ' {
+        return None;
+    }
+    let mut mode = 0u16;
+    for &digit in &rest[..3] {
+        if !(b'0'..=b'7').contains(&digit) {
+            return None;
+        }
+        mode = mode * 8 + u16::from(digit - b'0');
+    }
+    let path = &rest[4..];
+    shell_path_is_valid(path).then_some((mode, path))
+}
+
+/// USR-05: the (group, path) of a shell
+/// `chgrp <group> <path>` line.
+pub fn shell_chgrp_parts(line: &[u8]) -> Option<(&[u8], &[u8])> {
+    let rest = line.strip_prefix(b"chgrp ".as_slice())?;
+    let split = rest.iter().position(|&byte| byte == b' ')?;
+    let (group, path) = (&rest[..split], &rest[split + 1..]);
+    (user_name_is_valid(group) && shell_path_is_valid(path)).then_some((group, path))
 }
 
 /// The (user, target, text) parts of an `as` line.
@@ -948,6 +1033,7 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         b"exit" => OperatorCommand::ShellExit,
         b"logout" => OperatorCommand::ShellLogout,
         b"log" => OperatorCommand::ShellLog,
+        b"groups" => OperatorCommand::ShellGroups,
         b"user list" => OperatorCommand::UserList,
         b"device" => OperatorCommand::Device,
         b"agent" => OperatorCommand::Agent,
@@ -1010,6 +1096,10 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         _ if user_name_arg(trimmed, b"passwd ").is_some() => OperatorCommand::ShellPasswd,
         _ if service_line_is_valid(trimmed) => OperatorCommand::Service,
         _ if log_line_is_valid(trimmed) => OperatorCommand::ShellLog,
+        _ if group_line_is_valid(trimmed) => OperatorCommand::Group,
+        _ if fs_chgrp_parts(trimmed).is_some() => OperatorCommand::FsChgrp,
+        _ if shell_chmod_parts(trimmed).is_some() => OperatorCommand::ShellChmod,
+        _ if shell_chgrp_parts(trimmed).is_some() => OperatorCommand::ShellChgrp,
         _ if fs_put_parts(trimmed).is_some() => OperatorCommand::FsPut,
         _ if fs_target_arg(trimmed, b"fs get ").is_some() => OperatorCommand::FsGet,
         _ if fs_target_arg(trimmed, b"fs rm ").is_some() => OperatorCommand::FsDelete,

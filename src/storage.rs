@@ -249,6 +249,30 @@ pub const LOG_SRC_SERVICE: u8 = 3;
 #[allow(dead_code)] // record contract; init emits these sources
 pub const LOG_SRC_PERM: u8 = 4;
 pub const LOG_SRC_INSTALL: u8 = 5;
+/// USR-05 (ADR-161) record version carrying a
+/// group table between the user table and the
+/// metadata table. Metadata entries gain a group
+/// id; older kernels class v10 unsupported
+/// (FIX-02) and never overwrite it. A v10 record
+/// always carries every earlier tail table
+/// (password/unit/log possibly empty in the v10
+/// form) so offsets stay unambiguous.
+pub const RECORD_VERSION_V10: u32 = 10;
+/// USR-05 group-table marker after the user table.
+pub const GROUP_TABLE_MARKER: u8 = 0x47;
+/// USR-05: maximum persisted groups, including the
+/// built-in root and operator groups. The 404-byte
+/// packed region is the tighter bound when objects,
+/// users, digests, units and log entries coexist.
+pub const MAX_GROUPS: usize = 8;
+/// USR-05: maximum group name length (the user-name
+/// contract, so a personal group can share its
+/// user's name).
+pub const GROUP_NAME_MAX_BYTES: usize = 16;
+/// USR-05 built-in root gid.
+pub const ROOT_GID: u16 = 0;
+/// USR-05 built-in operator gid.
+pub const OPERATOR_GID: u16 = 1;
 /// USR-02 built-in root uid. Root bypasses mode bits
 /// in access checks; it cannot be disabled.
 pub const ROOT_UID: u16 = 0;
@@ -608,13 +632,135 @@ impl Record {
         })
     }
 
+    /// USR-05: byte offset of the group table
+    /// (v10 tail between the user and metadata
+    /// tables), if persisted. Legacy records have
+    /// no group table and decode with synthesized
+    /// built-in/personal groups (see `group_at`).
+    pub fn group_table_offset(&self) -> Option<usize> {
+        let mut cursor = self.user_table_offset()? + 2;
+        for _ in 0..self.user_count() {
+            let name_len = usize::from(self.objects[cursor + 3]);
+            let home_len = usize::from(self.objects[cursor + 4 + name_len]);
+            cursor += 5 + name_len + home_len;
+        }
+        (cursor < self.objects_len && self.objects[cursor] == GROUP_TABLE_MARKER).then_some(cursor)
+    }
+
+    /// USR-05: whether the v10 group table is
+    /// persisted in this record.
+    pub fn has_group_table(&self) -> bool {
+        self.group_table_offset().is_some()
+    }
+
+    /// USR-05: logical group count. Legacy records
+    /// synthesize one personal group per user
+    /// (root/operator built-ins included).
+    pub fn group_count(&self) -> usize {
+        self.group_table_offset()
+            .map_or(self.user_count(), |at| usize::from(self.objects[at + 1]))
+    }
+
+    /// USR-05: the `index`-th group. Entry layout:
+    /// gid u16, member mask u8 (over user-table
+    /// indices), primary mask u8 (subset of member;
+    /// exactly one primary per user), name_len u8,
+    /// name. Legacy synthesis: gid = uid, name =
+    /// user name, sole member/primary is that user.
+    pub fn group_at(&self, index: usize) -> Option<GroupInfo> {
+        if index >= self.group_count() {
+            return None;
+        }
+        let Some(mut cursor) = self.group_table_offset().map(|at| at + 2) else {
+            let user = self.user_at(index)?;
+            let mut group = GroupInfo {
+                gid: user.uid,
+                member_mask: 1u8 << index,
+                primary_mask: 1u8 << index,
+                name_len: user.name_len,
+                name: [0; GROUP_NAME_MAX_BYTES],
+            };
+            group.name[..user.name_len].copy_from_slice(user.name_bytes());
+            return Some(group);
+        };
+        for entry in 0..self.group_count() {
+            let name_len = usize::from(self.objects[cursor + 4]);
+            if entry == index {
+                let mut group = GroupInfo {
+                    gid: u16::from_le_bytes([self.objects[cursor], self.objects[cursor + 1]]),
+                    member_mask: self.objects[cursor + 2],
+                    primary_mask: self.objects[cursor + 3],
+                    name_len,
+                    name: [0; GROUP_NAME_MAX_BYTES],
+                };
+                group.name[..name_len]
+                    .copy_from_slice(&self.objects[cursor + 5..cursor + 5 + name_len]);
+                return Some(group);
+            }
+            cursor += 5 + name_len;
+        }
+        None
+    }
+
+    /// USR-05: group with this exact name, if any.
+    pub fn group_by_name(&self, name: &[u8]) -> Option<GroupInfo> {
+        (0..self.group_count()).find_map(|index| {
+            let group = self.group_at(index)?;
+            (group.name_bytes() == name).then_some(group)
+        })
+    }
+
+    /// USR-05: group with this gid, if any.
+    pub fn group_by_gid(&self, gid: u16) -> Option<GroupInfo> {
+        (0..self.group_count()).find_map(|index| {
+            let group = self.group_at(index)?;
+            (group.gid == gid).then_some(group)
+        })
+    }
+
+    /// USR-05: user-table index of `uid`, the
+    /// membership-mask coordinate.
+    pub fn user_index(&self, uid: u16) -> Option<usize> {
+        (0..self.user_count())
+            .find(|&index| self.user_at(index).is_some_and(|user| user.uid == uid))
+    }
+
+    /// USR-05: primary gid of `uid` (the default
+    /// group for paths it creates), if known.
+    pub fn user_primary_gid(&self, uid: u16) -> Option<u16> {
+        let bit = 1u8 << self.user_index(uid)?;
+        (0..self.group_count()).find_map(|index| {
+            let group = self.group_at(index)?;
+            (group.primary_mask & bit != 0).then_some(group.gid)
+        })
+    }
+
+    /// USR-05: whether `uid` is a member (primary
+    /// or additional) of group `gid`.
+    pub fn user_is_member(&self, uid: u16, gid: u16) -> bool {
+        let Some(index) = self.user_index(uid) else {
+            return false;
+        };
+        self.group_by_gid(gid)
+            .is_some_and(|group| group.member_mask & (1u8 << index) != 0)
+    }
+
     /// USR-02: byte offset of the metadata table.
+    /// USR-05: a persisted group table sits between
+    /// the user table and this table.
     pub fn meta_table_offset(&self) -> Option<usize> {
         let mut cursor = self.user_table_offset()? + 2;
         for _ in 0..self.user_count() {
             let name_len = usize::from(self.objects[cursor + 3]);
             let home_len = usize::from(self.objects[cursor + 4 + name_len]);
             cursor += 5 + name_len + home_len;
+        }
+        if cursor < self.objects_len && self.objects[cursor] == GROUP_TABLE_MARKER {
+            let groups = usize::from(self.objects[cursor + 1]);
+            cursor += 2;
+            for _ in 0..groups {
+                cursor += 5 + usize::from(self.objects[cursor + 4]);
+            }
         }
         (cursor < self.objects_len && self.objects[cursor] == META_TABLE_MARKER).then_some(cursor)
     }
@@ -625,39 +771,55 @@ impl Record {
             .map_or(0, |at| usize::from(self.objects[at + 1]))
     }
 
-    /// USR-02: the `index`-th metadata entry as
-    /// (path, owner uid, mode).
-    pub fn meta_at(&self, index: usize) -> Option<(&[u8], u16, u16)> {
+    /// USR-02/USR-05: the `index`-th metadata entry
+    /// as (path, owner uid, group gid, mode). A
+    /// legacy entry (no group table) carries no gid
+    /// on disk; its effective gid is the owner's
+    /// primary group, exactly the default a new
+    /// path would receive.
+    pub fn meta_at(&self, index: usize) -> Option<(&[u8], u16, u16, u16)> {
+        let grouped = self.has_group_table();
         let mut cursor = self.meta_table_offset()? + 2;
         for entry in 0..self.meta_count() {
             let owner = u16::from_le_bytes([self.objects[cursor], self.objects[cursor + 1]]);
             let mode = u16::from_le_bytes([self.objects[cursor + 2], self.objects[cursor + 3]]);
-            let path_len = usize::from(self.objects[cursor + 4]);
-            let path = &self.objects[cursor + 5..cursor + 5 + path_len];
+            let (gid, path_len_at) = if grouped {
+                (
+                    u16::from_le_bytes([self.objects[cursor + 4], self.objects[cursor + 5]]),
+                    cursor + 6,
+                )
+            } else {
+                (self.user_primary_gid(owner)?, cursor + 4)
+            };
+            let path_len = usize::from(self.objects[path_len_at]);
+            let path = &self.objects[path_len_at + 1..path_len_at + 1 + path_len];
             if entry == index {
-                return Some((path, owner, mode));
+                return Some((path, owner, gid, mode));
             }
-            cursor += 5 + path_len;
+            cursor = path_len_at + 1 + path_len;
         }
         None
     }
 
-    /// USR-02: persisted (owner, mode) for `path`, if
-    /// an explicit metadata entry exists.
-    pub fn meta_for(&self, path: &[u8]) -> Option<(u16, u16)> {
+    /// USR-02/USR-05: persisted (owner, gid, mode)
+    /// for `path`, if an explicit metadata entry
+    /// exists.
+    pub fn meta_for(&self, path: &[u8]) -> Option<(u16, u16, u16)> {
         (0..self.meta_count()).find_map(|index| {
-            let (entry_path, owner, mode) = self.meta_at(index)?;
-            (entry_path == path).then_some((owner, mode))
+            let (entry_path, owner, gid, mode) = self.meta_at(index)?;
+            (entry_path == path).then_some((owner, gid, mode))
         })
     }
 
     /// USR-04: byte offset of the password table
     /// (v7 tail after the metadata table), if present.
     pub fn passwd_table_offset(&self) -> Option<usize> {
+        let grouped = self.has_group_table();
         let mut cursor = self.meta_table_offset()? + 2;
         for _ in 0..self.meta_count() {
-            let path_len = usize::from(self.objects[cursor + 4]);
-            cursor += 5 + path_len;
+            let path_len_at = cursor + if grouped { 6 } else { 4 };
+            let path_len = usize::from(self.objects[path_len_at]);
+            cursor = path_len_at + 1 + path_len;
         }
         (cursor < self.objects_len && self.objects[cursor] == PASSWD_TABLE_MARKER).then_some(cursor)
     }
@@ -830,13 +992,23 @@ impl Record {
     }
 
     /// USR-02: effective (owner, mode) for an existing
-    /// path: the metadata entry, else the legacy
-    /// default (root, 644 file / 755 dir). `None` when
-    /// the path does not exist.
+    /// path. Kept for callers that do not need the
+    /// group; see `path_owner_group_mode`.
     pub fn path_owner_mode(&self, path: &[u8]) -> Option<(u16, u16)> {
+        self.path_owner_group_mode(path)
+            .map(|(owner, _, mode)| (owner, mode))
+    }
+
+    /// USR-05: effective (owner, gid, mode) for an
+    /// existing path: the metadata entry, else the
+    /// legacy default (root owner, root group, 644
+    /// file / 755 dir). `None` when the path does
+    /// not exist.
+    pub fn path_owner_group_mode(&self, path: &[u8]) -> Option<(u16, u16, u16)> {
         let stat = self.vfs_stat(path)?;
         Some(self.meta_for(path).unwrap_or((
             ROOT_UID,
+            ROOT_GID,
             if stat.kind == VfsKind::Dir {
                 DEFAULT_DIR_MODE
             } else {
@@ -845,16 +1017,17 @@ impl Record {
         )))
     }
 
-    /// USR-02: access decision for `uid` on `path`
-    /// (`write` false is read). `None` when the user
-    /// or path does not exist. Root bypasses mode
-    /// bits; a disabled user is denied everything;
-    /// every ancestor directory needs execute for the
-    /// caller's class (owner bits when uid owns it,
-    /// other bits otherwise; group bits are persisted
-    /// but no groups exist yet). A directory write
-    /// (creating/removing entries) needs write+execute
-    /// on the directory itself.
+    /// USR-02/USR-05: access decision for `uid` on
+    /// `path` (`write` false is read). `None` when
+    /// the user or path does not exist. Root bypasses
+    /// mode bits; a disabled user is denied
+    /// everything; every ancestor directory needs
+    /// execute for the caller's class (owner bits
+    /// when uid owns it, else group bits when uid is
+    /// a member of the path's group, else other
+    /// bits). A directory write (creating/removing
+    /// entries) needs write+execute on the directory
+    /// itself.
     pub fn access_allowed(&self, uid: u16, path: &[u8], write: bool) -> Option<bool> {
         let user = self.user_by_uid(uid)?;
         let stat = self.vfs_stat(path)?;
@@ -875,8 +1048,8 @@ impl Record {
             if ancestor == path {
                 break;
             }
-            let (owner, mode) = self.path_owner_mode(ancestor)?;
-            if !mode_allows(mode, owner, uid, 1) {
+            let (owner, gid, mode) = self.path_owner_group_mode(ancestor)?;
+            if !mode_allows(mode, owner, gid, uid, self.user_is_member(uid, gid), 1) {
                 return Some(false);
             }
             if vfs_parent(path) == ancestor {
@@ -900,13 +1073,20 @@ impl Record {
             };
             ancestor = &path[..next_len];
         }
-        let (owner, mode) = self.path_owner_mode(path)?;
+        let (owner, gid, mode) = self.path_owner_group_mode(path)?;
         let bits = match (stat.kind, write) {
             (_, false) => 4,
             (VfsKind::File, true) => 2,
             (VfsKind::Dir, true) => 3,
         };
-        Some(mode_allows(mode, owner, uid, bits))
+        Some(mode_allows(
+            mode,
+            owner,
+            gid,
+            uid,
+            self.user_is_member(uid, gid),
+            bits,
+        ))
     }
 
     /// USR-02: access decision by user name, classed
@@ -1101,6 +1281,26 @@ impl UserInfo {
     }
 }
 
+/// USR-05 (ADR-161): one group identity.
+/// `member_mask`/`primary_mask` are over user-table
+/// indices (users are append-only, never deleted,
+/// so indices are stable); primary is a subset of
+/// member and every user has exactly one primary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroupInfo {
+    pub gid: u16,
+    pub member_mask: u8,
+    pub primary_mask: u8,
+    pub name_len: usize,
+    pub name: [u8; GROUP_NAME_MAX_BYTES],
+}
+
+impl GroupInfo {
+    pub fn name_bytes(&self) -> &[u8] {
+        &self.name[..self.name_len]
+    }
+}
+
 /// SVC-02 (ADR-159): one persisted service unit.
 /// The image byte names a fixed spawnable image
 /// (grants are fixed in init); `depends_mask` is
@@ -1185,6 +1385,13 @@ pub fn user_name_is_valid(name: &[u8]) -> bool {
         })
 }
 
+/// USR-05 group name contract: the user-name
+/// contract (1..=16 bytes, first `[a-z]`, rest
+/// `[a-z0-9_-]`), so personal groups share names.
+pub fn group_name_is_valid(name: &[u8]) -> bool {
+    user_name_is_valid(name)
+}
+
 /// SVC-02 unit name contract: sanitized like user
 /// names but at most 12 bytes: first `[a-z]`, rest
 /// `[a-z0-9_-]`, console- and record-safe verbatim.
@@ -1235,10 +1442,19 @@ pub fn unit_masks_acyclic(masks: &[u8; MAX_UNITS], count: usize) -> bool {
     }
 }
 
-/// USR-02: whether `mode` grants every bit in `bits`
-/// (r=4, w=2, x=1) to `uid`'s class for `owner`.
-fn mode_allows(mode: u16, owner: u16, uid: u16, bits: u16) -> bool {
-    let shift = if uid == owner { 6 } else { 0 };
+/// USR-02/USR-05: whether `mode` grants every bit
+/// in `bits` (r=4, w=2, x=1) to `uid`'s class:
+/// owner bits when uid owns the path (even when a
+/// group member too, the Unix precedence), else
+/// group bits for a member of `gid`, else other.
+fn mode_allows(mode: u16, owner: u16, _gid: u16, uid: u16, member: bool, bits: u16) -> bool {
+    let shift = if uid == owner {
+        6
+    } else if member {
+        3
+    } else {
+        0
+    };
     (mode >> shift) & bits == bits
 }
 
@@ -1659,7 +1875,10 @@ fn validate_user_meta_tail(
     // 2 = v8 (+ password table, possibly empty,
     // + unit table with at least one unit),
     // 3 = v9 (+ password/unit tables, possibly
-    // empty, + log ring with at least one entry).
+    // empty, + log ring with at least one entry),
+    // 4 = v10 (group table after the user table,
+    // metadata entries carry a gid, password/unit/
+    // log tables possibly empty).
     tail_form: u8,
 ) -> Option<usize> {
     if cursor + 2 > OBJECT_REGION_BYTES || region[cursor] != USER_TABLE_MARKER {
@@ -1714,6 +1933,62 @@ fn validate_user_meta_tail(
             }
         }
     }
+    // USR-05: group table (v10 only). Built-ins
+    // first (root gid 0, operator gid 1), unique
+    // gid/name, masks only over known user indices,
+    // primary a subset of member, exactly one
+    // primary per user, and root's primary/member
+    // is the root group alone.
+    let mut group_table: [(u16, &[u8]); MAX_GROUPS] = [(0, &[]); MAX_GROUPS];
+    let mut groups = 0usize;
+    if tail_form >= 4 {
+        if cursor + 2 > OBJECT_REGION_BYTES || region[cursor] != GROUP_TABLE_MARKER {
+            return None;
+        }
+        groups = usize::from(region[cursor + 1]);
+        if !(2..=MAX_GROUPS).contains(&groups) {
+            return None;
+        }
+        cursor += 2;
+        let user_bits: u8 = (1u8 << users) - 1;
+        let mut primary_seen = 0u8;
+        for index in 0..groups {
+            if cursor + 5 > OBJECT_REGION_BYTES {
+                return None;
+            }
+            let gid = u16::from_le_bytes([region[cursor], region[cursor + 1]]);
+            let member_mask = region[cursor + 2];
+            let primary_mask = region[cursor + 3];
+            let name_len = usize::from(region[cursor + 4]);
+            let end = cursor + 5 + name_len;
+            if end > OBJECT_REGION_BYTES
+                || member_mask & !user_bits != 0
+                || primary_mask & !member_mask != 0
+                || primary_seen & primary_mask != 0
+            {
+                return None;
+            }
+            let name = &region[cursor + 5..end];
+            let builtin_ok = match index {
+                0 => gid == ROOT_GID && name == b"root" && member_mask == 1 && primary_mask == 1,
+                1 => gid == OPERATOR_GID && name == b"operator",
+                _ => gid >= 2 && group_name_is_valid(name),
+            };
+            if !builtin_ok
+                || group_table[..index]
+                    .iter()
+                    .any(|&(known_gid, known_name)| known_gid == gid || known_name == name)
+            {
+                return None;
+            }
+            primary_seen |= primary_mask;
+            group_table[index] = (gid, name);
+            cursor = end;
+        }
+        if primary_seen != user_bits {
+            return None;
+        }
+    }
     if cursor + 2 > OBJECT_REGION_BYTES || region[cursor] != META_TABLE_MARKER {
         return None;
     }
@@ -1724,17 +1999,32 @@ fn validate_user_meta_tail(
     cursor += 2;
     let mut meta_table: [(&[u8], u16, u16); MAX_META_ENTRIES] = [(&[], 0, 0); MAX_META_ENTRIES];
     for slot in meta_table.iter_mut().take(metas) {
-        if cursor + 5 > OBJECT_REGION_BYTES {
+        // USR-05: v10 entries carry a gid between
+        // mode and path_len; legacy entries do not.
+        let header = if tail_form >= 4 { 7 } else { 5 };
+        if cursor + header > OBJECT_REGION_BYTES {
             return None;
         }
         let owner = u16::from_le_bytes([region[cursor], region[cursor + 1]]);
         let mode = u16::from_le_bytes([region[cursor + 2], region[cursor + 3]]);
-        let path_len = usize::from(region[cursor + 4]);
-        let end = cursor + 5 + path_len;
+        let gid = if tail_form >= 4 {
+            u16::from_le_bytes([region[cursor + 4], region[cursor + 5]])
+        } else {
+            0
+        };
+        let path_len = usize::from(region[cursor + header - 1]);
+        let end = cursor + header + path_len;
         if end > OBJECT_REGION_BYTES || mode > 0o777 {
             return None;
         }
-        let path = &region[cursor + 5..end];
+        if tail_form >= 4
+            && !group_table[..groups]
+                .iter()
+                .any(|&(known_gid, _)| known_gid == gid)
+        {
+            return None;
+        }
+        let path = &region[cursor + header..end];
         if path != b"/" && !vfs_path_is_valid(path) {
             return None;
         }
@@ -1854,10 +2144,12 @@ fn validate_user_meta_tail(
             return None;
         }
     }
-    if tail_form == 3 {
+    if tail_form >= 3 {
         // LOG-01: log ring. The writer only upgrades
         // on the first event, so a v9 record always
-        // carries at least one entry; sequences are
+        // carries at least one entry (a v10 record
+        // may carry an empty ring before its group
+        // semantics are the newest tail); sequences are
         // strictly increasing (oldest first), levels
         // and sources are in range, and every message
         // byte is in the sanitized charset, so a
@@ -1867,7 +2159,7 @@ fn validate_user_meta_tail(
             return None;
         }
         let entries = usize::from(region[cursor + 1]);
-        if entries == 0 || entries > MAX_LOG_ENTRIES {
+        if entries > MAX_LOG_ENTRIES || (tail_form == 3 && entries == 0) {
             return None;
         }
         cursor += 2;
@@ -2076,6 +2368,7 @@ fn validate_object_region(region: &[u8; OBJECT_REGION_BYTES], version: u32) -> O
                 big_name,
                 &table[..entries],
                 match version {
+                    RECORD_VERSION_V10 => 4,
                     RECORD_VERSION_V9 => 3,
                     RECORD_VERSION_V8 => 2,
                     RECORD_VERSION_V7 => 1,
@@ -2219,6 +2512,8 @@ pub fn encode_record(record: &Record) -> [u8; SECTOR_BYTES] {
     sector[..8].copy_from_slice(RECORD_MAGIC);
     let version = if record.objects_len == 0 {
         RECORD_VERSION
+    } else if record.has_group_table() {
+        RECORD_VERSION_V10
     } else if record.log_count() > 0 {
         RECORD_VERSION_V9
     } else if record.unit_count() > 0 {
@@ -2279,6 +2574,7 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
         && version != RECORD_VERSION_V7
         && version != RECORD_VERSION_V8
         && version != RECORD_VERSION_V9
+        && version != RECORD_VERSION_V10
         && stored_crc == sector_crc(sector)
     {
         return (SlotClass::Unsupported, None);
@@ -2292,7 +2588,8 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
             && version != RECORD_VERSION_V6
             && version != RECORD_VERSION_V7
             && version != RECORD_VERSION_V8
-            && version != RECORD_VERSION_V9)
+            && version != RECORD_VERSION_V9
+            && version != RECORD_VERSION_V10)
         || stored_crc != sector_crc(sector)
     {
         return (SlotClass::Corrupt, None);
@@ -2825,7 +3122,38 @@ enum TailEdit<'a> {
     SetMeta {
         path: &'a [u8],
         owner: u16,
+        gid: u16,
         mode: u16,
+        /// USR-05: materialize the v10 group table
+        /// in this append (chgrp, and chown so the
+        /// preserved gid becomes explicit). Plain
+        /// chmod/create on a legacy record keeps the
+        /// implicit owner-primary gid and old form.
+        materialize_groups: bool,
+    },
+    /// USR-05: append one group (validated by
+    /// `group_create_record` before the rebuild).
+    CreateGroup {
+        gid: u16,
+        name: &'a [u8],
+    },
+    /// USR-05: add a user (by table index) as an
+    /// additional member of a group.
+    AddMember {
+        user_index: usize,
+        gid: u16,
+    },
+    /// USR-05: remove an additional membership
+    /// (never the primary; validated before).
+    RemoveMember {
+        user_index: usize,
+        gid: u16,
+    },
+    /// USR-05: make a group the user's primary
+    /// (adding membership if needed).
+    SetPrimary {
+        user_index: usize,
+        gid: u16,
     },
     /// USR-04: replace (or create) one user's
     /// salted password digest. The plaintext never
@@ -3415,6 +3743,145 @@ impl StoreState {
         }
         objects[user_at] = USER_TABLE_MARKER;
         objects[user_at + 1] = users as u8;
+        // USR-05 group table: persisted once the
+        // mounted record carries it, or this edit
+        // materializes it (user creation provisions
+        // a personal group, group edits, chgrp, and
+        // chown preserving an explicit gid). Legacy
+        // synthesis (one personal group per user)
+        // is the starting point, so upgrading never
+        // changes an effective membership or gid.
+        // User creation alone does not materialize:
+        // the synthesized personal group is already
+        // persistent through the user table, and
+        // packed-tight legacy stores keep their exact
+        // form until an explicit group operation.
+        let grouped = self.record.has_group_table()
+            || matches!(
+                tail,
+                TailEdit::CreateGroup { .. }
+                    | TailEdit::AddMember { .. }
+                    | TailEdit::RemoveMember { .. }
+                    | TailEdit::SetPrimary { .. }
+                    | TailEdit::SetMeta {
+                        materialize_groups: true,
+                        ..
+                    }
+            );
+        let mut created_home_gid = OPERATOR_GID;
+        if grouped {
+            let mut groups = [GroupInfo {
+                gid: 0,
+                member_mask: 0,
+                primary_mask: 0,
+                name_len: 0,
+                name: [0; GROUP_NAME_MAX_BYTES],
+            }; MAX_GROUPS];
+            let mut group_count = self.record.group_count();
+            if group_count > MAX_GROUPS {
+                return None;
+            }
+            for (index, slot) in groups.iter_mut().take(group_count).enumerate() {
+                *slot = self.record.group_at(index)?;
+            }
+            match tail {
+                TailEdit::CreateGroup { gid, name } => {
+                    if group_count >= MAX_GROUPS {
+                        return None;
+                    }
+                    let mut group = GroupInfo {
+                        gid,
+                        member_mask: 0,
+                        primary_mask: 0,
+                        name_len: name.len(),
+                        name: [0; GROUP_NAME_MAX_BYTES],
+                    };
+                    group.name[..name.len()].copy_from_slice(name);
+                    groups[group_count] = group;
+                    group_count += 1;
+                }
+                TailEdit::AddMember { user_index, gid } => {
+                    let group = groups[..group_count]
+                        .iter_mut()
+                        .find(|group| group.gid == gid)?;
+                    group.member_mask |= 1u8 << user_index;
+                }
+                TailEdit::RemoveMember { user_index, gid } => {
+                    let group = groups[..group_count]
+                        .iter_mut()
+                        .find(|group| group.gid == gid)?;
+                    group.member_mask &= !(1u8 << user_index);
+                }
+                TailEdit::SetPrimary { user_index, gid } => {
+                    let bit = 1u8 << user_index;
+                    for group in groups[..group_count].iter_mut() {
+                        group.primary_mask &= !bit;
+                        if group.gid == gid {
+                            group.member_mask |= bit;
+                            group.primary_mask |= bit;
+                        }
+                    }
+                }
+                TailEdit::CreateUser { name, .. } => {
+                    // Personal group by default; when
+                    // the name is taken by an existing
+                    // group or the table is full, the
+                    // operator group is the primary
+                    // instead of failing user creation.
+                    let bit = 1u8 << self.record.user_count();
+                    if group_count < MAX_GROUPS
+                        && !groups[..group_count]
+                            .iter()
+                            .any(|group| group.name_bytes() == name)
+                    {
+                        let gid = groups[..group_count]
+                            .iter()
+                            .map(|group| group.gid)
+                            .max()
+                            .unwrap_or(OPERATOR_GID)
+                            .checked_add(1)?;
+                        let mut group = GroupInfo {
+                            gid,
+                            member_mask: bit,
+                            primary_mask: bit,
+                            name_len: name.len(),
+                            name: [0; GROUP_NAME_MAX_BYTES],
+                        };
+                        group.name[..name.len()].copy_from_slice(name);
+                        groups[group_count] = group;
+                        group_count += 1;
+                        created_home_gid = gid;
+                    } else {
+                        let operator = groups[..group_count]
+                            .iter_mut()
+                            .find(|group| group.gid == OPERATOR_GID)?;
+                        operator.member_mask |= bit;
+                        operator.primary_mask |= bit;
+                        created_home_gid = OPERATOR_GID;
+                    }
+                }
+                _ => {}
+            }
+            if at + 2 > OBJECT_REGION_BYTES {
+                return None;
+            }
+            let group_at = at;
+            at += 2;
+            for group in groups[..group_count].iter() {
+                let end = at + 5 + group.name_len;
+                if end > OBJECT_REGION_BYTES {
+                    return None;
+                }
+                objects[at..at + 2].copy_from_slice(&group.gid.to_le_bytes());
+                objects[at + 2] = group.member_mask;
+                objects[at + 3] = group.primary_mask;
+                objects[at + 4] = group.name_len as u8;
+                objects[at + 5..end].copy_from_slice(group.name_bytes());
+                at = end;
+            }
+            objects[group_at] = GROUP_TABLE_MARKER;
+            objects[group_at + 1] = group_count as u8;
+        }
         // Metadata table: mounted entries follow the
         // directory action; the tail edit replaces or
         // appends its entry (a created user's home is
@@ -3430,16 +3897,24 @@ impl StoreState {
                          metas: &mut usize,
                          path: &[u8],
                          owner: u16,
+                         gid: u16,
                          mode: u16|
          -> Option<()> {
-            if *metas >= MAX_META_ENTRIES || *at + 5 + path.len() > OBJECT_REGION_BYTES {
+            // USR-05: grouped entries carry the gid;
+            // legacy entries keep the old 5-byte
+            // header and the implicit primary gid.
+            let header = if grouped { 7 } else { 5 };
+            if *metas >= MAX_META_ENTRIES || *at + header + path.len() > OBJECT_REGION_BYTES {
                 return None;
             }
             objects[*at..*at + 2].copy_from_slice(&owner.to_le_bytes());
             objects[*at + 2..*at + 4].copy_from_slice(&mode.to_le_bytes());
-            objects[*at + 4] = path.len() as u8;
-            objects[*at + 5..*at + 5 + path.len()].copy_from_slice(path);
-            *at += 5 + path.len();
+            if grouped {
+                objects[*at + 4..*at + 6].copy_from_slice(&gid.to_le_bytes());
+            }
+            objects[*at + header - 1] = path.len() as u8;
+            objects[*at + header..*at + header + path.len()].copy_from_slice(path);
+            *at += header + path.len();
             *metas += 1;
             Some(())
         };
@@ -3449,24 +3924,38 @@ impl StoreState {
             _ => None,
         };
         for index in 0..self.record.meta_count() {
-            let (path, owner, mode) = self.record.meta_at(index)?;
+            let (path, owner, gid, mode) = self.record.meta_at(index)?;
             if replaced == Some(path) {
                 continue;
             }
             match action {
                 VfsAction::Remove(target) if path == target => continue,
                 VfsAction::Rename(from, to) if path == from => {
-                    emit_meta(objects, &mut at, &mut metas, to, owner, mode)?;
+                    emit_meta(objects, &mut at, &mut metas, to, owner, gid, mode)?;
                 }
-                _ => emit_meta(objects, &mut at, &mut metas, path, owner, mode)?,
+                _ => emit_meta(objects, &mut at, &mut metas, path, owner, gid, mode)?,
             }
         }
         match tail {
-            TailEdit::SetMeta { path, owner, mode } => {
-                emit_meta(objects, &mut at, &mut metas, path, owner, mode)?;
+            TailEdit::SetMeta {
+                path,
+                owner,
+                gid,
+                mode,
+                ..
+            } => {
+                emit_meta(objects, &mut at, &mut metas, path, owner, gid, mode)?;
             }
             TailEdit::CreateUser { uid, home, .. } => {
-                emit_meta(objects, &mut at, &mut metas, home, uid, DEFAULT_DIR_MODE)?;
+                emit_meta(
+                    objects,
+                    &mut at,
+                    &mut metas,
+                    home,
+                    uid,
+                    created_home_gid,
+                    DEFAULT_DIR_MODE,
+                )?;
             }
             _ => {}
         }
@@ -3491,8 +3980,9 @@ impl StoreState {
                 | TailEdit::RecordUnitExit { .. }
         );
         let log_edit = matches!(tail, TailEdit::AppendLog { .. });
-        let has_log = self.record.log_count() > 0 || log_edit;
-        if self.record.passwd_count() == 0
+        let has_log = grouped || self.record.log_count() > 0 || log_edit;
+        if !grouped
+            && self.record.passwd_count() == 0
             && replacing.is_none()
             && self.record.unit_count() == 0
             && !unit_edit
@@ -3543,7 +4033,7 @@ impl StoreState {
         // one unit's autostart/last_exit in place in
         // the rebuilt region. No units and no edit
         // keeps the v6/v7 form above.
-        if self.record.unit_count() == 0 && !unit_edit && !has_log {
+        if !grouped && self.record.unit_count() == 0 && !unit_edit && !has_log {
             return Some(at);
         }
         if at + 2 > OBJECT_REGION_BYTES {
@@ -3708,6 +4198,15 @@ impl StoreState {
                 needed += 9 + self.record.log_at(index)?.msg_bytes().len();
             }
             if at + needed > OBJECT_REGION_BYTES {
+                if grouped {
+                    // v10 always carries the log
+                    // table; an evicted ring is the
+                    // empty table, never a dropped
+                    // tail.
+                    objects[log_at] = LOG_TABLE_MARKER;
+                    objects[log_at + 1] = 0;
+                    return Some(log_at + 2);
+                }
                 return Some(if units > 0 {
                     log_at
                 } else if passwd_entries > 0 {
@@ -3822,17 +4321,21 @@ impl StoreState {
         }
     }
 
-    /// USR-03: metadata tail for a path a non-root
-    /// caller creates (owned by the caller); root
-    /// creations keep the legacy default with no entry.
-    fn created_tail<'a>(uid: u16, path: &'a [u8], mode: u16) -> TailEdit<'a> {
+    /// USR-03/USR-05: metadata tail for a path a
+    /// non-root caller creates (owned by the caller,
+    /// group = the caller's primary group); root
+    /// creations keep the legacy default with no
+    /// entry (root owner, root group).
+    fn created_tail<'a>(&self, uid: u16, path: &'a [u8], mode: u16) -> TailEdit<'a> {
         if uid == ROOT_UID {
             TailEdit::Keep
         } else {
             TailEdit::SetMeta {
                 path,
                 owner: uid,
+                gid: self.record.user_primary_gid(uid).unwrap_or(OPERATOR_GID),
                 mode,
+                materialize_groups: false,
             }
         }
     }
@@ -3864,7 +4367,7 @@ impl StoreState {
                 path,
                 second_dir: None,
             },
-            Self::created_tail(uid, path, DEFAULT_DIR_MODE),
+            self.created_tail(uid, path, DEFAULT_DIR_MODE),
         )
     }
 
@@ -3946,7 +4449,7 @@ impl StoreState {
             if existing {
                 TailEdit::Keep
             } else {
-                Self::created_tail(uid, path, DEFAULT_FILE_MODE)
+                self.created_tail(uid, path, DEFAULT_FILE_MODE)
             },
         )
     }
@@ -4015,7 +4518,7 @@ impl StoreState {
             if existing {
                 TailEdit::Keep
             } else {
-                Self::created_tail(uid, path, DEFAULT_FILE_MODE)
+                self.created_tail(uid, path, DEFAULT_FILE_MODE)
             },
         )
     }
@@ -4407,10 +4910,147 @@ impl StoreState {
         )
     }
 
-    /// USR-02: set the mode of an existing path
-    /// (owner/group/other rwx bits; enforcement uses
-    /// owner/other, group bits persist for future
-    /// groups). Operator-only surface; one append.
+    /// USR-05: create a group in one append. The
+    /// name must be free (built-in and personal
+    /// groups included); the gid is monotonic and
+    /// never reused. Returns the record and gid.
+    #[inline(never)]
+    pub fn group_create_record(&self, name: &[u8]) -> Result<(Record, u16), FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        if !group_name_is_valid(name) {
+            return Err(FsError::InvalidName);
+        }
+        if self.record.group_by_name(name).is_some() {
+            return Err(FsError::Exists);
+        }
+        if self.record.group_count() >= MAX_GROUPS {
+            return Err(FsError::Full);
+        }
+        let gid = (0..self.record.group_count())
+            .filter_map(|index| self.record.group_at(index))
+            .map(|group| group.gid)
+            .max()
+            .unwrap_or(OPERATOR_GID)
+            .checked_add(1)
+            .ok_or(FsError::Full)?;
+        let record = self.vfs_table_record(VfsAction::Keep, TailEdit::CreateGroup { gid, name })?;
+        Ok((record, gid))
+    }
+
+    /// USR-05: shared lookup for membership edits:
+    /// (user index, group). Root membership is
+    /// fixed (root bypasses mode bits and its
+    /// primary/member is the root group alone).
+    fn membership_parts(
+        &self,
+        user_name: &[u8],
+        group_name: &[u8],
+    ) -> Result<(usize, GroupInfo), FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        let user = self
+            .record
+            .user_by_name(user_name)
+            .ok_or(FsError::NotFound)?;
+        if user.uid == ROOT_UID {
+            return Err(FsError::PermissionDenied);
+        }
+        let group = self
+            .record
+            .group_by_name(group_name)
+            .ok_or(FsError::NotFound)?;
+        let index = self.record.user_index(user.uid).ok_or(FsError::NotFound)?;
+        Ok((index, group))
+    }
+
+    /// USR-05: add an additional group membership
+    /// in one append (idempotent value).
+    pub fn group_add_record(&self, user_name: &[u8], group_name: &[u8]) -> Result<Record, FsError> {
+        let (user_index, group) = self.membership_parts(user_name, group_name)?;
+        self.vfs_table_record(
+            VfsAction::Keep,
+            TailEdit::AddMember {
+                user_index,
+                gid: group.gid,
+            },
+        )
+    }
+
+    /// USR-05: remove an additional membership in
+    /// one append. Removing the primary group is
+    /// refused; change the primary first.
+    pub fn group_remove_record(
+        &self,
+        user_name: &[u8],
+        group_name: &[u8],
+    ) -> Result<Record, FsError> {
+        let (user_index, group) = self.membership_parts(user_name, group_name)?;
+        if group.primary_mask & (1u8 << user_index) != 0 {
+            return Err(FsError::PermissionDenied);
+        }
+        self.vfs_table_record(
+            VfsAction::Keep,
+            TailEdit::RemoveMember {
+                user_index,
+                gid: group.gid,
+            },
+        )
+    }
+
+    /// USR-05: set a user's primary group (the
+    /// default group for paths it creates) in one
+    /// append, adding membership if needed.
+    pub fn group_primary_record(
+        &self,
+        user_name: &[u8],
+        group_name: &[u8],
+    ) -> Result<Record, FsError> {
+        let (user_index, group) = self.membership_parts(user_name, group_name)?;
+        self.vfs_table_record(
+            VfsAction::Keep,
+            TailEdit::SetPrimary {
+                user_index,
+                gid: group.gid,
+            },
+        )
+    }
+
+    /// USR-05: set the group of an existing path,
+    /// preserving owner and mode, in one append.
+    pub fn chgrp_record(&self, path: &[u8], group_name: &[u8]) -> Result<Record, FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        if path != b"/" && !vfs_path_is_valid(path) {
+            return Err(FsError::InvalidName);
+        }
+        let group = self
+            .record
+            .group_by_name(group_name)
+            .ok_or(FsError::NotFound)?;
+        let (owner, _, mode) = self
+            .record
+            .path_owner_group_mode(path)
+            .ok_or(FsError::NotFound)?;
+        self.vfs_table_record(
+            VfsAction::Keep,
+            TailEdit::SetMeta {
+                path,
+                owner,
+                gid: group.gid,
+                mode,
+                materialize_groups: true,
+            },
+        )
+    }
+
+    /// USR-02/USR-05: set the mode of an existing
+    /// path (owner/group/other rwx bits, all three
+    /// classes enforced), preserving owner and
+    /// group. Operator-only surface; one append.
     pub fn chmod_record(&self, path: &[u8], mode: u16) -> Result<Record, FsError> {
         if !self.writable() {
             return Err(FsError::ReadOnly);
@@ -4421,12 +5061,27 @@ impl StoreState {
         if path != b"/" && !vfs_path_is_valid(path) {
             return Err(FsError::InvalidName);
         }
-        let (owner, _) = self.record.path_owner_mode(path).ok_or(FsError::NotFound)?;
-        self.vfs_table_record(VfsAction::Keep, TailEdit::SetMeta { path, owner, mode })
+        let (owner, gid, _) = self
+            .record
+            .path_owner_group_mode(path)
+            .ok_or(FsError::NotFound)?;
+        self.vfs_table_record(
+            VfsAction::Keep,
+            TailEdit::SetMeta {
+                path,
+                owner,
+                gid,
+                mode,
+                materialize_groups: false,
+            },
+        )
     }
 
-    /// USR-02: set the owner of an existing path to
-    /// an enabled user, preserving its mode.
+    /// USR-02/USR-05: set the owner of an existing
+    /// path to an enabled user, preserving its mode
+    /// and its explicit group; a legacy implicit
+    /// gid follows the new owner's primary group
+    /// (it was never an explicit assignment).
     pub fn chown_record(&self, path: &[u8], owner_name: &[u8]) -> Result<Record, FsError> {
         if !self.writable() {
             return Err(FsError::ReadOnly);
@@ -4441,13 +5096,18 @@ impl StoreState {
         if user.disabled {
             return Err(FsError::PermissionDenied);
         }
-        let (_, mode) = self.record.path_owner_mode(path).ok_or(FsError::NotFound)?;
+        let (_, gid, mode) = self
+            .record
+            .path_owner_group_mode(path)
+            .ok_or(FsError::NotFound)?;
         self.vfs_table_record(
             VfsAction::Keep,
             TailEdit::SetMeta {
                 path,
                 owner: user.uid,
+                gid,
                 mode,
+                materialize_groups: false,
             },
         )
     }
@@ -4514,7 +5174,12 @@ impl StoreState {
                     TailEdit::SetMeta {
                         path,
                         owner: user.uid,
+                        gid: self
+                            .record
+                            .user_primary_gid(user.uid)
+                            .unwrap_or(OPERATOR_GID),
                         mode: DEFAULT_FILE_MODE,
+                        materialize_groups: false,
                     }
                 };
                 self.fs_put_inner(
@@ -4614,7 +5279,7 @@ impl StoreState {
                 name,
                 data,
                 VfsAction::Keep,
-                Self::created_tail(uid, path, DEFAULT_FILE_MODE),
+                self.created_tail(uid, path, DEFAULT_FILE_MODE),
             )
         }
     }
@@ -4748,7 +5413,7 @@ impl StoreState {
                 total_len,
                 start_slot,
                 VfsAction::Keep,
-                Self::created_tail(uid, path, DEFAULT_FILE_MODE),
+                self.created_tail(uid, path, DEFAULT_FILE_MODE),
             )
         }
     }
@@ -6619,5 +7284,217 @@ mod tests {
         let crc = sector_crc(&forged);
         forged[CRC_OFFSET..CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
         assert_eq!(decode_sector(&forged).0, SlotClass::Corrupt);
+    }
+    #[test]
+    fn usr05_groups_membership_group_bits_torn_and_legacy() {
+        // Legacy form: built-in/personal groups are
+        // synthesized from the user table, no v10
+        // table is materialized by user creation.
+        let mut slots = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        let mut state = StoreState::mount(&scan_slots(&slots));
+        let boot = state.boot_record_with_identity(13).unwrap();
+        slots[state.next_slot] = encode_record(&boot);
+        state.commit_append(boot);
+        for name in [&b"alice"[..], b"bob", b"carol"] {
+            let (rec, _) = state.user_create_record(name, None).unwrap();
+            slots[state.next_slot] = encode_record(&rec);
+            state.commit_append(rec);
+        }
+        assert!(!state.record.has_group_table());
+        assert_eq!(state.record.group_count(), 5);
+        assert_eq!(state.record.user_primary_gid(2), Some(2));
+        assert!(state.record.user_is_member(2, 2));
+        assert!(!state.record.user_is_member(3, 2));
+        // Alice creates a file: default group is her
+        // primary (alice gid 2), mode 644.
+        let rec = state
+            .write_as_record(b"alice", b"/home/alice/team-note", b"shared")
+            .unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        assert_eq!(
+            state.record.path_owner_group_mode(b"/home/alice/team-note"),
+            Some((2, 2, DEFAULT_FILE_MODE))
+        );
+        // Group bits alone decide for a member:
+        // chmod 640 denies bob (other) before he is
+        // a member, allows him as additional member,
+        // and owner precedence still denies alice
+        // write at 440 despite group write absent.
+        let rec = state.chmod_record(b"/home/alice/team-note", 0o640).unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        assert_eq!(
+            state
+                .record
+                .access_check(b"bob", b"/home/alice/team-note", false),
+            Ok(false)
+        );
+        let (rec, team_gid) = state.group_create_record(b"team").unwrap();
+        assert_eq!(team_gid, 5);
+        slots[state.next_slot] = encode_record(&rec);
+        assert_eq!(
+            u32::from_le_bytes(slots[state.next_slot][8..12].try_into().unwrap()),
+            RECORD_VERSION_V10
+        );
+        state.commit_append(rec);
+        assert!(state.record.has_group_table());
+        // Refusals append nothing.
+        let seq = state.record.seq;
+        assert_eq!(state.group_create_record(b"team"), Err(FsError::Exists));
+        assert_eq!(state.group_create_record(b"Bad"), Err(FsError::InvalidName));
+        assert_eq!(
+            state.group_add_record(b"ghost", b"team"),
+            Err(FsError::NotFound)
+        );
+        assert_eq!(
+            state.group_add_record(b"bob", b"ghost"),
+            Err(FsError::NotFound)
+        );
+        assert_eq!(
+            state.group_add_record(b"root", b"team"),
+            Err(FsError::PermissionDenied)
+        );
+        assert_eq!(
+            state.group_remove_record(b"alice", b"alice"),
+            Err(FsError::PermissionDenied)
+        );
+        assert_eq!(state.record.seq, seq);
+        // chgrp to team + add bob: bob reads via
+        // group bits, carol (other) does not, and
+        // group write follows chmod 660.
+        let rec = state
+            .chgrp_record(b"/home/alice/team-note", b"team")
+            .unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        assert_eq!(
+            state.record.path_owner_group_mode(b"/home/alice/team-note"),
+            Some((2, team_gid, 0o640))
+        );
+        let rec = state.group_add_record(b"bob", b"team").unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        assert_eq!(
+            state
+                .record
+                .access_check(b"bob", b"/home/alice/team-note", false),
+            Ok(true)
+        );
+        assert_eq!(
+            state
+                .record
+                .access_check(b"bob", b"/home/alice/team-note", true),
+            Ok(false)
+        );
+        assert_eq!(
+            state
+                .record
+                .access_check(b"carol", b"/home/alice/team-note", false),
+            Ok(false)
+        );
+        let rec = state.chmod_record(b"/home/alice/team-note", 0o660).unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        assert_eq!(
+            state
+                .record
+                .access_check(b"bob", b"/home/alice/team-note", true),
+            Ok(true)
+        );
+        // Primary change: bob's new files default to
+        // team; removing his additional membership
+        // is refused while team is primary.
+        let rec = state.group_primary_record(b"bob", b"team").unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        assert_eq!(state.record.user_primary_gid(3), Some(team_gid));
+        assert_eq!(
+            state.group_remove_record(b"bob", b"team"),
+            Err(FsError::PermissionDenied)
+        );
+        let rec = state
+            .write_as_record(b"bob", b"/home/bob/bnote", b"bob-data")
+            .unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        assert_eq!(
+            state.record.path_owner_group_mode(b"/home/bob/bnote"),
+            Some((3, team_gid, DEFAULT_FILE_MODE))
+        );
+        // Ancestor group execute: alice home 710 with
+        // group team lets bob traverse to the note;
+        // 700 denies traversal despite file group rw.
+        let rec = state.chgrp_record(b"/home/alice", b"team").unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        let rec = state.chmod_record(b"/home/alice", 0o710).unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        assert_eq!(
+            state
+                .record
+                .access_check(b"bob", b"/home/alice/team-note", false),
+            Ok(true)
+        );
+        let rec = state.chmod_record(b"/home/alice", 0o700).unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        assert_eq!(
+            state
+                .record
+                .access_check(b"bob", b"/home/alice/team-note", false),
+            Ok(false)
+        );
+        let rec = state.chmod_record(b"/home/alice", 0o755).unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        // Reboot: groups, membership, primary and
+        // gid/mode persist.
+        let mounted = StoreState::mount(&scan_slots(&slots));
+        assert_eq!(mounted.record.group_count(), 6);
+        assert!(mounted.record.user_is_member(3, team_gid));
+        assert_eq!(mounted.record.user_primary_gid(3), Some(team_gid));
+        assert_eq!(
+            mounted
+                .record
+                .path_owner_group_mode(b"/home/alice/team-note"),
+            Some((2, team_gid, 0o660))
+        );
+        // Torn newest membership edit: last-good
+        // membership serves (carol not yet added).
+        let rec = mounted.group_add_record(b"carol", b"team").unwrap();
+        let mut torn = slots;
+        torn[mounted.next_slot] = encode_record(&rec);
+        torn[mounted.next_slot][260] ^= 0xff;
+        let recovered = StoreState::mount(&scan_slots(&torn));
+        assert!(!recovered.record.user_is_member(4, team_gid));
+        assert!(recovered.record.user_is_member(3, team_gid));
+        // Forged primary mask with repaired CRC
+        // (two primaries for alice) is corrupt.
+        let mut forged = encode_record(&mounted.record);
+        let group_at = OBJECTS_OFFSET + mounted.record.group_table_offset().unwrap();
+        // Team is the last entry; walk to it and set
+        // alice's primary bit there too.
+        let mut cursor = group_at + 2;
+        for _ in 0..mounted.record.group_count() - 1 {
+            cursor += 5 + usize::from(forged[cursor + 4]);
+        }
+        forged[cursor + 2] |= 1 << 2;
+        forged[cursor + 3] |= 1 << 2;
+        let crc = sector_crc(&forged);
+        forged[CRC_OFFSET..CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(decode_sector(&forged).0, SlotClass::Corrupt);
+        // Group cap: two more shared groups fill the
+        // table (5 personal/builtin + team + 2 = 8).
+        let mut state = mounted;
+        for name in [&b"ops"[..], b"dev"] {
+            let (rec, _) = state.group_create_record(name).unwrap();
+            state.commit_append(rec);
+        }
+        assert_eq!(state.record.group_count(), MAX_GROUPS);
+        assert_eq!(state.group_create_record(b"extra"), Err(FsError::Full));
+        let sector = encode_record(&state.record);
+        assert_eq!(decode_sector(&sector).0, SlotClass::Valid);
     }
 }

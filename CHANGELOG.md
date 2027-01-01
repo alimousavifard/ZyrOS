@@ -12,6 +12,22 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- Groups and group permissions (USR-05, ADR-161):
+  record v10 group table (at most 8 groups,
+  member/primary masks, synthesized personal
+  groups on legacy records, materialized by
+  explicit group ops/`chgrp`), owner/group/other
+  mode-bit enforcement in kernel and shell,
+  default primary gid on create, ABI v0.30
+  `STORE_USERS` subops 13-20, operator
+  `group ...`/`fs chgrp` and shell
+  `groups`/`chmod`/`chgrp` (codes 81-85), stat
+  reports `uid= gid= mode=`. Init frame claim
+  25 -> 27. Guest proof
+  `scripts/test_groups_guest.py` passes locally;
+  STATUS candidate until exact-commit CI and
+  the manual workflow package.
+
 - Persistent system log (LOG-01, ADR-160):
   record v9 log ring (at most 6 entries, seq,
   boot counter, level, source, sanitized

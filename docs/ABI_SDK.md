@@ -1,10 +1,13 @@
 # ZyrOS ABI & SDK (AD-09)
 
-The user/kernel contract is **frozen at ABI v0.29**
+The user/kernel contract is **frozen at ABI v0.30**
 (ADR-107, appended by ADR-112, ADR-113, ADR-115,
 ADR-116, ADR-118, ADR-119, ADR-120, ADR-122, ADR-124,
 ADR-140, ADR-150, ADR-152, ADR-154, ADR-155,
-ADR-157, ADR-158, ADR-159 and ADR-160). LOG-01
+ADR-157, ADR-158, ADR-159, ADR-160 and ADR-161).
+USR-05 appends no syscall number: it adds
+`STORE_USERS` subops 13-20 (groups and group
+permissions). LOG-01
 appends no syscall number: it adds the
 `STORE_LOG` (14) op to `store` (persistent
 system log, init-only). SVC-02 appends
@@ -55,7 +58,7 @@ Rust init (`userspace/init`) runs entirely on the SDK. The single source of trut
 every ring-3 program compile against the same
 constants, so the two sides cannot drift. The
 `zyros-abi` package version tracks the ABI minor
-(`0.29.0` for ABI v0.29, ADR-126); every append
+(`0.30.0` for ABI v0.30, ADR-126); every append
 bumps the package version and this document
 together.
 
@@ -66,8 +69,8 @@ Four distinct numbers; do not conflate them:
 | Number | Value | Source of truth |
 |---|---|---|
 | Kernel package | `0.4.1` | root `Cargo.toml` |
-| ABI protocol | v0.29 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
-| `zyros-abi` package | `0.29.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
+| ABI protocol | v0.30 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
+| `zyros-abi` package | `0.30.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
 | Entry ABI | v1 | `ENTRY_ABI_VERSION` in `crates/zyros-abi/src/numbers.rs` |
 
 ## Compatibility rules
@@ -315,6 +318,31 @@ Init-only; append is one v9 record flushed
 before returning. SDK wrapper `sdk::store_log`.
 Shell `log [tail <n>] [info|warn|error]` is
 operator code 80, root/operator sessions only.
+
+USR-05 groups (ABI v0.30, ADR-161): `STORE_USERS`
+subops 13 group-create (arg group name, returns
+gid), 14 group-list (payload offset byte; output
+`[returned_count u8]` then whole
+`gid:name:members:primary` entries, uids
+comma-joined or `-`), 15 group-add / 16
+group-remove / 17 group-primary (arg user name,
+payload group name; removing a primary group is
+`-EACCES`, root membership is fixed), 18 chgrp
+(arg path, payload group name), 19 meta-group
+(`uid:gid:mode`; subop 9 `uid:mode` unchanged),
+20 groups-of (arg user name;
+`primary_gid:additional_csv_or_-`). At most 8
+groups including built-in root/operator; legacy
+records synthesize a personal group per user
+(gid == uid) until an explicit group op or chgrp
+materializes record v10. Access is
+owner/group/other precedence; new non-root paths
+default to the caller's primary gid.
+Administration (13, 15-18) is init/root-only;
+14/19/20 serve last-good. Operator surface:
+`group list|create|add|remove|primary`,
+`fs chgrp` (codes 81-82); shell `groups`,
+`chmod`, `chgrp` (codes 83-85).
 
 ## SDK
 

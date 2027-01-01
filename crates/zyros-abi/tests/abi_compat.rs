@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! AD-09 (ADR-107) ABI compatibility gate: the frozen
-//! v0.29 contract (LOG-01 append: STORE_LOG;
+//! v0.30 contract (USR-05 append: STORE_USERS group
+//! subops; LOG-01 append: STORE_LOG;
 //! SVC-02 append: STORE_UNITS;
 //! USR-04 append: STORE_USERS
 //! passwd/auth/secret-next subops; USR-03 append: getuid/setuid/
@@ -25,7 +26,7 @@ use zyros_abi::*;
 
 #[test]
 fn frozen_v028_syscall_table() {
-    assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 29));
+    assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 30));
     assert_eq!(SYSCALL_VECTOR, 0x80);
     let table = [
         ("exit", SYS_EXIT, 0),
@@ -105,6 +106,19 @@ fn frozen_v019_errno_and_constants() {
     assert_eq!(
         (USER_OP_PASSWD, USER_OP_AUTH, USER_OP_SECRET_NEXT),
         (10, 11, 12)
+    );
+    assert_eq!(
+        (
+            USER_OP_GROUP_CREATE,
+            USER_OP_GROUP_LIST,
+            USER_OP_GROUP_ADD,
+            USER_OP_GROUP_REMOVE,
+            USER_OP_GROUP_PRIMARY,
+            USER_OP_CHGRP,
+            USER_OP_META_GROUP,
+            USER_OP_GROUPS_OF
+        ),
+        (13, 14, 15, 16, 17, 18, 19, 20)
     );
     assert_eq!(EACCES, 13);
     assert_eq!((EEXIST, ENOTDIR, EISDIR, ENOTEMPTY), (17, 20, 21, 39));
