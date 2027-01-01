@@ -22,7 +22,7 @@ accepted only after exact-commit CI passes; see
   shutdown invariant accepts session stores. All
   STO-02..STO-19 proofs plus PCI/panel/UEFI/keyboard
   pass locally; CI wiring is prepared as an
-  owner-applied patch (`docs/CI_WORKFLOW_BUNDLE.patch`)
+  owner-applied patch (`docs/CI_WORKFLOW_BUNDLE.diff`)
   and STATUS records remain candidate until it lands.
   Clippy baseline regenerated 286 -> 295 for the
   STO-11..19 dead_code surface.

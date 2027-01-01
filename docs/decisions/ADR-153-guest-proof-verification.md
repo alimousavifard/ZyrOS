@@ -57,7 +57,7 @@ environmental:
   PCI inventory, boot panel, UEFI disk boot
   (`scripts/check-uefi.sh`, 256M/512M), PS/2 keyboard.
 - The complete workflow wiring is prepared as an exact
-  patch (`docs/CI_WORKFLOW_BUNDLE.patch`, applies clean
+  patch (`docs/CI_WORKFLOW_BUNDLE.diff`, applies clean
   to current `main`, YAML validated, 176 steps) for the
   owner to apply with their own access: 60-minute job
   timeout, `dosfstools`/`gdisk`/`mtools`/`ovmf` host

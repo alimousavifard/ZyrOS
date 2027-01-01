@@ -6,7 +6,7 @@ the storage/hardware guest proofs and the kernel Clippy
 ratchet is prepared as an exact patch the repository
 owner applies with their own access:
 
-- Patch: `docs/CI_WORKFLOW_BUNDLE.patch`
+- Patch: `docs/CI_WORKFLOW_BUNDLE.diff`
 - Target: `.github/workflows/ci.yml` on current `main`
 - Verified locally: `git apply --check` passes and the
   resulting YAML parses (176 steps in `build-and-boot`).
@@ -15,7 +15,7 @@ owner applies with their own access:
 
 ```sh
 git checkout main && git pull
-git apply docs/CI_WORKFLOW_BUNDLE.patch
+git apply docs/CI_WORKFLOW_BUNDLE.diff
 git add .github/workflows/ci.yml
 git commit -s -m "ci: wire storage guest proofs and clippy ratchet (STO-20)"
 git push

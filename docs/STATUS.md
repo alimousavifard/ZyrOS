@@ -13,7 +13,7 @@ NVMe queue bases were not page-aligned (`CSTS.CFS`),
 format-boot records carried `boot_count=0` and vanished
 on reboot, and the shutdown invariant rejected session
 stores. The CI wiring for all proofs plus the Clippy
-ratchet is prepared as `docs/CI_WORKFLOW_BUNDLE.patch`
+ratchet is prepared as `docs/CI_WORKFLOW_BUNDLE.diff`
 for the owner to apply (ADR-133); records stay candidate
 until the first green exact-commit run on `main`.
 
