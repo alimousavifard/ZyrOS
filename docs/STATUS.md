@@ -1,3 +1,35 @@
+## IPC uid authority (IPC-01, ADR-162, candidate)
+
+Every directed channel carries owner uid, group
+gid and a 9-bit mode in the kernel; a grant alone
+is never enough (send = write bit, recv = read
+bit, delegation = execute bit, owner/group/other
+precedence, root bypasses, unknown/disabled uid
+denied, membership from the persistent group
+table, never from arguments or payload). Fixed
+endpoints: console-out root/root 622, console-in
+root/root 622, channel 3 root/root 660; channel 2
+is established by its first receiver claim
+(owner = claimant uid, gid = claimant primary
+gid, mode 770) and later claims never move the
+owner. Policy is runtime state, re-established
+after reboot from persisted users/groups. Sender
+uid/gid are kernel-stamped on every message.
+ABI v0.31 `ipc_policy` (24: set owner/root-only,
+get, delegate send-copy/recv-transfer with
+execute-bit and target-class checks, audit-drain
+init/root-only); mode denial is `-EACCES`, grant
+denial stays `-EPERM`. Denials enter a bounded
+4-entry kernel audit ring plus `[RT-IPC-DENY]`
+serial records; init drains the ring after
+`spawn-as` into the persistent log as warn/perm
+`ipc_deny_<uid>`. Init geometry and demo IPC
+counters unchanged. Acceptance after exact-commit
+CI; guest proof `scripts/test_ipc_guest.py` passes
+locally (owner/group/other, delegation, audit
+log, reboot) and its CI wiring rides the pending
+manual workflow package.
+
 ## Groups and group permissions (USR-05, ADR-161, candidate)
 
 Persistent groups (at most 8 including built-in

@@ -158,6 +158,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [159](ADR-159-service-units.md) | Persisted service units: v8 unit table, STORE_UNITS, shell service commands, init-inline supervision, autostart | Candidate |
 | [160](ADR-160-system-log.md) | Persistent system log: v9 log ring, STORE_LOG, shell log command, boot/login/service/perm/install events | Candidate |
 | [161](ADR-161-groups-group-permissions.md) | Groups and group permissions: v10 group table, primary/additional membership, group mode bits, shell/operator group commands | Candidate |
+| [162](ADR-162-ipc-uid-authority.md) | IPC uid authority: endpoint owner/gid/mode over grants, delegation execute bit, kernel-stamped sender, audit drain to system log, ABI v0.31 | Candidate |
 | [142](ADR-142-store-identity.md) | Provision the store identity from the install-plan identity; idempotent reuse, mismatch/duplicate fail closed | Candidate |
 | [141](ADR-141-data-store-mount.md) | Mount the named-object store on the formatted data partition; checked slot-to-LBA region, slot erase inside the format journal | Candidate |
 | [140](ADR-140-install-format.md) | Consent-gated journaled data-partition format inside the partitioned mount; exact consent line, two header sectors, power-loss classification, ABI v0.21 | Candidate |

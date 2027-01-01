@@ -12,6 +12,20 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- IPC uid authority (IPC-01, ADR-162): channel
+  endpoints carry owner uid/gid/mode in the kernel
+  (send = write, recv = read, delegation = execute,
+  owner/group/other precedence over the grant
+  model; console-out/in 622, channel 3 660,
+  channel 2 established by first receiver
+  claim at 770), kernel-stamped sender uid/gid,
+  ABI v0.31 `ipc_policy` (set/get/delegate/
+  audit-drain), denials audited to the persistent
+  log as `ipc_deny_<uid>`. Guest proof
+  `scripts/test_ipc_guest.py` passes locally;
+  STATUS candidate until exact-commit CI and the
+  manual workflow package.
+
 - Groups and group permissions (USR-05, ADR-161):
   record v10 group table (at most 8 groups,
   member/primary masks, synthesized personal

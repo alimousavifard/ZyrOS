@@ -71,6 +71,40 @@ fn caller_enabled(context: &UnifiedContext, uid: u16) -> bool {
         .is_some_and(|user| !user.disabled)
 }
 
+/// IPC-01: kernel-known identity of `pid` for
+/// `channel`: descriptor uid, primary gid, and
+/// membership in the endpoint gid from the
+/// persistent group table. `None` when the uid is
+/// unknown or disabled (fail closed).
+fn ipc_caller(context: &UnifiedContext, pid: u64, channel: u64) -> Option<IpcCaller> {
+    let uid = context.spawn.uid_of(pid)?;
+    if !caller_enabled(context, uid) {
+        return None;
+    }
+    let gid = context.store.record.user_primary_gid(uid).unwrap_or(uid);
+    let member = context
+        .ipc
+        .policy(channel)
+        .is_some_and(|policy| context.store.record.user_is_member(uid, policy.gid));
+    Some(IpcCaller::new(uid, gid, member))
+}
+
+fn log_ipc_deny(op: &str, pid: u64, uid: u16, gid: u16, channel: u64) {
+    serial::write_str("[RT-IPC-DENY] op=");
+    serial::write_str(op);
+    serial::write_str(" pid=");
+    serial::write_dec_u64(pid);
+    serial::write_str(" uid=");
+    serial::write_dec_u64(u64::from(uid));
+    serial::write_str(" gid=");
+    serial::write_dec_u64(u64::from(gid));
+    serial::write_str(" chan=");
+    serial::write_dec_u64(channel);
+    serial::write_str(" result=refused class=access errno=");
+    serial::write_dec_u64(EACCES as u64);
+    serial::write_str("\r\n");
+}
+
 /// USR-03: caller-uid read decision for a flat
 /// object name, resolved to its real VFS path (a
 /// same-basename file in a directory keeps that
@@ -1528,15 +1562,37 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     // is quota-charged and recorded; the
                     // init-write record stays whole-line.
                     let mut result = Ok(());
+                    let caller = ipc_caller(context, pid, CHAN_CONSOLE_OUT);
                     for chunk in bytes.chunks(IPC_MSG_BYTES) {
-                        match context.ipc.console_write(
-                            pid,
-                            quota_key(context, pid, slot),
-                            grants,
-                            chunk,
-                        ) {
+                        let write_result = match caller {
+                            Some(caller) => context.ipc.console_write(
+                                pid,
+                                caller,
+                                quota_key(context, pid, slot),
+                                grants,
+                                chunk,
+                            ),
+                            None => {
+                                let uid = context.spawn.uid_of(pid).unwrap_or(u16::MAX);
+                                context.ipc.note_external_deny(
+                                    uid,
+                                    CHAN_CONSOLE_OUT,
+                                    IPC_AUDIT_WRITE,
+                                );
+                                Err(IpcError::Access)
+                            }
+                        };
+                        match write_result {
                             Ok(wake) => {
-                                record_ipc_send(pid, CHAN_CONSOLE_OUT, chunk, "write");
+                                let caller = caller.unwrap_or(IpcCaller::ROOT);
+                                record_ipc_send(
+                                    pid,
+                                    CHAN_CONSOLE_OUT,
+                                    chunk,
+                                    "write",
+                                    caller.uid,
+                                    caller.gid,
+                                );
                                 frame.rax = len;
                                 context.user_frames[slot] = frame;
                                 deliver_woken(context, CHAN_CONSOLE_OUT, wake);
@@ -1565,6 +1621,15 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                             frame.rax = (-EPIPE) as u64;
                         }
                         Err(IpcError::Perm) => frame.rax = (-EPERM) as u64,
+                        Err(IpcError::Access) => {
+                            let caller = caller.unwrap_or(IpcCaller::new(
+                                context.spawn.uid_of(pid).unwrap_or(u16::MAX),
+                                0,
+                                false,
+                            ));
+                            log_ipc_deny("write", pid, caller.uid, caller.gid, CHAN_CONSOLE_OUT);
+                            frame.rax = (-EACCES) as u64;
+                        }
                         Err(IpcError::Again) => frame.rax = (-EAGAIN) as u64,
                         Err(_) => {
                             context.write_einval += 1;
@@ -1870,9 +1935,14 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             let len = frame.rdx;
             let grants = context.spawn.grants_of(pid);
             if channel >= 4 || len == 0 || len > IPC_MSG_BYTES as u64 {
-                let _ = context
-                    .ipc
-                    .send(pid, quota_key(context, pid, slot), grants, channel, b"");
+                let _ = context.ipc.send(
+                    pid,
+                    IpcCaller::ROOT,
+                    quota_key(context, pid, slot),
+                    grants,
+                    channel,
+                    b"",
+                );
                 frame.rax = (-EINVAL) as u64;
             } else if let Some(buffer) = copyin128(context, root, frame.rsi, len) {
                 if channel == CHAN_CONSOLE_IN && agent_ack_consume(pid, buffer[0]) {
@@ -1926,16 +1996,34 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     .service_of_pid(pid)
                     .and_then(Supervisor::def)
                     .map_or(u64::MAX, |def| def.ipc_quota);
-                match context.ipc.send_with_quota(
-                    pid,
-                    quota_key(context, pid, slot),
-                    grants,
-                    channel,
-                    &buffer[..len as usize],
-                    ipc_quota,
-                ) {
+                let caller = ipc_caller(context, pid, channel);
+                let send_result = match caller {
+                    Some(caller) => context.ipc.send_with_quota(
+                        pid,
+                        caller,
+                        quota_key(context, pid, slot),
+                        grants,
+                        channel,
+                        &buffer[..len as usize],
+                        ipc_quota,
+                    ),
+                    None => {
+                        let uid = context.spawn.uid_of(pid).unwrap_or(u16::MAX);
+                        context.ipc.note_external_deny(uid, channel, IPC_AUDIT_SEND);
+                        Err(IpcError::Access)
+                    }
+                };
+                match send_result {
                     Ok(wake) => {
-                        record_ipc_send(pid, channel, &buffer[..len as usize], "send");
+                        let caller = caller.unwrap_or(IpcCaller::ROOT);
+                        record_ipc_send(
+                            pid,
+                            channel,
+                            &buffer[..len as usize],
+                            "send",
+                            caller.uid,
+                            caller.gid,
+                        );
                         if channel == CHAN_CONSOLE_IN && buffer[0] == 0xb0 {
                             record_svc_heartbeat(context, pid);
                         }
@@ -1945,6 +2033,15 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                         frame = context.user_frames[slot];
                     }
                     Err(IpcError::Perm) => frame.rax = (-EPERM) as u64,
+                    Err(IpcError::Access) => {
+                        let caller = caller.unwrap_or(IpcCaller::new(
+                            context.spawn.uid_of(pid).unwrap_or(u16::MAX),
+                            0,
+                            false,
+                        ));
+                        log_ipc_deny("send", pid, caller.uid, caller.gid, channel);
+                        frame.rax = (-EACCES) as u64;
+                    }
                     Err(IpcError::Again) => frame.rax = (-EAGAIN) as u64,
                     Err(IpcError::Pipe) => frame.rax = (-EPIPE) as u64,
                     Err(_) => frame.rax = (-EINVAL) as u64,
@@ -1967,7 +2064,16 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 frame.rax = (-EFAULT) as u64;
                 resume(context, id, slot, frame);
             } else {
-                match context.ipc.recv(pid, grants, channel) {
+                let caller = ipc_caller(context, pid, channel);
+                let recv_result = match caller {
+                    Some(caller) => context.ipc.recv(pid, caller, grants, channel),
+                    None => {
+                        let uid = context.spawn.uid_of(pid).unwrap_or(u16::MAX);
+                        context.ipc.note_external_deny(uid, channel, IPC_AUDIT_RECV);
+                        Err(IpcError::Access)
+                    }
+                };
+                match recv_result {
                     Ok(message) => {
                         copyout(context, root, frame.rsi, &message.bytes[..message.len]);
                         record_ipc_recv(
@@ -1975,6 +2081,8 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                             channel,
                             message.sender,
                             &message.bytes[..message.len],
+                            message.sender_uid,
+                            message.sender_gid,
                         );
                         if pid == 1 && channel == CHAN_CONSOLE_IN && !context.ack_received {
                             context.ack_received = true;
@@ -1999,6 +2107,16 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                         frame.rax = (-EPERM) as u64;
                         resume(context, id, slot, frame);
                     }
+                    Err(IpcError::Access) => {
+                        let caller = caller.unwrap_or(IpcCaller::new(
+                            context.spawn.uid_of(pid).unwrap_or(u16::MAX),
+                            0,
+                            false,
+                        ));
+                        log_ipc_deny("recv", pid, caller.uid, caller.gid, channel);
+                        frame.rax = (-EACCES) as u64;
+                        resume(context, id, slot, frame);
+                    }
                     Err(_) => {
                         context.ipc_recv_einval += 1;
                         frame.rax = (-EINVAL) as u64;
@@ -2006,6 +2124,166 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     }
                 }
             }
+        }
+        SYS_IPC_POLICY if context.production => {
+            // IPC-01 (ADR-162): endpoint policy,
+            // delegation and audit drain. Identity is
+            // always the descriptor uid + persistent
+            // group membership, never an argument.
+            let op = frame.rdi;
+            let channel = frame.rsi;
+            let arg = frame.rdx;
+            let caller = if channel < 4 {
+                ipc_caller(context, pid, channel)
+            } else {
+                None
+            };
+            let (result, class): (Result<u64, i64>, &str) = if op == IPC_POLICY_AUDIT_DRAIN {
+                if pid != 1 || context.spawn.uid_of(pid) != Some(0) {
+                    (Err(EPERM), "perm")
+                } else {
+                    let packed = context
+                        .ipc
+                        .audit_drain()
+                        .map_or(0, |(uid, chan, audit_op)| {
+                            u64::from(uid) | (u64::from(chan) << 16) | (u64::from(audit_op) << 24)
+                        });
+                    (Ok(packed), "")
+                }
+            } else if channel >= 4 || op > IPC_POLICY_DELEGATE {
+                (Err(EINVAL), "invalid")
+            } else if let Some(caller) = caller {
+                match op {
+                    IPC_POLICY_SET => {
+                        let owner = (arg & 0xffff) as u16;
+                        let gid = ((arg >> 16) & 0xffff) as u16;
+                        let mode = ((arg >> 32) & 0xffff) as u16;
+                        if arg >> 48 != 0 || mode > 0o777 {
+                            (Err(EINVAL), "invalid")
+                        } else if !caller_enabled(context, owner)
+                            || context.store.record.group_by_gid(gid).is_none()
+                        {
+                            (Err(ENOENT), "missing")
+                        } else {
+                            match context.ipc.set_policy(
+                                caller,
+                                channel,
+                                IpcPolicy::new(owner, gid, mode),
+                            ) {
+                                Ok(()) => (Ok(0), ""),
+                                Err(IpcError::Access) => (Err(EACCES), "access"),
+                                Err(_) => (Err(EINVAL), "invalid"),
+                            }
+                        }
+                    }
+                    IPC_POLICY_GET => {
+                        let policy = context.ipc.policy(channel).unwrap();
+                        let grants = context.spawn.grants_of(pid);
+                        let held = grants
+                            & (crate::process::grant_send(channel)
+                                | crate::process::grant_recv(channel))
+                            != 0;
+                        if caller.uid == 0 || caller.uid == policy.owner || held {
+                            (Ok(policy.pack()), "")
+                        } else {
+                            context
+                                .ipc
+                                .note_external_deny(caller.uid, channel, IPC_AUDIT_GET);
+                            (Err(EACCES), "access")
+                        }
+                    }
+                    _ => {
+                        // Delegate: arg target pid | kind<<32.
+                        let target_pid = arg & 0xffff_ffff;
+                        let kind = arg >> 32;
+                        if kind > 1 || target_pid == 0 {
+                            (Err(EINVAL), "invalid")
+                        } else if context.spawn.entry(target_pid).is_none() {
+                            (Err(ESRCH), "missing")
+                        } else {
+                            match ipc_caller(context, target_pid, channel) {
+                                None => (Err(EACCES), "access"),
+                                Some(target) => {
+                                    let grants = context.spawn.grants_of(pid);
+                                    match context.ipc.delegate(
+                                        caller,
+                                        grants,
+                                        target,
+                                        target_pid,
+                                        channel,
+                                        kind == 1,
+                                    ) {
+                                        Ok(grant) => {
+                                            if !context.spawn.grant_to(target_pid, grant) {
+                                                fail("state", target_pid);
+                                            }
+                                            if kind == 1 && target_pid != pid {
+                                                context.spawn.revoke_from(pid, grant);
+                                            }
+                                            (Ok(0), "")
+                                        }
+                                        Err(IpcError::Perm) => (Err(EPERM), "perm"),
+                                        Err(IpcError::Access) => (Err(EACCES), "access"),
+                                        Err(IpcError::Pipe) => (Err(EPIPE), "pipe"),
+                                        Err(_) => (Err(EINVAL), "invalid"),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                let uid = context.spawn.uid_of(pid).unwrap_or(u16::MAX);
+                context.ipc.note_external_deny(uid, channel, IPC_AUDIT_SET);
+                (Err(EACCES), "access")
+            };
+            serial::write_str("[RT-IPC-POLICY] op=");
+            serial::write_str(match op {
+                IPC_POLICY_SET => "set",
+                IPC_POLICY_GET => "get",
+                IPC_POLICY_DELEGATE => "delegate",
+                IPC_POLICY_AUDIT_DRAIN => "audit-drain",
+                _ => "policy",
+            });
+            serial::write_str(" pid=");
+            serial::write_dec_u64(pid);
+            serial::write_str(" chan=");
+            serial::write_dec_u64(channel);
+            match result {
+                Ok(value) => {
+                    serial::write_str(" result=ok value=");
+                    serial::write_dec_u64(value);
+                    serial::write_str("\r\n");
+                    frame.rax = value;
+                }
+                Err(errno) => {
+                    serial::write_str(" result=refused class=");
+                    serial::write_str(class);
+                    serial::write_str(" errno=");
+                    serial::write_dec_u64(errno as u64);
+                    serial::write_str("\r\n");
+                    if errno == EACCES {
+                        let caller = caller.unwrap_or(IpcCaller::new(
+                            context.spawn.uid_of(pid).unwrap_or(u16::MAX),
+                            0,
+                            false,
+                        ));
+                        log_ipc_deny(
+                            match op {
+                                IPC_POLICY_SET => "set",
+                                IPC_POLICY_GET => "get",
+                                _ => "delegate",
+                            },
+                            pid,
+                            caller.uid,
+                            caller.gid,
+                            channel,
+                        );
+                    }
+                    frame.rax = (-errno) as u64;
+                }
+            }
+            resume(context, id, slot, frame);
         }
         SYS_SVC_STATUS if context.production => {
             // NV-05 status data source: init only, packed

@@ -36,7 +36,7 @@ fn send_echo_batch(context: &mut UnifiedContext, batch: ([u8; IPC_MSG_BYTES], us
             return;
         }
     };
-    record_ipc_send(0, CHAN_CONSOLE_OUT, &bytes[..len], "input");
+    record_ipc_send(0, CHAN_CONSOLE_OUT, &bytes[..len], "input", 0, 0);
     deliver_woken(context, CHAN_CONSOLE_OUT, wake);
 }
 
@@ -223,7 +223,7 @@ pub(super) fn poll_console_input(context: &mut UnifiedContext) {
                                 return;
                             }
                         };
-                        record_ipc_send(0, CHAN_CONSOLE_IN, &line_bytes[..line_len], "input");
+                        record_ipc_send(0, CHAN_CONSOLE_IN, &line_bytes[..line_len], "input", 0, 0);
                         deliver_woken(context, CHAN_CONSOLE_IN, wake);
                     }
                 } else {

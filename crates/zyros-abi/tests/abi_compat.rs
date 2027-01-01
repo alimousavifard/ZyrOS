@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! AD-09 (ADR-107) ABI compatibility gate: the frozen
-//! v0.30 contract (USR-05 append: STORE_USERS group
+//! v0.31 contract (IPC-01 append: ipc_policy;
+//! USR-05 append: STORE_USERS group
 //! subops; LOG-01 append: STORE_LOG;
 //! SVC-02 append: STORE_UNITS;
 //! USR-04 append: STORE_USERS
@@ -26,7 +27,7 @@ use zyros_abi::*;
 
 #[test]
 fn frozen_v028_syscall_table() {
-    assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 30));
+    assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 31));
     assert_eq!(SYSCALL_VECTOR, 0x80);
     let table = [
         ("exit", SYS_EXIT, 0),
@@ -53,6 +54,7 @@ fn frozen_v028_syscall_table() {
         ("getuid", SYS_GETUID, 21),
         ("setuid", SYS_SETUID, 22),
         ("spawn_as", SYS_SPAWN_AS, 23),
+        ("ipc_policy", SYS_IPC_POLICY, 24),
     ];
     for (name, number, frozen) in table {
         assert_eq!(number, frozen, "syscall {name} renumbered");
