@@ -2830,6 +2830,10 @@ fn release_apic_frames<B: crate::memory::PhysicalFrameBackend>(
 /// is claimed by a separate one-shot owner. The active HHDM is retained as the
 /// sole access path used by this experiment; the original kernel-image alias
 /// is not dereferenced while Buddy tokens own the pages.
+// inline(never): inlining this experiment into the orchestrator merged
+// both frames and pushed the unified profile below the 32 KiB
+// bootstrap-stack headroom gate; separate frames reuse less stack.
+#[inline(never)]
 pub fn run(
     active: &PageTableInspector<'_>,
     direct_map: &DirectMapView,

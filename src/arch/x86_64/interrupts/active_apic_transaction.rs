@@ -237,6 +237,7 @@ pub(super) mod unified;
 ))]
 pub(super) mod userpreempt;
 
+use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use crate::arch::x86_64::{
@@ -264,6 +265,42 @@ const PAGE_BYTES: u64 = 4096;
 const APIC_GUARD_PAGE_COUNT: usize = 2;
 const MAX_APIC_TLB_PLAN_COUNT: usize = MAX_APIC_MMIO_PAGES + APIC_GUARD_PAGE_COUNT;
 type WindowPlans = [Option<TlbInvalidationPlan>; MAX_APIC_TLB_PLAN_COUNT];
+
+/// Pre/post TLB plan pair for the retained-subtree revalidation.
+///
+/// The pair used to live in `revalidate_retained_subtree`'s stack frame;
+/// together with the nested publication cycle it pushed the unified
+/// profile's bootstrap-stack headroom below the 32 KiB gate
+/// (31,816 bytes observed in CI). The revalidation runs exactly once,
+/// on the BSP with interrupts disabled before AP startup, and is never
+/// re-entered, so a dedicated static workspace keeps the same exclusive
+/// borrow discipline without spending bootstrap stack. Both arrays are
+/// reset to empty before every use, preserving the all-`None`
+/// precondition `build_window_plans` enforces.
+struct RetainedPlanWorkspace {
+    pre: WindowPlans,
+    post: WindowPlans,
+}
+
+struct PlanSyncCell(UnsafeCell<RetainedPlanWorkspace>);
+
+// SAFETY: access is confined to `revalidate_retained_subtree`, which runs
+// once on the BSP at CPL0 with IF clear before any AP is online; no
+// interrupt handler or second caller can alias the workspace.
+unsafe impl Sync for PlanSyncCell {}
+
+static RETAINED_PLAN_WORKSPACE: PlanSyncCell =
+    PlanSyncCell(UnsafeCell::new(RetainedPlanWorkspace {
+        pre: [const { None }; MAX_APIC_TLB_PLAN_COUNT],
+        post: [const { None }; MAX_APIC_TLB_PLAN_COUNT],
+    }));
+
+fn retained_plan_workspace() -> &'static mut RetainedPlanWorkspace {
+    // SAFETY: see the Sync note above; the single caller resets both
+    // arrays before use and never re-enters while holding the borrow.
+    unsafe { &mut *RETAINED_PLAN_WORKSPACE.0.get() }
+}
+
 const PRESENT: u64 = 1 << 0;
 const WRITABLE: u64 = 1 << 1;
 const USER_ACCESSIBLE: u64 = 1 << 2;
@@ -1497,8 +1534,9 @@ impl Recovery {
     }
 }
 
-// Keep the two arrays in the preflight stack frame. Their exclusive
-// borrows and the token guard share a single, private cancellation path.
+// The two plan arrays live in RETAINED_PLAN_WORKSPACE (see its note);
+// their exclusive borrows and the token guard share a single, private
+// cancellation path.
 #[must_use = "abort the unpublished transaction explicitly or stop boot"]
 struct UnpublishedApicTransaction<
     'frames,
@@ -2129,14 +2167,17 @@ pub(crate) fn revalidate_retained_subtree<
     if !retained.frame_tokens_complete() || direct_map.frame_size().bytes() != PAGE_BYTES {
         return Err(ActiveApicTransactionPlanError::OfflineFrameInvalid);
     }
-    let mut pre: WindowPlans = core::array::from_fn(|_| None);
-    let fresh = prepare_active_transaction(
-        candidate,
-        active,
-        direct_map,
-        active_table_storage,
-        &mut pre,
-    )?;
+    // Static workspace, not stack locals: see RetainedPlanWorkspace.
+    // Reset both arrays so a repeated call keeps the all-`None`
+    // precondition the plan builders enforce.
+    let workspace = retained_plan_workspace();
+    for slot in workspace.pre.iter_mut().chain(workspace.post.iter_mut()) {
+        *slot = None;
+    }
+    let pre = &mut workspace.pre;
+    let post = &mut workspace.post;
+    let fresh =
+        prepare_active_transaction(candidate, active, direct_map, active_table_storage, pre)?;
     if fresh.baseline() != retained.baseline
         || fresh.target_path.first_missing_parent().is_none()
         || fresh.target_path.missing_table_count as usize != retained.frames.len()
@@ -2161,12 +2202,11 @@ pub(crate) fn revalidate_retained_subtree<
     // against contiguous addresses, including both guards, before probing.
     let window = fresh.window;
     let cpu = fresh.tlb_state;
-    let mut post: WindowPlans = core::array::from_fn(|_| None);
     let pre_plans = fresh.report.tlb_plan_count() as usize;
-    let post_plans = build_window_plans(&mut post, window, cpu)?;
+    let post_plans = build_window_plans(post, window, cpu)?;
     if pre_plans != post_plans
-        || !covers_window(&pre, window, cpu)
-        || !covers_window(&post, window, cpu)
+        || !covers_window(pre, window, cpu)
+        || !covers_window(post, window, cpu)
     {
         return Err(ActiveApicTransactionPlanError::TlbPairAuditFailed);
     }
@@ -2174,15 +2214,15 @@ pub(crate) fn revalidate_retained_subtree<
     // Corrupt only local plan slots. The window always has at least one
     // target between the guards. The swap preserves the total plan count.
     let target = pre[1].take();
-    let gap_rejected = !covers_window(&pre, window, cpu);
+    let gap_rejected = !covers_window(pre, window, cpu);
     pre[1] = target;
     post.swap(0, post_plans - 1);
-    let swap_rejected = !covers_window(&post, window, cpu);
+    let swap_rejected = !covers_window(post, window, cpu);
     post.swap(0, post_plans - 1);
     if !gap_rejected
         || !swap_rejected
-        || !covers_window(&pre, window, cpu)
-        || !covers_window(&post, window, cpu)
+        || !covers_window(pre, window, cpu)
+        || !covers_window(post, window, cpu)
     {
         return Err(ActiveApicTransactionPlanError::TlbPairAuditFailed);
     }
@@ -2201,8 +2241,8 @@ pub(crate) fn revalidate_retained_subtree<
         zone,
         zone_frames,
         retained,
-        pre: &mut pre,
-        post: &mut post,
+        pre,
+        post,
         held,
         local_parent: LocalParentSlot(AtomicU64::new(0)),
         recovery: Recovery::Unattempted,
