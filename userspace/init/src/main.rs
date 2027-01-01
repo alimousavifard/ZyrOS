@@ -43,7 +43,8 @@ use zyros_abi::{
     DATA_VA, EACCES, EAGAIN, EBUSY, ECHILD, EEXIST, EINVAL, EISDIR, ENOENT, ENOMEM, ENOSPC,
     ENOTDIR, ENOTEMPTY, EPERM, EPIPE, INIT_BOOT_FLAG_DEMO, NODE_OP_AGENT, NODE_OP_DEVICE,
     NODE_OP_HEALTH, NODE_OP_STATUS, POWER_REBOOT, POWER_SHUTDOWN, SVC_CONTROL_RESTART,
-    SVC_CONTROL_START, SVC_CONTROL_STOP, USER_OP_AUTH, USER_OP_CHECK, USER_OP_CHMOD, USER_OP_CHOWN,
+    SVC_CONTROL_START, SVC_CONTROL_STOP, UNIT_OP_DEFINE, UNIT_OP_LIST, UNIT_OP_RECORD_EXIT,
+    UNIT_OP_SET_AUTOSTART, USER_OP_AUTH, USER_OP_CHECK, USER_OP_CHMOD, USER_OP_CHOWN,
     USER_OP_CREATE, USER_OP_DISABLE, USER_OP_LIST, USER_OP_META, USER_OP_PASSWD, USER_OP_READ_AS,
     USER_OP_SECRET_NEXT, USER_OP_WRITE_AS, VFS_OP_DELETE, VFS_OP_GET, VFS_OP_GET_BIG, VFS_OP_LIST,
     VFS_OP_MKDIR, VFS_OP_PUT, VFS_OP_PUT_BIG, VFS_OP_RENAME, VFS_OP_RMDIR, VFS_OP_STAT,
@@ -579,6 +580,14 @@ fn sync_services(services: &mut Services) {
 /// until shutdown/reboot. Command codes are the
 /// kernel `OperatorCommand::code` values.
 fn operator_loop(services: &mut Services, demo: bool) -> ! {
+    // SVC-02: autostart persisted units on
+    // production boots. The demo boot is gated out
+    // entirely: even the one list read would move
+    // its exact store-read accounting, and zero
+    // units must be zero behavior change there.
+    if !demo {
+        service_autostart();
+    }
     loop {
         let code = match sdk::opcmd(line()) {
             Ok(code) => code,
@@ -597,7 +606,7 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
         if !demo && matches!(code, 4 | 5 | 6 | 12 | 14..=28) {
             sync_services(services);
         }
-        if (59..=78).contains(&code) || (sh_active() && code == 1) {
+        if (59..=79).contains(&code) || (sh_active() && code == 1) {
             shell_command(code);
             continue;
         }
@@ -2094,7 +2103,7 @@ fn shell_command(code: u64) {
     }
     match code {
         1 => reply(
-            b"sh: pwd cd ls cat echo mkdir rmdir rm mv stat whoami su login logout passwd history help exit\n",
+            b"sh: pwd cd ls cat echo mkdir rmdir rm mv stat whoami su login logout passwd service history help exit\n",
         ),
         60 => {
             let (cwd, cwd_len) = sh_cwd();
@@ -2154,6 +2163,7 @@ fn shell_command(code: u64) {
             sh_secret();
             return;
         }
+        79 => service_command(),
         73 => {
             sh_clear_pending();
             // SAFETY: single-threaded init statics.
@@ -2702,6 +2712,615 @@ fn sh_su() {
             }
             sh_ask_password(2, &name[..name_len], b"password: ");
         }
+    }
+}
+
+/// SVC-02 (ADR-159) service units in init. The
+/// persisted table lives in the kernel store
+/// (`STORE_UNITS`); init holds only the runtime
+/// pid/state table below (4 slots, keyed by the
+/// append-only unit index) and supervises
+/// short-lived units inline. Grants are fixed per
+/// image here, never user-controlled: ok=2,
+/// fault/once=0, hello=1, waiter=66.
+static mut UNIT_PIDS: [u64; 4] = [0; 4];
+/// Runtime state per unit slot: 0 unknown (derive
+/// from persisted last_exit), 1 running, 2 stopped,
+/// 3 failed, 4 exited.
+static mut UNIT_STATE: [u8; 4] = [0; 4];
+
+#[derive(Clone, Copy)]
+struct Unit {
+    name: [u8; 12],
+    name_len: usize,
+    owner: u64,
+    image: u64,
+    policy: u64,
+    restarts: u64,
+    autostart: bool,
+    dep: i32,
+    last_exit: i32,
+}
+
+impl Unit {
+    const EMPTY: Self = Self {
+        name: [0; 12],
+        name_len: 0,
+        owner: 0,
+        image: 0,
+        policy: 0,
+        restarts: 0,
+        autostart: false,
+        dep: -1,
+        last_exit: -1,
+    };
+    fn name_bytes(&self) -> &[u8] {
+        &self.name[..self.name_len]
+    }
+}
+
+fn unit_pid(index: usize) -> u64 {
+    // SAFETY: single-threaded init statics.
+    unsafe { (*addr_of_mut!(UNIT_PIDS))[index] }
+}
+
+fn unit_set_runtime(index: usize, pid: u64, state: u8) {
+    // SAFETY: single-threaded init statics.
+    unsafe {
+        (*addr_of_mut!(UNIT_PIDS))[index] = pid;
+        (*addr_of_mut!(UNIT_STATE))[index] = state;
+    }
+}
+
+fn unit_image_name(image: u64) -> &'static [u8] {
+    match image {
+        1 => b"once",
+        2 => b"fault",
+        8 => b"ok",
+        9 => b"waiter",
+        11 => b"hello",
+        _ => b"?",
+    }
+}
+
+fn unit_image_grants(image: u64) -> u64 {
+    match image {
+        8 => 2,
+        11 => 1,
+        9 => 66,
+        _ => 0,
+    }
+}
+
+fn unit_long_running(image: u64) -> bool {
+    matches!(image, 8 | 9)
+}
+
+fn parse_dec(field: &[u8]) -> Option<u64> {
+    if field.is_empty() {
+        return None;
+    }
+    let mut value = 0u64;
+    for &digit in field {
+        if !digit.is_ascii_digit() {
+            return None;
+        }
+        value = value * 10 + u64::from(digit - b'0');
+    }
+    Some(value)
+}
+
+/// Fetch the persisted unit table. `None` on a
+/// classed store refusal (the caller replies).
+fn fetch_units() -> Option<([Unit; 4], usize)> {
+    let len = match sdk::store_units(out(), UNIT_OP_LIST, &[], &[]) {
+        Ok(len) if (1..=256).contains(&len) => len,
+        _ => return None,
+    };
+    let mut page = [0u8; 256];
+    page[..len].copy_from_slice(&out()[..len]);
+    let count = usize::from(page[0]);
+    if count > 4 {
+        bad();
+    }
+    let mut units = [Unit::EMPTY; 4];
+    if count == 0 {
+        return Some((units, 0));
+    }
+    let mut seen = 0usize;
+    for entry in page[1..len].split(|&byte| byte == b' ') {
+        if seen >= count {
+            bad();
+        }
+        let mut fields = entry.split(|&byte| byte == b':');
+        let name = fields.next()?;
+        if name.len() > 12 {
+            bad();
+        }
+        let mut unit = Unit::EMPTY;
+        unit.name[..name.len()].copy_from_slice(name);
+        unit.name_len = name.len();
+        unit.owner = parse_dec(fields.next()?)?;
+        unit.image = parse_dec(fields.next()?)?;
+        unit.policy = parse_dec(fields.next()?)?;
+        unit.restarts = parse_dec(fields.next()?)?;
+        unit.autostart = parse_dec(fields.next()?)? == 1;
+        let dep = fields.next()?;
+        unit.dep = if dep == b"-" {
+            -1
+        } else {
+            parse_dec(dep)? as i32
+        };
+        let last = fields.next()?;
+        unit.last_exit = if last == b"-" {
+            -1
+        } else {
+            parse_dec(last)? as i32
+        };
+        if fields.next().is_some() {
+            bad();
+        }
+        units[seen] = unit;
+        seen += 1;
+    }
+    if seen != count {
+        bad();
+    }
+    Some((units, count))
+}
+
+fn service_error_reply(error: Error) {
+    match error {
+        Error(EEXIST) => reply(b"service: exists\n"),
+        Error(ENOENT) => reply(b"service: missing\n"),
+        Error(EACCES) => reply(b"service: denied\n"),
+        Error(ENOSPC) => reply(b"service: full\n"),
+        Error(EINVAL) => reply(b"service: invalid\n"),
+        Error(EPERM) => reply(b"service: refused\n"),
+        Error(EAGAIN) => reply(b"service: busy\n"),
+        _ => reply(b"service: error\n"),
+    }
+}
+
+/// One `service: <name> ...` line into the reply
+/// buffer: name plus a fixed suffix.
+fn service_line(name: &[u8], suffix: &[u8]) {
+    let mut cursor = push_bytes(0, b"service: ");
+    cursor = push_bytes(cursor, name);
+    cursor = push_bytes(cursor, suffix);
+    write_exact(&out()[..cursor]);
+}
+
+fn unit_state_name(index: usize, unit: &Unit) -> &'static [u8] {
+    // SAFETY: single-threaded init statics.
+    let state = unsafe { (*addr_of_mut!(UNIT_STATE))[index] };
+    match state {
+        1 => b"running",
+        2 => b"stopped",
+        3 => b"failed",
+        4 => b"exited",
+        _ if unit_pid(index) != 0 => b"running",
+        _ if unit.last_exit < 0 => b"never",
+        _ if unit.last_exit == 0 => b"exited",
+        _ => b"failed",
+    }
+}
+
+fn print_unit(index: usize, units: &[Unit; 4]) {
+    let unit = &units[index];
+    let mut cursor = push_bytes(0, b"service: ");
+    cursor = push_bytes(cursor, unit.name_bytes());
+    cursor = push_bytes(cursor, b" owner=");
+    cursor = push_dec(cursor, unit.owner as u32);
+    cursor = push_bytes(cursor, b" image=");
+    cursor = push_bytes(cursor, unit_image_name(unit.image));
+    cursor = push_bytes(cursor, b" policy=");
+    cursor = push_bytes(
+        cursor,
+        if unit.policy == 1 {
+            b"on-failure"
+        } else {
+            b"never"
+        },
+    );
+    cursor = push_bytes(cursor, b" restarts=");
+    cursor = push_dec(cursor, unit.restarts as u32);
+    cursor = push_bytes(cursor, b" autostart=");
+    cursor = push_dec(cursor, u32::from(unit.autostart));
+    cursor = push_bytes(cursor, b" dep=");
+    if unit.dep >= 0 && (unit.dep as usize) < 4 {
+        cursor = push_bytes(cursor, units[unit.dep as usize].name_bytes());
+    } else {
+        cursor = push_bytes(cursor, b"-");
+    }
+    cursor = push_bytes(cursor, b" state=");
+    cursor = push_bytes(cursor, unit_state_name(index, unit));
+    if unit_pid(index) != 0 {
+        cursor = push_bytes(cursor, b" pid=");
+        cursor = push_dec(cursor, unit_pid(index) as u32);
+    }
+    cursor = push_bytes(cursor, b" last_exit=");
+    if unit.last_exit < 0 {
+        cursor = push_bytes(cursor, b"-");
+    } else {
+        cursor = push_dec(cursor, unit.last_exit as u32);
+    }
+    out()[cursor] = b'\n';
+    write_exact(&out()[..cursor + 1]);
+}
+
+/// Persist one exit status; a classed refusal is
+/// reported, never hidden, and supervision goes on.
+fn record_unit_exit(unit: &Unit, status: u64) {
+    let payload = (status as u16).to_le_bytes();
+    if sdk::store_units(out(), UNIT_OP_RECORD_EXIT, unit.name_bytes(), &payload).is_err() {
+        service_line(unit.name_bytes(), b" exit-not-recorded\n");
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartOutcome {
+    Running,
+    Exited,
+    Failed,
+    AlreadyRunning,
+}
+
+/// Start one unit, dependency first (its lines
+/// print first). Short-lived images are supervised
+/// inline: wait, persist the exit, and on a failure
+/// exit with policy on-failure restart with backoff
+/// `min(2<<n, 16)` ticks, at most `max_restarts`
+/// times; the shell blocks for that bounded span.
+/// Long-running images record their pid and reply
+/// running. `visited` bounds the recursion even if
+/// a cycle somehow existed (the kernel refuses to
+/// persist one).
+fn start_unit(
+    index: usize,
+    units: &[Unit; 4],
+    count: usize,
+    visited: &mut u8,
+    autostart_mode: bool,
+) -> StartOutcome {
+    let unit = units[index];
+    if *visited & (1u8 << index) != 0 {
+        return StartOutcome::Failed;
+    }
+    *visited |= 1u8 << index;
+    if unit.dep >= 0 && (unit.dep as usize) < count {
+        let dep_index = unit.dep as usize;
+        match start_unit(dep_index, units, count, visited, autostart_mode) {
+            StartOutcome::Running | StartOutcome::Exited | StartOutcome::AlreadyRunning => {}
+            StartOutcome::Failed => {
+                let mut cursor = push_bytes(0, b"service: ");
+                cursor = push_bytes(cursor, unit.name_bytes());
+                cursor = push_bytes(cursor, b" dep-failed ");
+                cursor = push_bytes(cursor, units[dep_index].name_bytes());
+                out()[cursor] = b'\n';
+                write_exact(&out()[..cursor + 1]);
+                return StartOutcome::Failed;
+            }
+        }
+    }
+    if unit_pid(index) != 0 {
+        service_line(unit.name_bytes(), b" already-running\n");
+        return StartOutcome::AlreadyRunning;
+    }
+    if autostart_mode && unit.autostart {
+        let mut cursor = push_bytes(0, b"service: autostart ");
+        cursor = push_bytes(cursor, unit.name_bytes());
+        out()[cursor] = b'\n';
+        write_exact(&out()[..cursor + 1]);
+    }
+    let grants = unit_image_grants(unit.image);
+    if unit_long_running(unit.image) {
+        return match sdk::spawn_as(unit.image, grants, unit.owner) {
+            Ok(pid) if pid >= 2 => {
+                if unit.image == IMAGE_WAITER {
+                    // Drain the waiter ack, discarding
+                    // any queued ok-unit heartbeats
+                    // ahead of it (bounded).
+                    for _ in 0..8 {
+                        if sdk::recv(1, msg()) != Ok(8) {
+                            bad();
+                        }
+                        if msg()[0] == 0xc0 {
+                            if msg()[1] != pid as u8 {
+                                bad();
+                            }
+                            break;
+                        }
+                    }
+                }
+                unit_set_runtime(index, pid, 1);
+                let mut cursor = push_bytes(0, b"service: ");
+                cursor = push_bytes(cursor, unit.name_bytes());
+                cursor = push_bytes(cursor, b" running pid=");
+                cursor = push_dec(cursor, pid as u32);
+                out()[cursor] = b'\n';
+                write_exact(&out()[..cursor + 1]);
+                StartOutcome::Running
+            }
+            Ok(_) => bad(),
+            Err(error) => {
+                service_error_reply(error);
+                StartOutcome::Failed
+            }
+        };
+    }
+    let mut restarts_used = 0u64;
+    loop {
+        let pid = match sdk::spawn_as(unit.image, grants, unit.owner) {
+            Ok(pid) if pid >= 2 => pid,
+            Ok(_) => bad(),
+            Err(error) => {
+                service_error_reply(error);
+                unit_set_runtime(index, 0, 3);
+                return StartOutcome::Failed;
+            }
+        };
+        let status = match sdk::wait(pid) {
+            Ok(status) => status,
+            Err(_) => bad(),
+        };
+        record_unit_exit(&unit, status);
+        let failed = status != 0;
+        if failed && unit.policy == 1 && restarts_used < unit.restarts {
+            let mut cursor = push_bytes(0, b"service: ");
+            cursor = push_bytes(cursor, unit.name_bytes());
+            cursor = push_bytes(cursor, b" restart=");
+            cursor = push_dec(cursor, (restarts_used + 1) as u32);
+            cursor = push_bytes(cursor, b" status=");
+            cursor = push_dec(cursor, status as u32);
+            out()[cursor] = b'\n';
+            write_exact(&out()[..cursor + 1]);
+            sleep_exact((2u64 << restarts_used).min(16));
+            restarts_used += 1;
+            continue;
+        }
+        unit_set_runtime(index, 0, if failed { 3 } else { 4 });
+        let mut cursor = push_bytes(0, b"service: ");
+        cursor = push_bytes(cursor, unit.name_bytes());
+        cursor = push_bytes(cursor, if failed { b" failed" } else { b" exited" });
+        cursor = push_bytes(cursor, b" status=");
+        cursor = push_dec(cursor, status as u32);
+        cursor = push_bytes(cursor, b" restarts=");
+        cursor = push_dec(cursor, restarts_used as u32);
+        out()[cursor] = b'\n';
+        write_exact(&out()[..cursor + 1]);
+        return if failed {
+            StartOutcome::Failed
+        } else {
+            StartOutcome::Exited
+        };
+    }
+}
+
+/// Stop one long-running unit: kill, wait, persist
+/// the exit. A unit that already died on its own
+/// classes by its real wait status, never a
+/// fabricated kill status.
+fn stop_unit(index: usize, units: &[Unit; 4]) {
+    let unit = units[index];
+    let pid = unit_pid(index);
+    if pid == 0 {
+        service_line(unit.name_bytes(), b" not-running\n");
+        return;
+    }
+    let killed = match sdk::kill(pid) {
+        Ok(_) => true,
+        Err(Error(zyros_abi::ESRCH)) => false,
+        Err(error) => {
+            service_error_reply(error);
+            return;
+        }
+    };
+    match sdk::wait(pid) {
+        Ok(status) => {
+            record_unit_exit(&unit, status);
+            let state = if killed {
+                2
+            } else if status == 0 {
+                4
+            } else {
+                3
+            };
+            unit_set_runtime(index, 0, state);
+            let mut cursor = push_bytes(0, b"service: ");
+            cursor = push_bytes(cursor, unit.name_bytes());
+            cursor = push_bytes(
+                cursor,
+                if killed {
+                    b" stopped status="
+                } else {
+                    b" exited status="
+                },
+            );
+            cursor = push_dec(cursor, status as u32);
+            out()[cursor] = b'\n';
+            write_exact(&out()[..cursor + 1]);
+        }
+        Err(Error(ECHILD)) => {
+            // Already reaped by the kernel; no status
+            // exists to persist, so none is invented.
+            unit_set_runtime(index, 0, 2);
+            service_line(unit.name_bytes(), b" stopped\n");
+        }
+        Err(_) => bad(),
+    }
+}
+
+/// SVC-02 autostart at operator-loop entry
+/// (production boots only; the caller gates the
+/// demo so its exact accounting is untouched).
+/// Zero units is zero behavior change beyond the
+/// one list read. Autostart units start in
+/// dependency order; a dependency starts first
+/// even when it is not itself autostart.
+fn service_autostart() {
+    let Some((units, count)) = fetch_units() else {
+        reply(b"service: autostart error\n");
+        return;
+    };
+    let mut visited = 0u8;
+    for index in 0..count {
+        if units[index].autostart && visited & (1u8 << index) == 0 {
+            start_unit(index, &units, count, &mut visited, true);
+        }
+    }
+}
+
+/// SVC-02 `service ...` shell command (code 79).
+/// Permission, enforced here in the session: a
+/// root session may act on any unit; any other
+/// session only on units it owns (define creates
+/// units owned by the session user). `list` is
+/// visible to every session. A denied command
+/// spawns and writes nothing.
+fn service_command() {
+    let total = line_len();
+    let mut text = [0u8; 128];
+    text[..total].copy_from_slice(&line()[..total]);
+    let mut tokens = [(0usize, 0usize); 7];
+    let mut token_count = 0usize;
+    let mut at = 0usize;
+    while at < total && token_count < tokens.len() {
+        let start = at;
+        while at < total && text[at] != b' ' {
+            at += 1;
+        }
+        tokens[token_count] = (start, at);
+        token_count += 1;
+        at += 1;
+    }
+    let token = |index: usize| -> &[u8] {
+        let (start, end) = tokens[index];
+        &text[start..end]
+    };
+    if token_count < 2 {
+        reply(b"service: invalid\n");
+        return;
+    }
+    let verb = token(1);
+    let (user, user_len) = sh_user();
+    let session_uid = match sh_lookup_user(&user[..user_len]) {
+        Some((uid, _, _, true)) => uid,
+        _ => {
+            reply(b"service: denied\n");
+            return;
+        }
+    };
+    if verb == b"list" {
+        match fetch_units() {
+            Some((_, 0)) => reply(b"service: empty\n"),
+            Some((units, count)) => {
+                for index in 0..count {
+                    print_unit(index, &units);
+                }
+            }
+            None => reply(b"service: error\n"),
+        }
+        return;
+    }
+    if verb == b"define" {
+        // service define <name> <image> <policy>
+        // <restarts> [dep]; owner is the session user.
+        if token_count < 6 {
+            reply(b"service: invalid\n");
+            return;
+        }
+        let image: u8 = match token(3) {
+            b"once" => 1,
+            b"fault" => 2,
+            b"ok" => 8,
+            b"waiter" => 9,
+            b"hello" => 11,
+            _ => {
+                reply(b"service: invalid\n");
+                return;
+            }
+        };
+        let policy: u8 = if token(4) == b"on-failure" { 1 } else { 0 };
+        let restarts = token(5)[0] - b'0';
+        let mut payload = [0u8; 17];
+        payload[..2].copy_from_slice(&(session_uid as u16).to_le_bytes());
+        payload[2] = image;
+        payload[3] = policy;
+        payload[4] = restarts;
+        let dep_len = if token_count >= 7 {
+            let dep = token(6);
+            payload[5..5 + dep.len()].copy_from_slice(dep);
+            dep.len()
+        } else {
+            0
+        };
+        match sdk::store_units(out(), UNIT_OP_DEFINE, token(2), &payload[..5 + dep_len]) {
+            Ok(0) => service_line(token(2), b" defined\n"),
+            Ok(_) => bad(),
+            Err(error) => service_error_reply(error),
+        }
+        return;
+    }
+    // status|start|stop|restart|enable|disable <name>
+    if token_count < 3 {
+        reply(b"service: invalid\n");
+        return;
+    }
+    let name = token(2);
+    let Some((units, count)) = fetch_units() else {
+        reply(b"service: error\n");
+        return;
+    };
+    let Some(index) = (0..count).find(|&index| units[index].name_bytes() == name) else {
+        reply(b"service: missing\n");
+        return;
+    };
+    if session_uid != 0 && units[index].owner != session_uid {
+        reply(b"service: denied\n");
+        return;
+    }
+    match verb {
+        b"status" => print_unit(index, &units),
+        b"enable" | b"disable" => {
+            let value = u8::from(verb == b"enable");
+            match sdk::store_units(out(), UNIT_OP_SET_AUTOSTART, name, &[value]) {
+                Ok(0) => {
+                    let mut cursor = push_bytes(0, b"service: ");
+                    cursor = push_bytes(cursor, name);
+                    cursor = push_bytes(cursor, b" autostart=");
+                    cursor = push_dec(cursor, u32::from(value));
+                    out()[cursor] = b'\n';
+                    write_exact(&out()[..cursor + 1]);
+                }
+                Ok(_) => bad(),
+                Err(error) => service_error_reply(error),
+            }
+        }
+        b"start" | b"restart" => {
+            // The whole dependency chain must be the
+            // session's to start (root: any), checked
+            // before anything spawns.
+            let mut chain = index;
+            loop {
+                if session_uid != 0 && units[chain].owner != session_uid {
+                    reply(b"service: denied\n");
+                    return;
+                }
+                let dep = units[chain].dep;
+                if dep < 0 || dep as usize >= count {
+                    break;
+                }
+                chain = dep as usize;
+            }
+            if verb == b"restart" && unit_pid(index) != 0 {
+                stop_unit(index, &units);
+            }
+            let mut visited = 0u8;
+            start_unit(index, &units, count, &mut visited, false);
+        }
+        b"stop" => stop_unit(index, &units),
+        _ => reply(b"service: invalid\n"),
     }
 }
 

@@ -512,6 +512,40 @@ pub fn store_users(
     Error::decode(raw).map(|value| value as usize)
 }
 
+/// SVC-02 (ADR-159): one service-unit operation
+/// over the named-object store, init-only. `subop`
+/// is a `UNIT_OP_*` constant; `arg` is the unit
+/// name (empty for list); `payload` is the
+/// per-subop input documented in the numbers
+/// module. List results land at the buffer start.
+pub fn store_units(
+    buffer: &mut [u8],
+    subop: u8,
+    arg: &[u8],
+    payload: &[u8],
+) -> Result<usize, Error> {
+    if buffer.len() != FS_BUFFER_BYTES
+        || arg.len() > 12
+        || 2 + arg.len() + payload.len() > FS_BUFFER_BYTES
+    {
+        return Err(Error(EINVAL));
+    }
+    buffer[0] = subop;
+    buffer[1] = arg.len() as u8;
+    buffer[2..2 + arg.len()].copy_from_slice(arg);
+    buffer[2 + arg.len()..2 + arg.len() + payload.len()].copy_from_slice(payload);
+    // SAFETY: ptr/len describe the caller's own buffer.
+    let raw = unsafe {
+        raw_syscall(
+            SYS_STORE,
+            STORE_UNITS,
+            buffer.as_mut_ptr() as u64,
+            (2 + arg.len() + payload.len()) as u64,
+        )
+    };
+    Error::decode(raw).map(|value| value as usize)
+}
+
 /// STO-01 (ADR-124) confirmed disk format/repair,
 /// init-only. Erases every storage slot and writes a
 /// fresh record (new node identity) before returning

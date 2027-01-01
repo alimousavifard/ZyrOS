@@ -861,6 +861,212 @@ fn handle_store_users(
     }
 }
 
+fn unit_op_name(subop: u8) -> &'static str {
+    match subop {
+        1 => "define",
+        2 => "list",
+        3 => "set-autostart",
+        4 => "record-exit",
+        _ => "units",
+    }
+}
+
+fn log_units_refused(subop: u8, class: &str, errno: i64) {
+    serial::write_str("[RT-UNITS] op=");
+    serial::write_str(unit_op_name(subop));
+    serial::write_str(" result=refused class=");
+    serial::write_str(class);
+    serial::write_str(" errno=");
+    serial::write_dec_u64(errno as u64);
+    serial::write_str("\r\n");
+}
+
+/// SVC-02 (ADR-159): STORE_UNITS dispatch, init-only
+/// (pid 1, root; the administrative gate above).
+/// Shape, buffer, model class, quota, then device,
+/// mirroring `handle_store_users`. The kernel
+/// validates every define (owner exists and is
+/// enabled, image in the fixed spawnable set,
+/// dependency exists, no self-dependency or cycle,
+/// unique name) in the storage model; init enforces
+/// the shell-session owner rule before calling.
+/// Mutations append one v8 record and flush before
+/// returning; list serves last-good.
+#[inline(never)]
+fn handle_store_units(
+    context: &mut UnifiedContext,
+    id: u64,
+    slot: usize,
+    root: u64,
+    mut frame: UserFrame,
+) {
+    let input_len = frame.rdx;
+    if !(2..=NODE_LINE_BYTES as u64).contains(&input_len)
+        || !node_buffer_valid(context, root, frame.rsi)
+    {
+        frame.rax = (-EINVAL) as u64;
+        resume(context, id, slot, frame);
+        return;
+    }
+    let Some(input) = copyin256(context, root, frame.rsi, input_len) else {
+        frame.rax = (-EFAULT) as u64;
+        resume(context, id, slot, frame);
+        return;
+    };
+    let subop = input[0];
+    let arg_len = usize::from(input[1]);
+    let total = input_len as usize;
+    if !(1..=4).contains(&subop)
+        || arg_len > crate::storage::UNIT_NAME_MAX_BYTES
+        || 2 + arg_len > total
+    {
+        log_units_refused(subop, "invalid", EINVAL);
+        frame.rax = (-EINVAL) as u64;
+        resume(context, id, slot, frame);
+        return;
+    }
+    let mut arg = [0u8; crate::storage::UNIT_NAME_MAX_BYTES];
+    arg[..arg_len].copy_from_slice(&input[2..2 + arg_len]);
+    let arg = &arg[..arg_len];
+    let payload = &input[2 + arg_len..total];
+    let name_ok = crate::storage::unit_name_is_valid(arg);
+    let shape_ok = match subop {
+        1 => {
+            name_ok
+                && payload.len() >= 5
+                && crate::storage::UNIT_IMAGES.contains(&payload[2])
+                && payload[3] <= crate::storage::UNIT_POLICY_ON_FAILURE
+                && payload[4] <= crate::storage::UNIT_MAX_RESTARTS
+                && (payload.len() == 5 || crate::storage::unit_name_is_valid(&payload[5..]))
+        }
+        2 => arg.is_empty() && payload.is_empty(),
+        3 => name_ok && payload.len() == 1 && payload[0] <= 1,
+        4 => name_ok && payload.len() == 2 && u16::from_le_bytes([payload[0], payload[1]]) <= 511,
+        _ => false,
+    };
+    if !shape_ok {
+        log_units_refused(subop, "invalid", EINVAL);
+        frame.rax = (-EINVAL) as u64;
+        resume(context, id, slot, frame);
+        return;
+    }
+    let tick = exceptions::userpreempt::tick_cell();
+    if subop == 2 {
+        if !context.quotas.admit_storage_read(tick) {
+            log_units_refused(subop, "quota-storage", EAGAIN);
+            frame.rax = (-EAGAIN) as u64;
+            resume(context, id, slot, frame);
+            return;
+        }
+        context.store.reads += 1;
+        let record = &context.store.record;
+        let mut out = [0u8; NODE_LINE_BYTES];
+        out[0] = record.unit_count() as u8;
+        let mut out_len = 1usize;
+        for index in 0..record.unit_count() {
+            let unit = record.unit_at(index).expect("counted");
+            if index > 0 {
+                out[out_len] = b' ';
+                out_len += 1;
+            }
+            // name:owner:image:policy:restarts:
+            // autostart:dep_index_or_-:last_exit_or_-
+            out[out_len..out_len + unit.name_len].copy_from_slice(unit.name_bytes());
+            out_len += unit.name_len;
+            for value in [
+                usize::from(unit.owner_uid),
+                usize::from(unit.image),
+                usize::from(unit.policy),
+                usize::from(unit.max_restarts),
+                usize::from(unit.autostart),
+            ] {
+                out[out_len] = b':';
+                out_len += 1;
+                out_len += write_dec(&mut out[out_len..], value);
+            }
+            out[out_len] = b':';
+            out_len += 1;
+            if unit.depends_mask == 0 {
+                out[out_len] = b'-';
+                out_len += 1;
+            } else {
+                let dep = unit.depends_mask.trailing_zeros() as usize;
+                out_len += write_dec(&mut out[out_len..], dep);
+            }
+            out[out_len] = b':';
+            out_len += 1;
+            if unit.last_exit == crate::storage::UNIT_NEVER_RAN {
+                out[out_len] = b'-';
+                out_len += 1;
+            } else {
+                out_len += write_dec(&mut out[out_len..], unit.last_exit as usize);
+            }
+        }
+        copyout(context, root, frame.rsi, &out[..out_len]);
+        serial::write_str("[RT-UNITS] op=list result=ok seq=");
+        serial::write_dec_u64(context.store.record.seq);
+        serial::write_str(" units=");
+        serial::write_dec_u64(context.store.record.unit_count() as u64);
+        serial::write_str(" len=");
+        serial::write_dec_u64(out_len as u64);
+        serial::write_str("\r\n");
+        frame.rax = out_len as u64;
+        resume(context, id, slot, frame);
+        return;
+    }
+    // Single-append mutations.
+    let outcome = match subop {
+        1 => context.store.unit_define_record(
+            arg,
+            u16::from_le_bytes([payload[0], payload[1]]),
+            payload[2],
+            payload[3],
+            payload[4],
+            (payload.len() > 5).then_some(&payload[5..]),
+        ),
+        3 => context
+            .store
+            .unit_set_autostart_record(arg, payload[0] == 1),
+        _ => context
+            .store
+            .unit_record_exit_record(arg, u16::from_le_bytes([payload[0], payload[1]])),
+    };
+    let record = match outcome {
+        Ok(record) => record,
+        Err(error) => {
+            let (class, errno) = fs_error_class(error);
+            log_units_refused(subop, class, errno);
+            frame.rax = (-errno) as u64;
+            resume(context, id, slot, frame);
+            return;
+        }
+    };
+    if !context
+        .quotas
+        .admit_storage_write(tick, (arg_len + payload.len()) as u64)
+    {
+        log_units_refused(subop, "quota-storage", EAGAIN);
+        frame.rax = (-EAGAIN) as u64;
+        resume(context, id, slot, frame);
+        return;
+    }
+    let mut stored_arg = [0u8; crate::storage::UNIT_NAME_MAX_BYTES];
+    stored_arg[..arg_len].copy_from_slice(arg);
+    let append = io::PendingAppend {
+        record,
+        owner: slot as u8,
+        kind: io::AppendKind::Units {
+            subop,
+            arg: stored_arg,
+            arg_len,
+        },
+    };
+    if let Some(errno) = io::start(context, id, frame, Some(append)) {
+        frame.rax = (-errno) as u64;
+        resume(context, id, slot, frame);
+    }
+}
+
 /// Decimal digits of `value` into `out`; returns the
 /// digit count. Values are bounded (sizes <= 3840).
 fn write_dec(out: &mut [u8], value: usize) -> usize {
@@ -1398,7 +1604,11 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 }
                 if channel == CHAN_CONSOLE_IN
                     && buffer[0] == 0xb0
-                    && is_heartbeat_service(context, pid)
+                    && (is_heartbeat_service(context, pid)
+                        || context
+                            .spawn
+                            .entry(pid)
+                            .is_some_and(|entry| entry.image == IMAGE_SVC_OK))
                 {
                     // SVC-01: kernel-consumed heartbeat.
                     // Record it and report the full length
@@ -1406,11 +1616,19 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     // the periodic beat can neither fill
                     // the queue nor be read as operator
                     // input. Not queued means no IPC quota
-                    // charge either. A heartbeat byte from
-                    // a non-heartbeat service falls through
+                    // charge either. SVC-02: an
+                    // unsupervised ok-image unit beats the
+                    // same wire format; consuming it here
+                    // (unrecorded: no supervisor entry)
+                    // keeps a long-running unit from
+                    // filling init's inbox and dying on
+                    // its fifth beat. A heartbeat byte
+                    // from any other image falls through
                     // to the ordinary send below and keeps
                     // the STB-02 contained+delivered path.
-                    record_svc_heartbeat(context, pid);
+                    if is_heartbeat_service(context, pid) {
+                        record_svc_heartbeat(context, pid);
+                    }
                     frame.rax = len;
                     resume(context, id, slot, frame);
                     return;
@@ -1771,7 +1989,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             resume(context, id, slot, frame);
         }
         SYS_STORE if context.production => {
-            // NV-07 note storage plus FS/VFS/users.
+            // NV-07 note storage plus FS/VFS/users/units.
             // USR-03: administrative ops (note, format,
             // install-format, GPT repair) stay
             // init/root-only; fs/VFS/users ops are open
@@ -1791,6 +2009,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     | STORE_FORMAT
                     | STORE_INSTALL_FORMAT
                     | STORE_GPT_REPAIR
+                    | STORE_UNITS
             );
             if (admin_op && (pid != 1 || uid != 0))
                 || (!admin_op
@@ -2125,6 +2344,9 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 return;
             } else if op == STORE_USERS {
                 handle_store_users(context, id, slot, root, frame, pid, uid);
+                return;
+            } else if op == STORE_UNITS {
+                handle_store_units(context, id, slot, root, frame);
                 return;
             } else if matches!(
                 op,

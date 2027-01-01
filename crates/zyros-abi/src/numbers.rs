@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.27. USR-04 appends password subops; USR-03 appended
+//! Append-only user/kernel ABI v0.28. SVC-02 appends
+//! the `STORE_UNITS` service-unit store op; USR-04 appends password subops; USR-03 appended
 //! the process-uid syscalls (`getuid`/`setuid`/
 //! `spawn_as`, below) and caller-uid enforcement on
 //! the store ops; USR-02 appends
@@ -37,7 +38,7 @@
 #[allow(dead_code)]
 pub const ABI_VERSION_MAJOR: u64 = 0;
 #[allow(dead_code)]
-pub const ABI_VERSION_MINOR: u64 = 27;
+pub const ABI_VERSION_MINOR: u64 = 28;
 /// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
 /// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
 /// publishes magic at `DATA_VA` and pid at
@@ -278,6 +279,48 @@ pub const USER_OP_AUTH: u8 = 11;
 /// 78. Init only, no arg/payload.
 #[allow(dead_code)]
 pub const USER_OP_SECRET_NEXT: u8 = 12;
+/// SVC-02 (ADR-159): persisted service units over
+/// the named-object store, init-only (pid 1) like
+/// the administrative store ops; init enforces the
+/// shell-session owner rule before calling, and the
+/// kernel re-validates every define. Buffer is
+/// `[subop u8][arg_len u8][arg][payload]`; arg is
+/// the unit name (1..=12 bytes, sanitized like user
+/// names) or empty (list). Subops: 1 define
+/// (payload `[owner_uid u16 LE][image u8][policy
+/// u8: 0 never, 1 on-failure][max_restarts u8
+/// <= 3][dependency unit name, empty = none]`; the
+/// owner must exist and be enabled (`-ENOENT`/
+/// `-EACCES`), the image must be in the fixed
+/// spawnable set {1, 2, 8, 9, 11} (once/fault/ok/
+/// waiter/hello; grants are fixed in init, never
+/// user-controlled), the dependency must exist
+/// (`-ENOENT`), a self-dependency or cycle is
+/// `-EINVAL`, a duplicate name is `-EEXIST`, and
+/// the unit cap (4) or packed region is
+/// `-ENOSPC`), 2 list (buffer gets `[count]` then
+/// `name:owner_uid:image:policy:max_restarts:
+/// autostart:dep_index_or_-:last_exit_or_-` entries
+/// joined by single spaces, returns that length),
+/// 3 set-autostart (payload `[0|1]`), 4 record-exit
+/// (payload wait status u16 LE, 0..=511). Every
+/// mutation is one whole-record append (v8 unit
+/// table after the v7 password table) flushed
+/// before returning; list serves last-good. Other
+/// refusals mirror `STORE_USERS`: `-EPERM`
+/// non-init/read-only mount, `-EINVAL` bad shape,
+/// `-ENOENT` unknown unit/owner/dependency,
+/// `-EAGAIN` quota, `-EIO` contained device
+/// failure.
+pub const STORE_UNITS: u64 = 13;
+#[allow(dead_code)]
+pub const UNIT_OP_DEFINE: u8 = 1;
+#[allow(dead_code)]
+pub const UNIT_OP_LIST: u8 = 2;
+#[allow(dead_code)]
+pub const UNIT_OP_SET_AUTOSTART: u8 = 3;
+#[allow(dead_code)]
+pub const UNIT_OP_RECORD_EXIT: u8 = 4;
 #[allow(dead_code)]
 pub const VFS_OP_MKDIR: u8 = 1;
 #[allow(dead_code)]

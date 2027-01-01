@@ -1,9 +1,9 @@
 [package]
 name = "zyros-abi"
-version = "0.27.0"
+version = "0.28.0"
 license = "MIT OR Apache-2.0"
 edition = "2021"
-description = "Frozen ZyrOS ABI v0.27 constants and typed userspace SDK (AD-09)"
+description = "Frozen ZyrOS ABI v0.28 constants and typed userspace SDK (AD-09)"
 
 [features]
 # AD-09: typed syscall wrappers for ring-3 programs.

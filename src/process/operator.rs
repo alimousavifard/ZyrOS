@@ -188,6 +188,13 @@ pub enum OperatorCommand {
     // lifecycle model fails `-D warnings`.
     #[allow(dead_code)]
     SecretLine,
+    /// SVC-02 (ADR-159): persisted service units.
+    /// One code for every `service ...` shell line
+    /// (define/list/status/start/stop/restart/
+    /// enable/disable); init re-parses the exact
+    /// line and enforces the session-owner rule.
+    /// Code appends after SecretLine.
+    Service,
     Unknown,
     Empty,
 }
@@ -282,6 +289,7 @@ impl OperatorCommand {
             Self::ShellLogout => 76,
             Self::ShellPasswd => 77,
             Self::SecretLine => 78,
+            Self::Service => 79,
             Self::Unknown | Self::Empty => 0,
         }
     }
@@ -369,6 +377,7 @@ impl OperatorCommand {
             Self::ShellLogout => "sh-logout",
             Self::ShellPasswd => "sh-passwd",
             Self::SecretLine => "secret-line",
+            Self::Service => "service",
             Self::Unknown => "unknown",
             Self::Empty => "empty",
         }
@@ -440,6 +449,59 @@ pub fn user_name_is_valid(name: &[u8]) -> bool {
         && name.iter().all(|&byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
         })
+}
+
+/// SVC-02 unit name contract, duplicated from the
+/// storage model so this model stays standalone:
+/// 1..=12 bytes, first `[a-z]`, rest `[a-z0-9_-]`.
+pub fn unit_name_is_valid(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name.len() <= 12
+        && name[0].is_ascii_lowercase()
+        && name.iter().all(|&byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+        })
+}
+
+/// SVC-02: exact shape of a `service ...` shell
+/// line: `service list`, `service
+/// status|start|stop|restart|enable|disable
+/// <name>`, or `service define <name>
+/// <ok|fault|once|hello|waiter> <never|on-failure>
+/// <restarts 0..=3> [dep]`. Single spaces only;
+/// semantic checks (existence, owner, cycle) are
+/// init's and the kernel's, never this parser's.
+pub fn service_line_is_valid(line: &[u8]) -> bool {
+    let Some(rest) = line.strip_prefix(b"service ".as_slice()) else {
+        return false;
+    };
+    if rest == b"list" {
+        return true;
+    }
+    let mut tokens = rest.split(|&byte| byte == b' ');
+    let verb = tokens.next().unwrap_or(&[]);
+    if matches!(
+        verb,
+        b"status" | b"start" | b"stop" | b"restart" | b"enable" | b"disable"
+    ) {
+        let name = tokens.next().unwrap_or(&[]);
+        return unit_name_is_valid(name) && tokens.next().is_none();
+    }
+    if verb != b"define" {
+        return false;
+    }
+    let name = tokens.next().unwrap_or(&[]);
+    let image = tokens.next().unwrap_or(&[]);
+    let policy = tokens.next().unwrap_or(&[]);
+    let restarts = tokens.next().unwrap_or(&[]);
+    let dep = tokens.next();
+    unit_name_is_valid(name)
+        && matches!(image, b"ok" | b"fault" | b"once" | b"hello" | b"waiter")
+        && matches!(policy, b"never" | b"on-failure")
+        && restarts.len() == 1
+        && (b'0'..=b'3').contains(&restarts[0])
+        && dep.is_none_or(unit_name_is_valid)
+        && tokens.next().is_none()
 }
 
 /// USR-02: a chmod/chown/as target: the root, an
@@ -912,6 +974,7 @@ pub fn parse_operator_command(line: &[u8]) -> OperatorCommand {
         _ if user_name_arg(trimmed, b"spawn-as ").is_some() => OperatorCommand::SpawnAs,
         _ if user_name_arg(trimmed, b"login ").is_some() => OperatorCommand::ShellLogin,
         _ if user_name_arg(trimmed, b"passwd ").is_some() => OperatorCommand::ShellPasswd,
+        _ if service_line_is_valid(trimmed) => OperatorCommand::Service,
         _ if fs_put_parts(trimmed).is_some() => OperatorCommand::FsPut,
         _ if fs_target_arg(trimmed, b"fs get ").is_some() => OperatorCommand::FsGet,
         _ if fs_target_arg(trimmed, b"fs rm ").is_some() => OperatorCommand::FsDelete,

@@ -17,7 +17,9 @@
 //! op), USR-03 appends v0.26 (process uid:
 //! `getuid`/`setuid`/`spawn_as` plus caller-uid store
 //! enforcement), USR-04 appends v0.27 (`STORE_USERS`
-//! password/auth/secret-line subops), and AD-09 adds the typed
+//! password/auth/secret-line subops), SVC-02 appends
+//! v0.28 (`STORE_UNITS` service-unit store op), and
+//! AD-09 adds the typed
 //! userspace SDK behind the `sdk` feature; the kernel
 //! builds without it and sees only the numbers.
 mod numbers;
@@ -74,7 +76,7 @@ mod tests {
             (0, 1, 2)
         );
         // AD-09 freeze pins: version, entry ABI, window.
-        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 27));
+        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 28));
         assert_eq!(
             (
                 NODE_LINE_BYTES,
@@ -107,6 +109,17 @@ mod tests {
         assert_eq!(STORE_FS_VFS, 11);
         // USR-02 append pins: users store op + EACCES.
         assert_eq!(STORE_USERS, 12);
+        // SVC-02 append pins: units store op + subops.
+        assert_eq!(STORE_UNITS, 13);
+        assert_eq!(
+            (
+                UNIT_OP_DEFINE,
+                UNIT_OP_LIST,
+                UNIT_OP_SET_AUTOSTART,
+                UNIT_OP_RECORD_EXIT
+            ),
+            (1, 2, 3, 4)
+        );
         assert_eq!(EACCES, 13);
         assert_eq!((EEXIST, ENOTDIR, EISDIR, ENOTEMPTY), (17, 20, 21, 39));
         assert_eq!(BIG_OBJECT_MAX_BYTES, 3840);

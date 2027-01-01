@@ -76,3 +76,9 @@ USR-04 (ADR-158): `login <user>`, `logout` and
 password is the next line in kernel secret-line
 mode (code 78, no echo/checksum/history). `su`
 requires the target password unless root.
+
+SVC-02 (ADR-159): `service define|list|status|
+start|stop|restart|enable|disable` (operator
+code 79) manages persisted service units; see
+`docs/SERVICE_UNITS.md`. Root may act on any
+unit, other sessions only on their own.

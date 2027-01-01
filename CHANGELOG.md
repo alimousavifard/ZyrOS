@@ -12,6 +12,20 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- Persisted service units (SVC-02, ADR-159):
+  record v8 unit table (at most 4 units, owner
+  uid, fixed spawnable image set, restart policy
+  with bounded restarts, dependency mask,
+  autostart, persisted last exit), ABI v0.28
+  `STORE_UNITS`, shell `service` commands
+  (operator code 79, session-owner permission,
+  root any), init-inline supervision with
+  dependency order and production-boot autostart.
+  Init frame claim 21 -> 24. Guest proof
+  `scripts/test_service_units_guest.py` passes
+  locally; STATUS candidate until exact-commit
+  CI and the manual workflow package.
+
 - Password authentication and login (USR-04,
   ADR-158): salted iterated SHA-256 digests in
   record v7, shell login/logout/passwd, su needs
