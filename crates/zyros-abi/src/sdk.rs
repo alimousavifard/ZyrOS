@@ -546,6 +546,30 @@ pub fn store_units(
     Error::decode(raw).map(|value| value as usize)
 }
 
+/// LOG-01 (ADR-160): one system-log operation,
+/// init-only. `subop` is a `LOG_OP_*` constant;
+/// `payload` is the per-subop input documented in
+/// the numbers module. List results land at the
+/// buffer start.
+pub fn store_log(buffer: &mut [u8], subop: u8, payload: &[u8]) -> Result<usize, Error> {
+    if buffer.len() != FS_BUFFER_BYTES || 2 + payload.len() > FS_BUFFER_BYTES {
+        return Err(Error(EINVAL));
+    }
+    buffer[0] = subop;
+    buffer[1] = 0;
+    buffer[2..2 + payload.len()].copy_from_slice(payload);
+    // SAFETY: ptr/len describe the caller's own buffer.
+    let raw = unsafe {
+        raw_syscall(
+            SYS_STORE,
+            STORE_LOG,
+            buffer.as_mut_ptr() as u64,
+            (2 + payload.len()) as u64,
+        )
+    };
+    Error::decode(raw).map(|value| value as usize)
+}
+
 /// STO-01 (ADR-124) confirmed disk format/repair,
 /// init-only. Erases every storage slot and writes a
 /// fresh record (new node identity) before returning

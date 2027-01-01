@@ -1,10 +1,13 @@
 # ZyrOS ABI & SDK (AD-09)
 
-The user/kernel contract is **frozen at ABI v0.28**
+The user/kernel contract is **frozen at ABI v0.29**
 (ADR-107, appended by ADR-112, ADR-113, ADR-115,
 ADR-116, ADR-118, ADR-119, ADR-120, ADR-122, ADR-124,
 ADR-140, ADR-150, ADR-152, ADR-154, ADR-155,
-ADR-157, ADR-158 and ADR-159). SVC-02 appends
+ADR-157, ADR-158, ADR-159 and ADR-160). LOG-01
+appends no syscall number: it adds the
+`STORE_LOG` (14) op to `store` (persistent
+system log, init-only). SVC-02 appends
 no syscall number: it adds the `STORE_UNITS`
 (13) op to `store` (persisted service units,
 init-only). USR-03 appends `getuid` (21), `setuid`
@@ -52,7 +55,7 @@ Rust init (`userspace/init`) runs entirely on the SDK. The single source of trut
 every ring-3 program compile against the same
 constants, so the two sides cannot drift. The
 `zyros-abi` package version tracks the ABI minor
-(`0.28.0` for ABI v0.28, ADR-126); every append
+(`0.29.0` for ABI v0.29, ADR-126); every append
 bumps the package version and this document
 together.
 
@@ -63,8 +66,8 @@ Four distinct numbers; do not conflate them:
 | Number | Value | Source of truth |
 |---|---|---|
 | Kernel package | `0.4.1` | root `Cargo.toml` |
-| ABI protocol | v0.28 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
-| `zyros-abi` package | `0.28.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
+| ABI protocol | v0.29 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
+| `zyros-abi` package | `0.29.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
 | Entry ABI | v1 | `ENTRY_ABI_VERSION` in `crates/zyros-abi/src/numbers.rs` |
 
 ## Compatibility rules
@@ -301,6 +304,17 @@ Init-only; mutations append one v8 record and
 flush before returning. SDK wrapper
 `sdk::store_units`. Shell `service ...` is
 operator code 79.
+
+LOG-01 system log (ABI v0.29, ADR-160):
+`STORE_LOG` (14) subops 1 append (payload
+level/source/message; kernel sanitizes the
+message to `[a-z0-9._-]` truncated to 20 bytes)
+and 2 list (level filter, 255 = all; count byte
+plus `seq:boot:level:source:msg` entries).
+Init-only; append is one v9 record flushed
+before returning. SDK wrapper `sdk::store_log`.
+Shell `log [tail <n>] [info|warn|error]` is
+operator code 80, root/operator sessions only.
 
 ## SDK
 

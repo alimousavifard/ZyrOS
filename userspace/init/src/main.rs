@@ -41,13 +41,14 @@ use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 use zyros_abi::sdk::{self, Error};
 use zyros_abi::{
     DATA_VA, EACCES, EAGAIN, EBUSY, ECHILD, EEXIST, EINVAL, EISDIR, ENOENT, ENOMEM, ENOSPC,
-    ENOTDIR, ENOTEMPTY, EPERM, EPIPE, INIT_BOOT_FLAG_DEMO, NODE_OP_AGENT, NODE_OP_DEVICE,
-    NODE_OP_HEALTH, NODE_OP_STATUS, POWER_REBOOT, POWER_SHUTDOWN, SVC_CONTROL_RESTART,
-    SVC_CONTROL_START, SVC_CONTROL_STOP, UNIT_OP_DEFINE, UNIT_OP_LIST, UNIT_OP_RECORD_EXIT,
-    UNIT_OP_SET_AUTOSTART, USER_OP_AUTH, USER_OP_CHECK, USER_OP_CHMOD, USER_OP_CHOWN,
-    USER_OP_CREATE, USER_OP_DISABLE, USER_OP_LIST, USER_OP_META, USER_OP_PASSWD, USER_OP_READ_AS,
-    USER_OP_SECRET_NEXT, USER_OP_WRITE_AS, VFS_OP_DELETE, VFS_OP_GET, VFS_OP_GET_BIG, VFS_OP_LIST,
-    VFS_OP_MKDIR, VFS_OP_PUT, VFS_OP_PUT_BIG, VFS_OP_RENAME, VFS_OP_RMDIR, VFS_OP_STAT,
+    ENOTDIR, ENOTEMPTY, EPERM, EPIPE, INIT_BOOT_FLAG_DEMO, LOG_OP_APPEND, LOG_OP_LIST,
+    NODE_OP_AGENT, NODE_OP_DEVICE, NODE_OP_HEALTH, NODE_OP_STATUS, POWER_REBOOT, POWER_SHUTDOWN,
+    SVC_CONTROL_RESTART, SVC_CONTROL_START, SVC_CONTROL_STOP, UNIT_OP_DEFINE, UNIT_OP_LIST,
+    UNIT_OP_RECORD_EXIT, UNIT_OP_SET_AUTOSTART, USER_OP_AUTH, USER_OP_CHECK, USER_OP_CHMOD,
+    USER_OP_CHOWN, USER_OP_CREATE, USER_OP_DISABLE, USER_OP_LIST, USER_OP_META, USER_OP_PASSWD,
+    USER_OP_READ_AS, USER_OP_SECRET_NEXT, USER_OP_WRITE_AS, VFS_OP_DELETE, VFS_OP_GET,
+    VFS_OP_GET_BIG, VFS_OP_LIST, VFS_OP_MKDIR, VFS_OP_PUT, VFS_OP_PUT_BIG, VFS_OP_RENAME,
+    VFS_OP_RMDIR, VFS_OP_STAT,
 };
 
 /// Operator reply texts, byte-exact with the blob's
@@ -575,6 +576,33 @@ fn sync_services(services: &mut Services) {
     }
 }
 
+/// LOG-01: best-effort persistent event. A refused
+/// append (read-only mount, full packed region,
+/// quota) drops the event and never fails the
+/// operation being logged. Messages are sanitized
+/// in the kernel; callers pass only fixed words and
+/// validated names, never a secret.
+fn log_event(level: u8, source: u8, msg: &[u8]) {
+    let mut payload = [0u8; 24];
+    payload[0] = level;
+    payload[1] = source;
+    let len = msg.len().min(20);
+    payload[2..2 + len].copy_from_slice(&msg[..len]);
+    let _ = sdk::store_log(out(), LOG_OP_APPEND, &payload[..2 + len]);
+}
+
+/// LOG-01: event message `prefix + name` (both
+/// already validated/sanitized shapes).
+fn log_event_name(level: u8, source: u8, prefix: &[u8], name: &[u8]) {
+    let mut msg = [0u8; 20];
+    let mut len = prefix.len().min(20);
+    msg[..len].copy_from_slice(&prefix[..len]);
+    let take = name.len().min(20 - len);
+    msg[len..len + take].copy_from_slice(&name[..take]);
+    len += take;
+    log_event(level, source, &msg[..len]);
+}
+
 /// The operator loop: park in opcmd for one console
 /// line at a time and execute the parsed command
 /// until shutdown/reboot. Command codes are the
@@ -606,7 +634,10 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
         if !demo && matches!(code, 4 | 5 | 6 | 12 | 14..=28) {
             sync_services(services);
         }
-        if (59..=79).contains(&code) || (sh_active() && code == 1) {
+        // Code 74 (spawn-as) is an operator command,
+        // not a shell command, despite sitting inside
+        // the shell code range.
+        if matches!(code, 59..=73 | 75..=80) || (sh_active() && code == 1) {
             shell_command(code);
             continue;
         }
@@ -2069,7 +2100,111 @@ fn sh_arg_path(verb_len: usize) -> Option<([u8; 64], usize)> {
 }
 
 fn sh_denied() {
+    let (user, user_len) = sh_user();
+    log_event_name(1, 4, b"deny_", &user[..user_len]);
     reply(b"sh: denied\n");
+}
+
+/// LOG-01 `log [tail <n>] [info|warn|error]`:
+/// root/operator sessions only. Prints the last
+/// `n` matching ring entries, oldest first.
+fn sh_log() {
+    let (user, user_len) = sh_user();
+    if &user[..user_len] != b"root" && &user[..user_len] != b"operator" {
+        sh_denied();
+        return;
+    }
+    let total = line_len();
+    let mut text = [0u8; 128];
+    text[..total].copy_from_slice(&line()[..total]);
+    let mut tail = 6usize;
+    let mut filter = 255u8;
+    let mut tokens = text[..total].split(|&byte| byte == b' ');
+    let _ = tokens.next();
+    while let Some(token) = tokens.next() {
+        match token {
+            b"tail" => {
+                if let Some(count) = tokens.next() {
+                    if count.len() == 1 && (b'1'..=b'6').contains(&count[0]) {
+                        tail = usize::from(count[0] - b'0');
+                    }
+                }
+            }
+            b"info" => filter = 0,
+            b"warn" => filter = 1,
+            b"error" => filter = 2,
+            _ => {}
+        }
+    }
+    let len = match sdk::store_log(out(), LOG_OP_LIST, &[filter]) {
+        Ok(len) if (1..=256).contains(&len) => len,
+        Ok(_) => bad(),
+        Err(error) => {
+            fs_error_reply(error);
+            return;
+        }
+    };
+    let mut listing = [0u8; 256];
+    listing[..len].copy_from_slice(&out()[..len]);
+    let count = usize::from(listing[0]);
+    if count == 0 {
+        reply(b"log: empty\n");
+        return;
+    }
+    // Entries are space-joined seq:boot:level:source:msg.
+    let mut starts = [0usize; 6];
+    let mut seen = 0usize;
+    let mut at = 1usize;
+    while at < len && seen < 6 {
+        starts[seen] = at;
+        seen += 1;
+        while at < len && listing[at] != b' ' {
+            at += 1;
+        }
+        at += 1;
+    }
+    let levels: [&[u8]; 3] = [b"info", b"warn", b"error"];
+    let sources: [&[u8]; 6] = [
+        b"kernel", b"boot", b"login", b"service", b"perm", b"install",
+    ];
+    let first = seen.saturating_sub(tail);
+    for index in first..seen {
+        let start = starts[index];
+        let mut end = start;
+        while end < len && listing[end] != b' ' {
+            end += 1;
+        }
+        // Split seq:boot:level:source:msg.
+        let mut fields = [(0usize, 0usize); 5];
+        let mut field = 0usize;
+        let mut field_start = start;
+        let mut cursor = start;
+        while cursor <= end && field < 5 {
+            if cursor == end || listing[cursor] == b':' {
+                fields[field] = (field_start, cursor);
+                field += 1;
+                field_start = cursor + 1;
+            }
+            cursor += 1;
+        }
+        if field != 5 {
+            bad();
+        }
+        let level = listing[fields[2].0] - b'0';
+        let source = listing[fields[3].0] - b'0';
+        let mut out_at = push_bytes(0, b"log: ");
+        out_at = push_bytes(out_at, &listing[fields[0].0..fields[0].1]);
+        out_at = push_bytes(out_at, b" boot=");
+        out_at = push_bytes(out_at, &listing[fields[1].0..fields[1].1]);
+        out_at = push_bytes(out_at, b" ");
+        out_at = push_bytes(out_at, levels[usize::from(level.min(2))]);
+        out_at = push_bytes(out_at, b" ");
+        out_at = push_bytes(out_at, sources[usize::from(source.min(5))]);
+        out_at = push_bytes(out_at, b" ");
+        out_at = push_bytes(out_at, &listing[fields[4].0..fields[4].1]);
+        out()[out_at] = b'\n';
+        write_exact(&out()[..out_at + 1]);
+    }
 }
 
 fn shell_command(code: u64) {
@@ -2103,7 +2238,7 @@ fn shell_command(code: u64) {
     }
     match code {
         1 => reply(
-            b"sh: pwd cd ls cat echo mkdir rmdir rm mv stat whoami su login logout passwd service history help exit\n",
+            b"sh: pwd cd ls cat echo mkdir rmdir rm mv stat whoami su login logout passwd service log history help exit\n",
         ),
         60 => {
             let (cwd, cwd_len) = sh_cwd();
@@ -2164,6 +2299,7 @@ fn shell_command(code: u64) {
             return;
         }
         79 => service_command(),
+        80 => sh_log(),
         73 => {
             sh_clear_pending();
             // SAFETY: single-threaded init statics.
@@ -2323,6 +2459,7 @@ fn sh_secret() {
                     sh_clear_pending();
                     // SAFETY: single-threaded init statics.
                     unsafe { *addr_of_mut!(SH_ATTEMPTS) = 0 };
+                    log_event_name(0, 2, b"login_ok_", &name[..name_len]);
                     sh_land(&name[..name_len]);
                     reply(b"sh: login ok\n");
                 }
@@ -2336,6 +2473,7 @@ fn sh_secret() {
                 }
                 Err(_) => {
                     sh_clear_pending();
+                    log_event_name(1, 2, b"login_fail_", &name[..name_len]);
                     sh_auth_failed();
                 }
             }
@@ -3034,6 +3172,7 @@ fn start_unit(
                     }
                 }
                 unit_set_runtime(index, pid, 1);
+                log_event_name(0, 3, b"start_", unit.name_bytes());
                 let mut cursor = push_bytes(0, b"service: ");
                 cursor = push_bytes(cursor, unit.name_bytes());
                 cursor = push_bytes(cursor, b" running pid=");
@@ -3067,6 +3206,7 @@ fn start_unit(
         record_unit_exit(&unit, status);
         let failed = status != 0;
         if failed && unit.policy == 1 && restarts_used < unit.restarts {
+            log_event_name(2, 3, b"crash_", unit.name_bytes());
             let mut cursor = push_bytes(0, b"service: ");
             cursor = push_bytes(cursor, unit.name_bytes());
             cursor = push_bytes(cursor, b" restart=");
@@ -3080,6 +3220,12 @@ fn start_unit(
             continue;
         }
         unit_set_runtime(index, 0, if failed { 3 } else { 4 });
+        log_event_name(
+            if failed { 2 } else { 0 },
+            3,
+            if failed { b"failed_" } else { b"exited_" },
+            unit.name_bytes(),
+        );
         let mut cursor = push_bytes(0, b"service: ");
         cursor = push_bytes(cursor, unit.name_bytes());
         cursor = push_bytes(cursor, if failed { b" failed" } else { b" exited" });
@@ -3127,6 +3273,7 @@ fn stop_unit(index: usize, units: &[Unit; 4]) {
                 3
             };
             unit_set_runtime(index, 0, state);
+            log_event_name(0, 3, b"stop_", unit.name_bytes());
             let mut cursor = push_bytes(0, b"service: ");
             cursor = push_bytes(cursor, unit.name_bytes());
             cursor = push_bytes(
@@ -3366,7 +3513,10 @@ fn spawn_as_command() {
 /// keeps serving after each.
 fn format_command() {
     match sdk::store_format() {
-        Ok(0) => reply(REPLY_FORMAT_DONE),
+        Ok(0) => {
+            log_event(1, 5, b"format_ok");
+            reply(REPLY_FORMAT_DONE);
+        }
         Ok(_) => bad(),
         Err(Error(EPERM)) => reply(REPLY_FORMAT_REFUSED),
         Err(_) => reply(REPLY_FORMAT_ERROR),
@@ -3383,7 +3533,10 @@ fn install_format_command() {
     let mut suffix = [0u8; 8];
     suffix.copy_from_slice(&line()[total - 8..total]);
     match sdk::store_install_format(&suffix) {
-        Ok(0) => reply(REPLY_INSTALL_FORMATTED),
+        Ok(0) => {
+            log_event(0, 5, b"install_ok");
+            reply(REPLY_INSTALL_FORMATTED);
+        }
         Ok(_) => bad(),
         Err(Error(EPERM)) => reply(REPLY_INSTALL_REFUSED),
         Err(Error(EBUSY)) => reply(REPLY_INSTALL_BUSY),
@@ -3401,7 +3554,10 @@ fn repair_gpt_command() {
     let mut suffix = [0u8; 8];
     suffix.copy_from_slice(&line()[total - 8..total]);
     match sdk::store_gpt_repair(&suffix) {
-        Ok(0) => reply(REPLY_REPAIR_DONE),
+        Ok(0) => {
+            log_event(0, 5, b"repair_ok");
+            reply(REPLY_REPAIR_DONE);
+        }
         Ok(_) => bad(),
         Err(Error(EPERM)) => reply(REPLY_REPAIR_REFUSED),
         Err(Error(EBUSY)) => reply(REPLY_REPAIR_BUSY),

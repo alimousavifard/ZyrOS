@@ -27,23 +27,27 @@ pub const IMAGE_ELF_MALFORMED: u64 = 7;
 /// (magic/pid slots, when no segment covers it) and exactly
 /// the distinct pages its segments cover -- 10 frames for a
 /// blob or the hand-laid ELF, more for a multi-page Rust
-/// program, never a flat reservation.
-pub const ELF_MAX_FILE_BYTES: usize = 65536;
+/// program, never a flat reservation. LOG-01
+/// (ADR-160) raises the file cap 64 -> 72 KiB: the
+/// init file with the log command is ~66 KiB while
+/// its mapped memsz stays under the 60 KiB quota.
+pub const ELF_MAX_FILE_BYTES: usize = 73728;
 pub const ELF_MAX_PHDRS: usize = 8;
 pub const ELF_MAX_SEGMENTS: usize = 4;
 /// Per-process quota: total mapped segment bytes.
 /// NET-03 (ADR-130) raised 32 -> 40 KiB for netsvc;
 /// SHL-01 (ADR-156) raised 40 -> 48 KiB for the
-/// shell; SVC-02 (ADR-159) raises 48 -> 60 KiB:
-/// init with service units is ~54 KiB total memsz
-/// over 15 segment pages; the pages (15) and child
-/// frames (24) bounds are unchanged and now exact.
+/// shell; SVC-02 (ADR-159) raised 48 -> 60 KiB;
+/// LOG-01 (ADR-160) keeps 60 KiB: init with the log
+/// command is ~56 KiB total memsz over 16 segment
+/// pages, so the page bound rises 15 -> 16 and the
+/// child-frame bound 24 -> 25.
 pub const ELF_QUOTA_MEM_BYTES: u64 = 61440;
 /// Per-process quota: distinct mapped segment pages.
-pub const ELF_QUOTA_PAGES: u64 = 15;
+pub const ELF_QUOTA_PAGES: u64 = 16;
 /// Per-process quota: total Buddy frames one child may
 /// claim (tables + stack + data page + segment pages).
-pub const PROCESS_FRAME_QUOTA: u64 = 24;
+pub const PROCESS_FRAME_QUOTA: u64 = 25;
 /// Frames every child claims for its cloned page tables
 /// (root, PDPT, PD, PT).
 pub const PROCESS_TABLE_FRAMES: u64 = 4;

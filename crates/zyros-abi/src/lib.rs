@@ -18,7 +18,8 @@
 //! `getuid`/`setuid`/`spawn_as` plus caller-uid store
 //! enforcement), USR-04 appends v0.27 (`STORE_USERS`
 //! password/auth/secret-line subops), SVC-02 appends
-//! v0.28 (`STORE_UNITS` service-unit store op), and
+//! v0.28 (`STORE_UNITS` service-unit store op), LOG-01
+//! appends v0.29 (`STORE_LOG` system-log store op), and
 //! AD-09 adds the typed
 //! userspace SDK behind the `sdk` feature; the kernel
 //! builds without it and sees only the numbers.
@@ -76,7 +77,7 @@ mod tests {
             (0, 1, 2)
         );
         // AD-09 freeze pins: version, entry ABI, window.
-        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 28));
+        assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 29));
         assert_eq!(
             (
                 NODE_LINE_BYTES,
@@ -111,6 +112,7 @@ mod tests {
         assert_eq!(STORE_USERS, 12);
         // SVC-02 append pins: units store op + subops.
         assert_eq!(STORE_UNITS, 13);
+        assert_eq!(STORE_LOG, 14);
         assert_eq!(
             (
                 UNIT_OP_DEFINE,

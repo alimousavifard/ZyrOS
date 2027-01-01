@@ -211,6 +211,44 @@ pub const UNIT_NEVER_RAN: i16 = -1;
 /// record validator rejects any other byte, so a
 /// unit can never name an arbitrary image.
 pub const UNIT_IMAGES: [u8; 5] = [1, 2, 8, 9, 11];
+/// LOG-01 (ADR-160) record version carrying a
+/// bounded system-log ring after the unit table.
+/// Older kernels class it unsupported (FIX-02) and
+/// never overwrite it. A v9 record always carries
+/// every earlier tail table (password and unit
+/// tables possibly empty) plus at least one log
+/// entry, so the log tail offset is unambiguous.
+pub const RECORD_VERSION_V9: u32 = 9;
+/// LOG-01 log-table marker after the unit table.
+pub const LOG_TABLE_MARKER: u8 = 0x4c;
+/// LOG-01: ring capacity. The 404-byte packed
+/// region is the tighter bound when objects,
+/// users, digests and units coexist; an append
+/// that cannot fit is classed Full and the event
+/// is dropped, never a partial write.
+pub const MAX_LOG_ENTRIES: usize = 6;
+/// LOG-01: maximum sanitized message length. The
+/// message charset is `[a-z0-9._-]` (anything else
+/// is folded to `_` at append), so a log line can
+/// never carry a secret, a space-separated field
+/// injection, or console escapes.
+pub const LOG_MSG_MAX_BYTES: usize = 20;
+/// LOG-01 levels.
+pub const LOG_LEVEL_INFO: u8 = 0;
+#[allow(dead_code)] // record contract; init emits these sources
+pub const LOG_LEVEL_WARN: u8 = 1;
+pub const LOG_LEVEL_ERROR: u8 = 2;
+/// LOG-01 sources.
+#[allow(dead_code)] // record contract; init emits these sources
+pub const LOG_SRC_KERNEL: u8 = 0;
+pub const LOG_SRC_BOOT: u8 = 1;
+#[allow(dead_code)] // record contract; init emits these sources
+pub const LOG_SRC_LOGIN: u8 = 2;
+#[allow(dead_code)] // record contract; init emits these sources
+pub const LOG_SRC_SERVICE: u8 = 3;
+#[allow(dead_code)] // record contract; init emits these sources
+pub const LOG_SRC_PERM: u8 = 4;
+pub const LOG_SRC_INSTALL: u8 = 5;
 /// USR-02 built-in root uid. Root bypasses mode bits
 /// in access checks; it cannot be disabled.
 pub const ROOT_UID: u16 = 0;
@@ -724,6 +762,48 @@ impl Record {
         })
     }
 
+    /// LOG-01: byte offset of the log table (v9 tail
+    /// after the unit table), if present. Legacy
+    /// records (v8 and older) have no log table and
+    /// decode with zero entries.
+    pub fn log_table_offset(&self) -> Option<usize> {
+        let mut cursor = self.unit_table_offset()? + 2;
+        for _ in 0..self.unit_count() {
+            cursor += 10 + usize::from(self.objects[cursor + 9]);
+        }
+        (cursor < self.objects_len && self.objects[cursor] == LOG_TABLE_MARKER).then_some(cursor)
+    }
+
+    /// LOG-01: number of persisted log entries.
+    pub fn log_count(&self) -> usize {
+        self.log_table_offset()
+            .map_or(0, |at| usize::from(self.objects[at + 1]))
+    }
+
+    /// LOG-01: the `index`-th log entry, oldest
+    /// first. Entry layout: seq u32, boot u16,
+    /// level u8, source u8, msg_len u8, msg.
+    pub fn log_at(&self, index: usize) -> Option<LogEntry> {
+        let mut cursor = self.log_table_offset()? + 2;
+        for entry in 0..self.log_count() {
+            let msg_len = usize::from(self.objects[cursor + 8]);
+            if entry == index {
+                let mut log = LogEntry {
+                    seq: u32::from_le_bytes(self.objects[cursor..cursor + 4].try_into().ok()?),
+                    boot: u16::from_le_bytes([self.objects[cursor + 4], self.objects[cursor + 5]]),
+                    level: self.objects[cursor + 6],
+                    source: self.objects[cursor + 7],
+                    msg_len,
+                    msg: [0; LOG_MSG_MAX_BYTES],
+                };
+                log.msg[..msg_len].copy_from_slice(&self.objects[cursor + 9..cursor + 9 + msg_len]);
+                return Some(log);
+            }
+            cursor += 9 + msg_len;
+        }
+        None
+    }
+
     /// USR-04: verify `password` for `name` against
     /// the persisted digest, constant-time. A user
     /// with no digest (every legacy v6 user) classes
@@ -1044,6 +1124,32 @@ impl UnitInfo {
     pub fn name_bytes(&self) -> &[u8] {
         &self.name[..self.name_len]
     }
+}
+
+/// LOG-01 (ADR-160): one persisted system-log
+/// entry. `seq` is a per-store monotonic counter
+/// (never reused within the ring's lifetime),
+/// `boot` the boot counter at append time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogEntry {
+    pub seq: u32,
+    pub boot: u16,
+    pub level: u8,
+    pub source: u8,
+    pub msg_len: usize,
+    pub msg: [u8; LOG_MSG_MAX_BYTES],
+}
+
+impl LogEntry {
+    pub fn msg_bytes(&self) -> &[u8] {
+        &self.msg[..self.msg_len]
+    }
+}
+
+/// LOG-01: whether a persisted log message byte is
+/// in the sanitized charset.
+pub fn log_msg_byte_is_valid(byte: u8) -> bool {
+    byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-')
 }
 
 /// USR-02 built-in identities, present on every mount
@@ -1551,7 +1657,9 @@ fn validate_user_meta_tail(
     // Tail form: 0 = v6 (user/meta only), 1 = v7
     // (+ password table, at least one digest),
     // 2 = v8 (+ password table, possibly empty,
-    // + unit table with at least one unit).
+    // + unit table with at least one unit),
+    // 3 = v9 (+ password/unit tables, possibly
+    // empty, + log ring with at least one entry).
     tail_form: u8,
 ) -> Option<usize> {
     if cursor + 2 > OBJECT_REGION_BYTES || region[cursor] != USER_TABLE_MARKER {
@@ -1690,18 +1798,20 @@ fn validate_user_meta_tail(
             cursor = end;
         }
     }
-    if tail_form == 2 {
+    if tail_form >= 2 {
         // SVC-02: unit table. The writer only
         // upgrades on the first define, so a v8
-        // record always carries at least one unit;
-        // owners are known users, images are in the
-        // spawnable set, names unique, dependency
-        // masks acyclic (self-dep included).
+        // record always carries at least one unit
+        // (a v9 record may carry an empty unit table
+        // before its log ring); owners are known
+        // users, images are in the spawnable set,
+        // names unique, dependency masks acyclic
+        // (self-dep included).
         if cursor + 2 > OBJECT_REGION_BYTES || region[cursor] != UNIT_TABLE_MARKER {
             return None;
         }
         let units = usize::from(region[cursor + 1]);
-        if units == 0 || units > MAX_UNITS {
+        if units > MAX_UNITS || (tail_form == 2 && units == 0) {
             return None;
         }
         cursor += 2;
@@ -1742,6 +1852,51 @@ fn validate_user_meta_tail(
         }
         if !unit_masks_acyclic(&masks, units) {
             return None;
+        }
+    }
+    if tail_form == 3 {
+        // LOG-01: log ring. The writer only upgrades
+        // on the first event, so a v9 record always
+        // carries at least one entry; sequences are
+        // strictly increasing (oldest first), levels
+        // and sources are in range, and every message
+        // byte is in the sanitized charset, so a
+        // torn or forged tail cannot smuggle console
+        // escapes or a secret into `log` output.
+        if cursor + 2 > OBJECT_REGION_BYTES || region[cursor] != LOG_TABLE_MARKER {
+            return None;
+        }
+        let entries = usize::from(region[cursor + 1]);
+        if entries == 0 || entries > MAX_LOG_ENTRIES {
+            return None;
+        }
+        cursor += 2;
+        let mut last_seq = 0u32;
+        for _ in 0..entries {
+            if cursor + 9 > OBJECT_REGION_BYTES {
+                return None;
+            }
+            let seq = u32::from_le_bytes(region[cursor..cursor + 4].try_into().ok()?);
+            let boot = u16::from_le_bytes([region[cursor + 4], region[cursor + 5]]);
+            let level = region[cursor + 6];
+            let source = region[cursor + 7];
+            let msg_len = usize::from(region[cursor + 8]);
+            let end = cursor + 9 + msg_len;
+            if end > OBJECT_REGION_BYTES
+                || seq <= last_seq
+                || boot == 0
+                || level > LOG_LEVEL_ERROR
+                || source > LOG_SRC_INSTALL
+                || msg_len == 0
+                || msg_len > LOG_MSG_MAX_BYTES
+                || !region[cursor + 9..end]
+                    .iter()
+                    .all(|&byte| log_msg_byte_is_valid(byte))
+            {
+                return None;
+            }
+            last_seq = seq;
+            cursor = end;
         }
     }
     Some(cursor)
@@ -1921,6 +2076,7 @@ fn validate_object_region(region: &[u8; OBJECT_REGION_BYTES], version: u32) -> O
                 big_name,
                 &table[..entries],
                 match version {
+                    RECORD_VERSION_V9 => 3,
                     RECORD_VERSION_V8 => 2,
                     RECORD_VERSION_V7 => 1,
                     _ => 0,
@@ -2063,6 +2219,8 @@ pub fn encode_record(record: &Record) -> [u8; SECTOR_BYTES] {
     sector[..8].copy_from_slice(RECORD_MAGIC);
     let version = if record.objects_len == 0 {
         RECORD_VERSION
+    } else if record.log_count() > 0 {
+        RECORD_VERSION_V9
     } else if record.unit_count() > 0 {
         RECORD_VERSION_V8
     } else if record.passwd_count() > 0 {
@@ -2120,6 +2278,7 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
         && version != RECORD_VERSION_V6
         && version != RECORD_VERSION_V7
         && version != RECORD_VERSION_V8
+        && version != RECORD_VERSION_V9
         && stored_crc == sector_crc(sector)
     {
         return (SlotClass::Unsupported, None);
@@ -2132,7 +2291,8 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
             && version != RECORD_VERSION_V5
             && version != RECORD_VERSION_V6
             && version != RECORD_VERSION_V7
-            && version != RECORD_VERSION_V8)
+            && version != RECORD_VERSION_V8
+            && version != RECORD_VERSION_V9)
         || stored_crc != sector_crc(sector)
     {
         return (SlotClass::Corrupt, None);
@@ -2695,6 +2855,15 @@ enum TailEdit<'a> {
         name: &'a [u8],
         status: i16,
     },
+    /// LOG-01: append one sanitized log entry
+    /// (ring wrap drops the oldest). `boot` is the
+    /// boot counter the new record carries.
+    AppendLog {
+        level: u8,
+        source: u8,
+        boot: u16,
+        msg: &'a [u8],
+    },
 }
 
 impl StoreState {
@@ -2982,7 +3151,88 @@ impl StoreState {
     pub fn boot_record(&self) -> Option<Record> {
         let mut record = self.next_record()?;
         record.boot_count = self.record.boot_count.checked_add(1)?;
+        // LOG-01: the boot event rides the same
+        // append as the boot-counter increment, so
+        // it is atomic with it and costs no extra
+        // sequence. Best-effort: a packed region too
+        // full for the log tail keeps the verbatim
+        // record instead of failing the boot append.
+        if self.writable() {
+            let boot = u16::try_from(record.boot_count).unwrap_or(u16::MAX);
+            if let Ok(logged) =
+                self.log_record_on(record, LOG_LEVEL_INFO, LOG_SRC_BOOT, boot, b"boot")
+            {
+                return Some(logged);
+            }
+        }
         Some(record)
+    }
+
+    /// LOG-01: rebuild `base`'s packed region with
+    /// one log entry appended (ring wrap drops the
+    /// oldest). The message is sanitized here:
+    /// truncated to the bound, every byte outside
+    /// `[a-z0-9._-]` folded to `_`, so no caller can
+    /// persist a secret or console escape verbatim.
+    fn log_record_on(
+        &self,
+        mut base: Record,
+        level: u8,
+        source: u8,
+        boot: u16,
+        msg: &[u8],
+    ) -> Result<Record, FsError> {
+        if level > LOG_LEVEL_ERROR || source > LOG_SRC_INSTALL || msg.is_empty() {
+            return Err(FsError::InvalidData);
+        }
+        let mut clean = [b'_'; LOG_MSG_MAX_BYTES];
+        let clean_len = msg.len().min(LOG_MSG_MAX_BYTES);
+        for (slot, &byte) in clean.iter_mut().zip(&msg[..clean_len]) {
+            let lowered = byte.to_ascii_lowercase();
+            *slot = if log_msg_byte_is_valid(lowered) {
+                lowered
+            } else {
+                b'_'
+            };
+        }
+        let mut objects = [0u8; OBJECT_REGION_BYTES];
+        let cursor = self
+            .record
+            .vfs_table_offset()
+            .unwrap_or(self.record.objects_len);
+        let cursor = if cursor == 0 { 1 } else { cursor };
+        objects[..cursor].copy_from_slice(&self.record.objects[..cursor]);
+        let len = self
+            .write_vfs_table(
+                &mut objects,
+                cursor,
+                VfsAction::Keep,
+                TailEdit::AppendLog {
+                    level,
+                    source,
+                    boot,
+                    msg: &clean[..clean_len],
+                },
+            )
+            .ok_or(FsError::Full)?;
+        base.objects_len = len;
+        base.objects = objects;
+        Ok(base)
+    }
+
+    /// LOG-01: append one system-log event in its
+    /// own record (flush before return at the
+    /// syscall layer). Refused classed on a
+    /// read-only mount or a full packed region;
+    /// callers treat event logging as best-effort
+    /// and never fail the operation being logged.
+    pub fn log_append_record(&self, level: u8, source: u8, msg: &[u8]) -> Result<Record, FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        let base = self.next_record().ok_or(FsError::SequenceExhausted)?;
+        let boot = u16::try_from(self.record.boot_count).unwrap_or(u16::MAX);
+        self.log_record_on(base, level, source, boot, msg)
     }
 
     /// Whether the mounted record already carries a node
@@ -3240,10 +3490,13 @@ impl StoreState {
                 | TailEdit::SetUnitAutostart { .. }
                 | TailEdit::RecordUnitExit { .. }
         );
+        let log_edit = matches!(tail, TailEdit::AppendLog { .. });
+        let has_log = self.record.log_count() > 0 || log_edit;
         if self.record.passwd_count() == 0
             && replacing.is_none()
             && self.record.unit_count() == 0
             && !unit_edit
+            && !has_log
         {
             return Some(at);
         }
@@ -3283,13 +3536,14 @@ impl StoreState {
         }
         objects[passwd_at] = PASSWD_TABLE_MARKER;
         objects[passwd_at + 1] = entries as u8;
+        let passwd_entries = entries;
         // SVC-02 unit table: mounted units are
         // preserved verbatim across every mutation;
         // the tail edit appends one unit or rewrites
         // one unit's autostart/last_exit in place in
         // the rebuilt region. No units and no edit
         // keeps the v6/v7 form above.
-        if self.record.unit_count() == 0 && !unit_edit {
+        if self.record.unit_count() == 0 && !unit_edit && !has_log {
             return Some(at);
         }
         if at + 2 > OBJECT_REGION_BYTES {
@@ -3374,6 +3628,131 @@ impl StoreState {
         }
         objects[unit_at] = UNIT_TABLE_MARKER;
         objects[unit_at + 1] = units as u8;
+        // LOG-01 log ring: mounted entries are
+        // preserved verbatim across every mutation;
+        // the tail edit appends one entry, dropping
+        // the oldest past the ring capacity. No
+        // entries and no edit keeps the v6/v7/v8
+        // form above.
+        if !has_log {
+            return Some(at);
+        }
+        if at + 2 > OBJECT_REGION_BYTES {
+            return None;
+        }
+        let log_at = at;
+        at += 2;
+        let mut entries = 0usize;
+        let mut emit_log = |objects: &mut [u8; OBJECT_REGION_BYTES],
+                            at: &mut usize,
+                            seq: u32,
+                            boot: u16,
+                            level: u8,
+                            source: u8,
+                            msg: &[u8]|
+         -> Option<()> {
+            let end = *at + 9 + msg.len();
+            if entries >= MAX_LOG_ENTRIES || end > OBJECT_REGION_BYTES {
+                return None;
+            }
+            objects[*at..*at + 4].copy_from_slice(&seq.to_le_bytes());
+            objects[*at + 4..*at + 6].copy_from_slice(&boot.to_le_bytes());
+            objects[*at + 6] = level;
+            objects[*at + 7] = source;
+            objects[*at + 8] = msg.len() as u8;
+            objects[*at + 9..end].copy_from_slice(msg);
+            *at = end;
+            entries += 1;
+            Some(())
+        };
+        let mounted = self.record.log_count();
+        let mut skip = if log_edit && mounted >= MAX_LOG_ENTRIES {
+            mounted + 1 - MAX_LOG_ENTRIES
+        } else {
+            0
+        };
+        // LOG-01: the log never blocks the operation
+        // being preserved across. When the packed
+        // region cannot hold the whole ring beside a
+        // non-log mutation, the oldest entries are
+        // evicted; an append evicts down to its own
+        // new entry.
+        let new_bytes = match tail {
+            TailEdit::AppendLog { msg, .. } => 9 + msg.len(),
+            _ => 0,
+        };
+        loop {
+            let mut needed = 2 + new_bytes;
+            for index in skip..mounted {
+                needed += 9 + self.record.log_at(index)?.msg_bytes().len();
+            }
+            let floor = if log_edit {
+                mounted
+            } else {
+                mounted.saturating_sub(1)
+            };
+            if at + needed <= OBJECT_REGION_BYTES || skip >= floor {
+                break;
+            }
+            skip += 1;
+        }
+        if !log_edit && skip < mounted {
+            // Even the newest entry cannot fit beside
+            // this mutation: drop the whole ring and
+            // fall back to the pre-log record form
+            // (v6/v7/v8 by what remains). The next
+            // event restarts the sequence; the log is
+            // a last-events journal, never a blocker.
+            let mut needed = 2usize;
+            for index in skip..mounted {
+                needed += 9 + self.record.log_at(index)?.msg_bytes().len();
+            }
+            if at + needed > OBJECT_REGION_BYTES {
+                return Some(if units > 0 {
+                    log_at
+                } else if passwd_entries > 0 {
+                    unit_at
+                } else {
+                    passwd_at
+                });
+            }
+        }
+        let mut last_seq = 0u32;
+        for index in 0..mounted {
+            let entry = self.record.log_at(index)?;
+            last_seq = entry.seq;
+            if index < skip {
+                continue;
+            }
+            emit_log(
+                objects,
+                &mut at,
+                entry.seq,
+                entry.boot,
+                entry.level,
+                entry.source,
+                entry.msg_bytes(),
+            )?;
+        }
+        if let TailEdit::AppendLog {
+            level,
+            source,
+            boot,
+            msg,
+        } = tail
+        {
+            emit_log(
+                objects,
+                &mut at,
+                last_seq.checked_add(1)?,
+                boot,
+                level,
+                source,
+                msg,
+            )?;
+        }
+        objects[log_at] = LOG_TABLE_MARKER;
+        objects[log_at + 1] = entries as u8;
         Some(at)
     }
 
@@ -4911,12 +5290,14 @@ mod tests {
     #[test]
     fn fs01_objects_round_trip_reboot_and_v2_compat() {
         let (disk, state) = mounted_with_objects();
-        // Object-free records stay v2; object records are v3.
+        // LOG-01: the boot append carries the boot
+        // event, so the boot record and every later
+        // whole-state record are v9.
         let version = |sector: &[u8; SECTOR_BYTES]| {
             u32::from_le_bytes([sector[8], sector[9], sector[10], sector[11]])
         };
-        assert_eq!(version(&disk.sectors[0]), RECORD_VERSION);
-        assert_eq!(version(&disk.sectors[1]), RECORD_VERSION_V3);
+        assert_eq!(version(&disk.sectors[0]), RECORD_VERSION_V9);
+        assert_eq!(version(&disk.sectors[1]), RECORD_VERSION_V9);
         // Note append preserved the objects (whole-state).
         assert_eq!(state.record.object_count(), 2);
         assert_eq!(state.record.object_get(b"alpha"), Some(b"one".as_slice()));
@@ -4934,7 +5315,8 @@ mod tests {
         assert_eq!(boot.object_count(), 2);
         state.commit_append(boot);
         // Replace keeps list position; delete compacts;
-        // deleting the last object returns to v2 encoding.
+        // deleting the last object keeps the v9 tail
+        // (users/log), so the record stays v9.
         let replaced = state.fs_put_record(b"alpha", b"ONE!").expect("replace");
         assert_eq!(
             replaced.object_at(0),
@@ -4949,8 +5331,9 @@ mod tests {
         );
         state.commit_append(deleted);
         let empty = state.fs_delete_record(b"beta.txt").expect("delete last");
-        assert_eq!(empty.objects_len, 0);
-        assert_eq!(version(&encode_record(&empty)), RECORD_VERSION);
+        assert_eq!(empty.object_count(), 0);
+        assert!(empty.log_count() > 0);
+        assert_eq!(version(&encode_record(&empty)), RECORD_VERSION_V9);
         assert_eq!(decode_sector(&encode_record(&empty)).1, Some(empty));
     }
 
@@ -5355,7 +5738,7 @@ mod tests {
         slots[start] = encode_record(&header);
         assert_eq!(
             u32::from_le_bytes(slots[start][8..12].try_into().unwrap()),
-            RECORD_VERSION_V4
+            RECORD_VERSION_V9
         );
         state.commit_append_span(header, start, 1 + chunks);
         // Reboot scan: header last-good, chunks classed
@@ -5515,7 +5898,7 @@ mod tests {
         slots[start] = encode_record(&header);
         assert_eq!(
             u32::from_le_bytes(slots[start][8..12].try_into().unwrap()),
-            RECORD_VERSION_V5
+            RECORD_VERSION_V9
         );
         state.commit_append_span(header, start, 3);
 
@@ -5615,7 +5998,7 @@ mod tests {
         slots[state.next_slot] = encode_record(&rec);
         assert_eq!(
             u32::from_le_bytes(slots[state.next_slot][8..12].try_into().unwrap()),
-            RECORD_VERSION_V6
+            RECORD_VERSION_V9
         );
         state.commit_append(rec);
         let (rec, uid) = state.user_create_record(b"bob", None).unwrap();
@@ -5947,7 +6330,7 @@ mod tests {
         slots[state.next_slot] = encode_record(&rec);
         assert_eq!(
             u32::from_le_bytes(slots[state.next_slot][8..12].try_into().unwrap()),
-            RECORD_VERSION_V7
+            RECORD_VERSION_V9
         );
         // Plaintext is nowhere in the sector.
         assert!(!slots[state.next_slot]
@@ -6029,7 +6412,7 @@ mod tests {
         slots[state.next_slot] = encode_record(&rec);
         assert_eq!(
             u32::from_le_bytes(slots[state.next_slot][8..12].try_into().unwrap()),
-            RECORD_VERSION_V8
+            RECORD_VERSION_V9
         );
         state.commit_append(rec);
         assert_eq!(state.record.passwd_count(), 0);
@@ -6079,7 +6462,7 @@ mod tests {
         slots[state.next_slot] = encode_record(&rec);
         assert_eq!(
             u32::from_le_bytes(slots[state.next_slot][8..12].try_into().unwrap()),
-            RECORD_VERSION_V8
+            RECORD_VERSION_V9
         );
         state.commit_append(rec);
         // Other mutations preserve the unit table.
@@ -6135,5 +6518,106 @@ mod tests {
         let rec = state.user_disable_record(b"bob").unwrap();
         state.commit_append(rec);
         assert_eq!(state.record.unit_count(), MAX_UNITS);
+    }
+
+    #[test]
+    fn log01_ring_wrap_sanitize_torn_and_legacy() {
+        // Legacy v2 record decodes with zero entries.
+        let legacy = record(1, 1, b"hello-zyros");
+        assert_eq!(legacy.log_count(), 0);
+        assert_eq!(decode_sector(&encode_record(&legacy)).1, Some(legacy));
+        // Fresh boot append carries the boot event.
+        let mut slots = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        let mut state = StoreState::mount(&scan_slots(&slots));
+        let boot = state.boot_record_with_identity(0x1234).unwrap();
+        slots[state.next_slot] = encode_record(&boot);
+        state.commit_append(boot);
+        assert_eq!(state.record.log_count(), 1);
+        let first = state.record.log_at(0).unwrap();
+        assert_eq!(
+            (first.seq, first.boot, first.level, first.source),
+            (1, 1, LOG_LEVEL_INFO, LOG_SRC_BOOT)
+        );
+        assert_eq!(first.msg_bytes(), b"boot");
+        // Sanitized append: case folded, spaces and
+        // escapes folded to `_`, truncated to bound.
+        let rec = state
+            .log_append_record(
+                LOG_LEVEL_WARN,
+                LOG_SRC_LOGIN,
+                b"Login FAIL alice\x1b[31m extra-long-tail",
+            )
+            .unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        let entry = state.record.log_at(1).unwrap();
+        assert_eq!(entry.msg_bytes(), b"login_fail_alice__31");
+        // Invalid level/source/empty refuse, append nothing.
+        let seq = state.record.seq;
+        assert_eq!(
+            state.log_append_record(9, LOG_SRC_LOGIN, b"x"),
+            Err(FsError::InvalidData)
+        );
+        assert_eq!(
+            state.log_append_record(LOG_LEVEL_INFO, 9, b"x"),
+            Err(FsError::InvalidData)
+        );
+        assert_eq!(
+            state.log_append_record(LOG_LEVEL_INFO, LOG_SRC_LOGIN, b""),
+            Err(FsError::InvalidData)
+        );
+        assert_eq!(state.record.seq, seq);
+        // Wrap: fill past capacity, oldest drops,
+        // sequences stay strictly increasing.
+        for index in 0..MAX_LOG_ENTRIES {
+            let mut msg = *b"event-0";
+            msg[6] = b'0' + index as u8;
+            let rec = state
+                .log_append_record(LOG_LEVEL_INFO, LOG_SRC_SERVICE, &msg)
+                .unwrap();
+            slots[state.next_slot] = encode_record(&rec);
+            state.commit_append(rec);
+        }
+        assert_eq!(state.record.log_count(), MAX_LOG_ENTRIES);
+        assert_eq!(state.record.log_at(0).unwrap().msg_bytes(), b"event-0");
+        let last = state.record.log_at(MAX_LOG_ENTRIES - 1).unwrap();
+        assert_eq!(last.seq, 2 + MAX_LOG_ENTRIES as u32);
+        // Reboot: ring persists, boot event appends
+        // with the new boot counter in the same record.
+        let mut mounted = StoreState::mount(&scan_slots(&slots));
+        assert_eq!(mounted.record.log_count(), MAX_LOG_ENTRIES);
+        let boot = mounted.boot_record().unwrap();
+        assert_eq!(boot.boot_count, 2);
+        slots[mounted.next_slot] = encode_record(&boot);
+        mounted.commit_append(boot);
+        let newest = mounted.record.log_at(MAX_LOG_ENTRIES - 1).unwrap();
+        assert_eq!((newest.boot, newest.msg_bytes()), (2, b"boot".as_slice()));
+        // Other mutations preserve the ring verbatim.
+        let rec = mounted.fs_put_record(b"note1", b"hi").unwrap();
+        slots[mounted.next_slot] = encode_record(&rec);
+        mounted.commit_append(rec);
+        assert_eq!(mounted.record.log_count(), MAX_LOG_ENTRIES);
+        assert_eq!(mounted.record.log_at(MAX_LOG_ENTRIES - 1).unwrap(), newest);
+        // Torn newest append: last-good ring wins.
+        let rec = mounted
+            .log_append_record(LOG_LEVEL_ERROR, LOG_SRC_PERM, b"deny_bob")
+            .unwrap();
+        let mut torn = slots;
+        torn[mounted.next_slot] = encode_record(&rec);
+        torn[mounted.next_slot][400] ^= 0xff;
+        let recovered = StoreState::mount(&scan_slots(&torn));
+        assert_eq!(recovered.record.log_count(), MAX_LOG_ENTRIES);
+        assert_eq!(
+            recovered.record.log_at(MAX_LOG_ENTRIES - 1).unwrap(),
+            newest
+        );
+        // A forged entry with a repaired CRC but an
+        // unsanitized byte is still not a valid record.
+        let mut forged = encode_record(&mounted.record);
+        let log_at = OBJECTS_OFFSET + mounted.record.log_table_offset().unwrap();
+        forged[log_at + 2 + 9] = 0x1b;
+        let crc = sector_crc(&forged);
+        forged[CRC_OFFSET..CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(decode_sector(&forged).0, SlotClass::Corrupt);
     }
 }

@@ -550,16 +550,17 @@ pub const STACK_FRAMES_PER_WORKER: u64 = 4;
 /// windows (PDPT, two PDs, two PTs under one PML4 slot).
 pub const TABLE_FRAMES: u64 = 5;
 /// Init frames retained (USR-01, ADR-116): cloned
-/// root + PDPT + PD + PT + the Rust init ELF's 15
-/// segment pages (text 11, rodata 3, data/bss 1;
+/// root + PDPT + PD + PT + the Rust init ELF's 16
+/// segment pages (text 12, rodata 3, data/bss 1;
 /// SHL-01 grew text 6 -> 9, SVC-02 service units
-/// grew text 9 -> 11 and rodata 2 -> 3) + the data
+/// grew text 9 -> 11 and rodata 2 -> 3, LOG-01
+/// the log command grew text 11 -> 12) + the data
 /// page (magic/pid/boot-flags slots) + 4 stack
 /// pages (guard is a non-present marker). The blob
 /// needed 10; the compiled program's proportional
-/// claim is 24, exactly the per-process frame quota
+/// claim is 25, exactly the per-process frame quota
 /// the loader enforces on it at boot.
-pub const INIT_FRAMES: u64 = 24;
+pub const INIT_FRAMES: u64 = 25;
 /// Baseline NV-07 DMA frames retained: order-2 virtqueue + bounce frame
 /// (the storage model's `DMA_FRAMES`, duplicated so this
 /// model stays standalone).
@@ -572,22 +573,22 @@ pub const NET_DMA_FRAMES: u64 = 16;
 /// Validation Buddy frame delta of the whole runtime
 /// construction with the NIC present: arena, worker stacks,
 /// tables, init, the NV-07 DMA frames and the NW-02 net DMA
-/// frames (130 since SVC-02 grew init to 15 segment pages).
+/// frames (131 since LOG-01 grew init to 16 segment pages).
 pub const BUDDY_DELTA_FRAMES: u64 = ARENA_FRAMES
     + WORKERS * STACK_FRAMES_PER_WORKER
     + TABLE_FRAMES
     + INIT_FRAMES
     + DMA_FRAMES
     + NET_DMA_FRAMES;
-/// Validation Buddy delta with the NIC absent (114):
+/// Validation Buddy delta with the NIC absent (115):
 /// no net frames are claimed.
 pub const BUDDY_DELTA_ABSENT_FRAMES: u64 = BUDDY_DELTA_FRAMES - NET_DMA_FRAMES;
 /// Operational Buddy delta with the NIC present: no worker
 /// stacks are claimed; the arena, retained stack
-/// window tables, init and device DMA frames remain (114).
+/// window tables, init and device DMA frames remain (115).
 pub const OPERATIONAL_BUDDY_DELTA_FRAMES: u64 =
     BUDDY_DELTA_FRAMES - WORKERS * STACK_FRAMES_PER_WORKER;
-/// Operational Buddy delta with the NIC absent (98).
+/// Operational Buddy delta with the NIC absent (99).
 pub const OPERATIONAL_BUDDY_DELTA_ABSENT_FRAMES: u64 =
     OPERATIONAL_BUDDY_DELTA_FRAMES - NET_DMA_FRAMES;
 /// Only the audited block queue geometries may contribute to
@@ -1552,10 +1553,10 @@ mod tests {
         assert_eq!(USERS, 1);
         assert_eq!(ENTITIES, 5);
         assert_eq!(TICK_CAP, 1024);
-        assert_eq!(BUDDY_DELTA_FRAMES, 64 + 16 + 5 + 24 + 5 + 16);
-        assert_eq!(BUDDY_DELTA_FRAMES, 130);
-        assert_eq!(BUDDY_DELTA_ABSENT_FRAMES, 114);
-        assert_eq!(INIT_FRAMES, 24);
+        assert_eq!(BUDDY_DELTA_FRAMES, 64 + 16 + 5 + 25 + 5 + 16);
+        assert_eq!(BUDDY_DELTA_FRAMES, 131);
+        assert_eq!(BUDDY_DELTA_ABSENT_FRAMES, 115);
+        assert_eq!(INIT_FRAMES, 25);
         assert_eq!(INIT_PID, 1);
         assert_eq!(GUARD_PAGES, 5);
         assert_eq!(OPERATIONAL_WORKERS, 0);
@@ -1566,14 +1567,14 @@ mod tests {
         assert_eq!(tick_cap_for(false), 0);
         assert_eq!(guard_pages_for(true), 5);
         assert_eq!(guard_pages_for(false), 1);
-        assert_eq!(OPERATIONAL_BUDDY_DELTA_FRAMES, 114);
-        assert_eq!(OPERATIONAL_BUDDY_DELTA_ABSENT_FRAMES, 98);
+        assert_eq!(OPERATIONAL_BUDDY_DELTA_FRAMES, 115);
+        assert_eq!(OPERATIONAL_BUDDY_DELTA_ABSENT_FRAMES, 99);
         assert_eq!(
             expected_buddy_delta(0, DMA_FRAMES, 1, NET_DMA_FRAMES),
-            Some(114)
+            Some(115)
         );
-        assert_eq!(expected_buddy_delta(0, DMA_FRAMES, 0, 0), Some(98));
-        assert_eq!(expected_buddy_delta(0, 9, 1, 24), Some(126));
+        assert_eq!(expected_buddy_delta(0, DMA_FRAMES, 0, 0), Some(99));
+        assert_eq!(expected_buddy_delta(0, 9, 1, 24), Some(127));
         assert_eq!(expected_buddy_delta(2, DMA_FRAMES, 0, 0), None);
         assert_eq!(
             expected_buddy_delta(WORKERS, DMA_FRAMES, 1, NET_DMA_FRAMES),

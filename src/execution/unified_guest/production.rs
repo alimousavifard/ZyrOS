@@ -1213,7 +1213,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     arena_bytes: usize,
     stack_window_base: u64,
     publish_stacks: &mut dyn FnMut(&[u64; 4]) -> bool,
-    init_frames: [u64; 24],
+    init_frames: [u64; 25],
     production_root: u64,
     arm_timer: &mut dyn FnMut() -> bool,
     close_timer: &mut dyn FnMut() -> bool,
@@ -1309,8 +1309,8 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     // (magic/pid/boot-flags slots), guard, 16 KiB stack
     // RW/NX. Frames are caller-claimed, zeroed and
     // retained: root, PDPT, PD, PT, segment pages,
-    // data, stack[4] -- 24 in total (INIT_FRAMES), and
-    // the loader quota (24 frames) is enforced on init
+    // data, stack[4] -- 25 in total (INIT_FRAMES), and
+    // the loader quota (25 frames) is enforced on init
     // exactly as on a child, so an over-quota init image
     // fails closed here instead of booting.
     let init_elf_bytes = match image_elf_bytes(IMAGE_INIT) {
@@ -1327,11 +1327,11 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         fail("init-elf", init_elf.child_frames());
     }
     let init_entry = init_elf.entry;
-    let [root, pdpt, pd, pt, seg0, seg1, seg2, seg3, seg4, seg5, seg6, seg7, seg8, seg9, seg10, seg11, seg12, seg13, seg14, data, stack0, stack1, stack2, stack3] =
+    let [root, pdpt, pd, pt, seg0, seg1, seg2, seg3, seg4, seg5, seg6, seg7, seg8, seg9, seg10, seg11, seg12, seg13, seg14, seg15, data, stack0, stack1, stack2, stack3] =
         init_frames;
     let segment_frames = [
         seg0, seg1, seg2, seg3, seg4, seg5, seg6, seg7, seg8, seg9, seg10, seg11, seg12, seg13,
-        seg14,
+        seg14, seg15,
     ];
     let stacks = [stack0, stack1, stack2, stack3];
     for physical in init_frames {
@@ -1341,7 +1341,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     }
     // Leaf plan, mirroring the spawn loader: segment
     // pages in page-plan order, then data, then stack.
-    let mut leaves = [(0u64, 0u64, 0u64); 20];
+    let mut leaves = [(0u64, 0u64, 0u64); 21];
     let mut leaf_count = 0usize;
     for (index, (page, flags)) in init_elf.page_plan()[..init_elf.page_count() as usize]
         .iter()
@@ -1404,7 +1404,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
             user_leaves += 1;
         }
     }
-    if user_leaves != 20 || nonzero != 21 {
+    if user_leaves != 21 || nonzero != 22 {
         fail("init-clone", user_leaves);
     }
     for (va, physical, flags) in leaves {
@@ -1522,7 +1522,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     serial::write_hex_u64(root);
     serial::write_str(" production_root=");
     serial::write_hex_u64(production_root);
-    serial::write_str(" frames=24 user_leaves=20 guard=1 kernel_half_equal=1 image=13 entry=");
+    serial::write_str(" frames=25 user_leaves=21 guard=1 kernel_half_equal=1 image=13 entry=");
     serial::write_hex_u64(init_entry);
     serial::write_str(" segments=");
     serial::write_dec_u64(init_elf.segment_count as u64);
@@ -2594,7 +2594,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     serial::write_dec_u64(workers + 1);
     serial::write_str(" kind=user_process pid=1 root=");
     serial::write_hex_u64(root);
-    serial::write_str(" user_leaves=20 guard=1 frames=24 kernel_half_equal=1\r\n");
+    serial::write_str(" user_leaves=21 guard=1 frames=25 kernel_half_equal=1\r\n");
     debugcon_write_str("[DEBUG] ZYROS_RUNTIME_LOAD\r\n");
 
     // SAFETY: clone kernel half is byte-exact shared tables;
@@ -2834,7 +2834,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                     // ELF children map exactly their segment
                     // pages (W^X per segment), the data page
                     // when no segment covers it, and the stack.
-                    let mut leaves = [(0u64, 0u64, 0u64); 20];
+                    let mut leaves = [(0u64, 0u64, 0u64); 21];
                     let mut leaf_count = 0usize;
                     let mut next_frame = 4usize;
                     let mut data_frame = 0u64;

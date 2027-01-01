@@ -12,6 +12,19 @@ accepted only after exact-commit CI passes; see
 
 ### Added
 
+- Persistent system log (LOG-01, ADR-160):
+  record v9 log ring (at most 6 entries, seq,
+  boot counter, level, source, sanitized
+  message), ABI v0.29 `STORE_LOG`, shell `log`
+  (operator code 80, root/operator only), boot
+  event in the boot append, init events for
+  login, service lifecycle, permission denials
+  and install/repair/format success (consent
+  refusals stay zero-write). Guest proof
+  `scripts/test_log_guest.py` passes locally;
+  STATUS candidate until exact-commit CI and
+  the manual workflow package.
+
 - Persisted service units (SVC-02, ADR-159):
   record v8 unit table (at most 4 units, owner
   uid, fixed spawnable image set, restart policy

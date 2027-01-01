@@ -804,7 +804,7 @@ class FsContractTests(unittest.TestCase):
         self.assertEqual(abi["STORE_INSTALL_FORMAT"], 7)
         self.assertEqual(
             (abi["ABI_VERSION_MAJOR"], abi["ABI_VERSION_MINOR"]),
-            (0, 28))
+            (0, 29))
         syscall = read("src/execution/unified_guest/syscall.rs")
         self.assertIn("op == STORE_INSTALL_FORMAT", syscall)
         self.assertIn("check_consent", syscall)
@@ -923,8 +923,8 @@ class FsContractTests(unittest.TestCase):
         self.assertEqual(abi["STORE_USERS"], 12)
         self.assertEqual(abi["EACCES"], 13)
         # USR-04: ABI v0.27 password subops; SVC-02
-        # appends v0.28 STORE_UNITS (below).
-        self.assertEqual(abi["ABI_VERSION_MINOR"], 28)
+        # appends v0.29 STORE_LOG (below).
+        self.assertEqual(abi["ABI_VERSION_MINOR"], 29)
         numbers = read("crates/zyros-abi/src/numbers.rs")
         for pin in ("pub const USER_OP_PASSWD: u8 = 10;",
                     "pub const USER_OP_AUTH: u8 = 11;",
@@ -973,7 +973,7 @@ class FsContractTests(unittest.TestCase):
             self.assertIn(pin, init)
         abi = abi_consts()
         self.assertEqual(abi["STORE_UNITS"], 13)
-        self.assertEqual(abi["ABI_VERSION_MINOR"], 28)
+        self.assertEqual(abi["ABI_VERSION_MINOR"], 29)
         numbers = read("crates/zyros-abi/src/numbers.rs")
         for pin in ("pub const UNIT_OP_DEFINE: u8 = 1;",
                     "pub const UNIT_OP_LIST: u8 = 2;",
@@ -994,6 +994,39 @@ class FsContractTests(unittest.TestCase):
                      "fn unit_set_autostart_record",
                      "fn unit_record_exit_record",
                      "fn unit_masks_acyclic"):
+            self.assertIn(name, storage)
+
+    def test_system_log_contract_across_layers(self):
+        # LOG-01: log line (80), ABI v0.29 STORE_LOG,
+        # v9 log ring, init event emission.
+        operator = read("src/process/operator.rs")
+        for pin in ("Self::ShellLog => 80,", "fn log_line_is_valid"):
+            self.assertIn(pin, operator)
+        init = init_source()
+        for pin in ("80 => sh_log(),", "sdk::store_log",
+                    "LOG_OP_APPEND", "LOG_OP_LIST",
+                    "fn log_event", "login_ok_", "login_fail_",
+                    "crash_", "install_ok"):
+            self.assertIn(pin, init)
+        abi = abi_consts()
+        self.assertEqual(abi["STORE_LOG"], 14)
+        self.assertEqual(abi["ABI_VERSION_MINOR"], 29)
+        numbers = read("crates/zyros-abi/src/numbers.rs")
+        for pin in ("pub const LOG_OP_APPEND: u8 = 1;",
+                    "pub const LOG_OP_LIST: u8 = 2;"):
+            self.assertIn(pin, numbers)
+        sdk = read("crates/zyros-abi/src/sdk.rs")
+        self.assertIn("pub fn store_log(", sdk)
+        syscall = read("src/execution/unified_guest/syscall.rs")
+        self.assertIn("op == STORE_LOG", syscall)
+        self.assertIn("handle_store_log", syscall)
+        self.assertIn("[RT-LOG]", syscall)
+        io = read("src/execution/unified_guest/io.rs")
+        self.assertIn("AppendKind::Log", io)
+        storage = read("src/storage.rs")
+        for name in ("RECORD_VERSION_V9", "LOG_TABLE_MARKER",
+                     "MAX_LOG_ENTRIES", "fn log_append_record",
+                     "fn log_msg_byte_is_valid"):
             self.assertIn(name, storage)
 
 

@@ -304,6 +304,11 @@ pub(super) enum AppendKind {
         arg: [u8; crate::storage::UNIT_NAME_MAX_BYTES],
         arg_len: usize,
     },
+    /// LOG-01: system-log append; completion logs
+    /// the ring size, answers 0. The message itself
+    /// is never echoed to serial beyond its
+    /// sanitized persisted form in `log` output.
+    Log,
 }
 
 /// One record append in flight (write, then flush,
@@ -1152,6 +1157,14 @@ pub(super) fn service(context: &mut UnifiedContext) {
                     serial::write_str(core::str::from_utf8(&arg[..arg_len]).unwrap_or("?"));
                     serial::write_str(" units=");
                     serial::write_dec_u64(context.store.record.unit_count() as u64);
+                    serial::write_str(" flushed=1\r\n");
+                    0
+                }
+                AppendKind::Log => {
+                    serial::write_str("[RT-LOG] op=append result=ok seq=");
+                    serial::write_dec_u64(context.store.record.seq);
+                    serial::write_str(" entries=");
+                    serial::write_dec_u64(context.store.record.log_count() as u64);
                     serial::write_str(" flushed=1\r\n");
                     0
                 }
