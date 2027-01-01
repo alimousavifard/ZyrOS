@@ -1,3 +1,26 @@
+## Process uid (USR-03, ADR-157, candidate)
+
+Every process descriptor carries a uid (init and
+legacy/supervised services root, children inherit,
+only init/root `spawn-as <user>` fixes another
+enabled uid at spawn; root `setuid` is audited,
+non-root refused, no way back). Store/VFS syscalls
+enforce the caller uid against owner/mode in the
+kernel (read/write/create/delete/rename/mkdir,
+listings hide unreadable children, `fabric.key`
+root-only, administrative ops init/root-only,
+check/read-as/write-as may name only the caller
+unless root; identity operator-selected, never
+authenticated). ABI v0.26 (`getuid`/`setuid`/
+`spawn_as` 21-23), operator code 74, uid-probe
+image 14; the single store append is owner-aware
+(second writer `-EAGAIN`). Init geometry and the
+demo counters are unchanged. Acceptance after
+exact-commit CI; guest proof
+`scripts/test_uid_guest.py` passes locally and
+its CI wiring rides the pending manual workflow
+package.
+
 ## Interactive shell (SHL-01, ADR-156, candidate)
 
 An operator shell session in init over the VFS-01

@@ -148,6 +148,7 @@ const IMAGE_WAITER: u64 = 9;
 const IMAGE_NET: u64 = 10;
 const IMAGE_HELLO: u64 = 11;
 const IMAGE_ELF_QUOTA: u64 = 12;
+const IMAGE_UIDPROBE: u64 = 14;
 
 /// Supervisor service ids (SERVICE_TABLE order).
 const SVC_FAULT: u64 = 1;
@@ -705,6 +706,8 @@ fn operator_loop(services: &mut Services, demo: bool) -> ! {
             56 => fs_chown_command(),
             57 => as_read_command(),
             58 => as_write_command(),
+            // USR-03 spawn-as uid probe (code 74).
+            74 => spawn_as_command(),
             _ => bad(),
         }
     }
@@ -1976,7 +1979,7 @@ fn sh_stat_dir(path: &[u8]) -> Option<bool> {
 
 /// Look a user up in the paginated USER_OP_LIST:
 /// (home, home_len, enabled) or None when absent.
-fn sh_lookup_user(name: &[u8]) -> Option<([u8; 64], usize, bool)> {
+fn sh_lookup_user(name: &[u8]) -> Option<(u64, [u8; 64], usize, bool)> {
     let mut offset = 0u8;
     loop {
         match sdk::store_users(out(), USER_OP_LIST, &[], &[offset]) {
@@ -1991,9 +1994,16 @@ fn sh_lookup_user(name: &[u8]) -> Option<([u8; 64], usize, bool)> {
                 for entry in page[1..page_len].split(|&byte| byte == b' ') {
                     // uid:name:home:state
                     let mut fields = entry.split(|&byte| byte == b':');
-                    let _uid = fields.next()?;
+                    let uid_field = fields.next()?;
                     if fields.next()? != name {
                         continue;
+                    }
+                    let mut uid = 0u64;
+                    for &digit in uid_field {
+                        if !digit.is_ascii_digit() {
+                            bad();
+                        }
+                        uid = uid * 10 + u64::from(digit - b'0');
                     }
                     let home = fields.next()?;
                     let state = fields.next()?;
@@ -2002,7 +2012,7 @@ fn sh_lookup_user(name: &[u8]) -> Option<([u8; 64], usize, bool)> {
                     }
                     let mut buf = [0u8; 64];
                     buf[..home.len()].copy_from_slice(home);
-                    return Some((buf, home.len(), state == b"enabled"));
+                    return Some((uid, buf, home.len(), state == b"enabled"));
                 }
                 offset += returned;
             }
@@ -2119,7 +2129,7 @@ fn sh_cd() {
     let (path, len) = if total == 2 {
         let (user, user_len) = sh_user();
         match sh_lookup_user(&user[..user_len]) {
-            Some((home, home_len, _)) => (home, home_len),
+            Some((_, home, home_len, _)) => (home, home_len),
             None => {
                 reply(b"sh: missing\n");
                 return;
@@ -2439,8 +2449,8 @@ fn sh_su() {
     let (name, name_len) = line_arg(3, total);
     match sh_lookup_user(&name[..name_len]) {
         None => reply(b"sh: missing\n"),
-        Some((_, _, false)) => sh_denied(),
-        Some((home, home_len, true)) => {
+        Some((_, _, _, false)) => sh_denied(),
+        Some((_, home, home_len, true)) => {
             sh_set_user(&name[..name_len]);
             // Land in the home directory when it
             // exists and is readable; root's home is
@@ -2454,6 +2464,42 @@ fn sh_su() {
                 sh_set_cwd(b"/");
             }
         }
+    }
+}
+
+/// USR-03 (ADR-157): `spawn-as <user>` runs the
+/// uid-probe image under that user's uid (init/root
+/// only in the kernel; identity operator-selected,
+/// never authenticated). The probe prints its own
+/// decision line; init reports the exit status.
+fn spawn_as_command() {
+    let total = line_len();
+    let (name, name_len) = line_arg(9, total);
+    let uid = match sh_lookup_user(&name[..name_len]) {
+        None => {
+            reply(b"spawn-as: missing\n");
+            return;
+        }
+        Some((_, _, _, false)) => {
+            reply(b"spawn-as: denied\n");
+            return;
+        }
+        Some((uid, _, _, true)) => uid,
+    };
+    // Grant: console-out send only, like hello.
+    match sdk::spawn_as(IMAGE_UIDPROBE, 1, uid) {
+        Ok(pid) => match sdk::wait(pid) {
+            Ok(status) => {
+                let mut cursor = push_bytes(0, b"spawn-as: exit=");
+                cursor = push_dec(cursor, status as u32);
+                out()[cursor] = b'\n';
+                write_exact(&out()[..cursor + 1]);
+            }
+            Err(_) => bad(),
+        },
+        Err(Error(ENOENT)) => reply(b"spawn-as: missing\n"),
+        Err(Error(EACCES)) => reply(b"spawn-as: denied\n"),
+        Err(_) => reply(b"spawn-as: error\n"),
     }
 }
 

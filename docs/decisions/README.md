@@ -153,6 +153,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [154](ADR-154-vfs-directories.md) | Directories/paths over the named-object store: v5 table, bounded paths, ABI v0.24 | Candidate |
 | [155](ADR-155-users-owner-mode.md) | Users and file owner/mode over the named-object store: v6 user/metadata tables, operator-selected identity, ABI v0.25 | Candidate |
 | [156](ADR-156-interactive-shell.md) | Interactive shell over the VFS: session in init, relative paths, USR-02 enforcement, operator codes 59-73 | Candidate |
+| [157](ADR-157-process-uid.md) | Process uid: descriptor identity, spawn-as, audited setuid, kernel caller-uid store enforcement, fabric.key root-only | Candidate |
 | [142](ADR-142-store-identity.md) | Provision the store identity from the install-plan identity; idempotent reuse, mismatch/duplicate fail closed | Candidate |
 | [141](ADR-141-data-store-mount.md) | Mount the named-object store on the formatted data partition; checked slot-to-LBA region, slot erase inside the format journal | Candidate |
 | [140](ADR-140-install-format.md) | Consent-gated journaled data-partition format inside the partitioned mount; exact consent line, two header sectors, power-loss classification, ABI v0.21 | Candidate |

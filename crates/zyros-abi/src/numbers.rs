@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Append-only user/kernel ABI v0.25. USR-02 appends
+//! Append-only user/kernel ABI v0.26. USR-03 appends
+//! the process-uid syscalls (`getuid`/`setuid`/
+//! `spawn_as`, below) and caller-uid enforcement on
+//! the store ops; USR-02 appends
 //! the `STORE_USERS` store op; VFS-01 appends
 //! the `STORE_FS_VFS` store op; STO-19 appends
 //! the `STORE_GPT_REPAIR` store op; STO-07 appends
@@ -34,7 +37,7 @@
 #[allow(dead_code)]
 pub const ABI_VERSION_MAJOR: u64 = 0;
 #[allow(dead_code)]
-pub const ABI_VERSION_MINOR: u64 = 25;
+pub const ABI_VERSION_MINOR: u64 = 26;
 /// Entry ABI v1: `rdi = pid`, `rsi = process magic`,
 /// `rsp = STACK_TOP`, no argv/envp/auxv. The loader
 /// publishes magic at `DATA_VA` and pid at
@@ -364,6 +367,34 @@ pub const NET_INFO_RX_QUEUED: u64 = 2;
 pub const NET_INFO_RX_RING_DROPS: u64 = 3;
 pub const NET_INFO_TX_FULL_DROPS: u64 = 4;
 pub const NET_INFO_LINK_TRANSITIONS: u64 = 5;
+/// USR-03 (ADR-157): process identity. Every process
+/// carries a uid in its descriptor: init and legacy/
+/// supervised services are root (0), a child inherits
+/// its parent's uid, and only init (root, pid 1) may
+/// `spawn_as` a child under another enabled user's
+/// uid. Identity stays operator-selected, never
+/// authenticated: no password exists in this contract.
+/// `getuid()` -> the caller's uid. `setuid(rdi = uid)`
+/// is a root-only, audited transition (the kernel
+/// records old/new uid); a non-root caller is `-EPERM`
+/// and its uid is unchanged, and there is no way back
+/// once root drops to another uid. The target must be
+/// an enabled user in the mounted user table, else
+/// `-ENOENT` (unknown) / `-EACCES` (disabled).
+/// `spawn_as(rdi = image, rsi = grants, rdx = uid)`
+/// is init/root-only and unsupervised (no service id);
+/// unknown/disabled uid is `-ENOENT`/`-EACCES`, other
+/// refusals mirror `spawn`. Store/VFS ops enforce the
+/// caller uid against owner/mode in the kernel (root
+/// bypasses mode bits; the reserved `fabric.key`
+/// basename is root-only for every op); administrative
+/// store ops (note, format, install-format, GPT
+/// repair, user create/disable, chmod/chown) stay
+/// root-only, and `STORE_USERS` check/read-as/write-as
+/// may name only the caller unless the caller is root.
+pub const SYS_GETUID: u64 = 21;
+pub const SYS_SETUID: u64 = 22;
+pub const SYS_SPAWN_AS: u64 = 23;
 /// Overall operator net-command deadline expired
 /// (NET-01): the classed reply errno, distinct from
 /// the per-wait -EAGAIN.

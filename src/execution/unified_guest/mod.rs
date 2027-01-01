@@ -92,6 +92,10 @@ enum Pending {
         image: u64,
         grants: u64,
         service: u64,
+        /// USR-03: descriptor uid for the child
+        /// (inherited, spawn-as target, or root for
+        /// legacy/supervised/auto spawns).
+        uid: u16,
         /// REC-01: kernel auto-respawn of a heartbeat
         /// service. Init did not ask for this spawn:
         /// its rax is never written, and a refusal

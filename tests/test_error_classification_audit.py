@@ -90,12 +90,12 @@ def literal_fail_sites():
 class AuditTests(unittest.TestCase):
     def test_audit_table_counts(self):
         sites = literal_fail_sites()
-        self.assertEqual(len(sites), 751)
+        self.assertEqual(len(sites), 754)
         self.assertEqual(len({cls for _, cls in sites}), 149)
         self.assertEqual(
             Counter(domain_of(cls) for _, cls in sites),
             Counter({
-                "kernel-invariant": 556,
+                "kernel-invariant": 559,
                 "resource": 104,
                 "device": 57,
                 "storage": 18,

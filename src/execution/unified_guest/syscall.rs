@@ -59,9 +59,47 @@ fn log_vfs_refused(subop: u8, class: &str, errno: i64) {
     serial::write_str("\r\n");
 }
 
-/// VFS-01 (ADR-154): STORE_FS_VFS dispatch. Init-only
-/// is enforced by the caller (pid 1 store gate);
-/// shape, buffer, path, model class, quota, then
+/// USR-03: whether caller `uid` is a known enabled
+/// user (root/operator built-ins included). A
+/// disabled or unknown descriptor uid is denied
+/// every store op, fail-closed.
+fn caller_enabled(context: &UnifiedContext, uid: u16) -> bool {
+    context
+        .store
+        .record
+        .user_by_uid(uid)
+        .is_some_and(|user| !user.disabled)
+}
+
+/// USR-03: caller-uid read decision for a flat
+/// object name, resolved to its real VFS path (a
+/// same-basename file in a directory keeps that
+/// directory's ancestors and owner/mode; a legacy
+/// root object is `/<name>`). Missing objects are
+/// `false` here and keep their ENOENT class at the
+/// call site, which checks existence first.
+fn flat_read_allowed(context: &UnifiedContext, uid: u16, name: &[u8]) -> bool {
+    let record = &context.store.record;
+    let mut path = [0u8; crate::storage::VFS_PATH_MAX_BYTES];
+    let path: &[u8] = match record.vfs_file_path_for(name) {
+        Some(found) => {
+            path[..found.len()].copy_from_slice(found);
+            &path[..found.len()]
+        }
+        None => {
+            path[0] = b'/';
+            path[1..1 + name.len()].copy_from_slice(name);
+            &path[..1 + name.len()]
+        }
+    };
+    record.access_allowed(uid, path, false) == Some(true)
+}
+
+/// VFS-01 (ADR-154): STORE_FS_VFS dispatch. USR-03:
+/// any process may call it; the kernel enforces the
+/// caller descriptor `uid` against owner/mode (root
+/// bypasses, fabric.key is root-only).
+/// Shape, buffer, path, model class, quota, then
 /// device, mirroring the flat fs refusal order.
 /// Quota refusals log class=quota-storage with
 /// -EAGAIN. Mutations append one v5 record and flush before
@@ -74,6 +112,7 @@ fn handle_store_vfs(
     slot: usize,
     root: u64,
     mut frame: UserFrame,
+    uid: u16,
 ) {
     let input_len = frame.rdx;
     if !(3..=NODE_LINE_BYTES as u64).contains(&input_len)
@@ -131,6 +170,18 @@ fn handle_store_vfs(
     match subop {
         // Read-only subops serve the mounted last-good.
         3 | 4 | 7 | 10 => {
+            // USR-03: caller-uid read gate (stat/list
+            // included, stricter than Unix stat). A
+            // missing path keeps its ENOENT class from
+            // the result closure below.
+            if context.store.record.vfs_stat(path).is_some()
+                && context.store.record.access_allowed(uid, path, false) != Some(true)
+            {
+                log_vfs_refused(subop, "denied", EACCES);
+                frame.rax = (-EACCES) as u64;
+                resume(context, id, slot, frame);
+                return;
+            }
             if !context.quotas.admit_storage_read(tick) {
                 // Logged as class=quota-storage.
                 log_vfs_refused(subop, "quota-storage", EAGAIN);
@@ -171,9 +222,40 @@ fn handle_store_vfs(
                         let offset = payload.first().copied().unwrap_or(0) as usize;
                         out_len = 1;
                         let mut returned = 0usize;
-                        for index in offset..record.vfs_child_count(path) {
+                        // USR-03: list only children the
+                        // caller may read (fabric.key is
+                        // never listed for non-root); the
+                        // page offset counts visible
+                        // children. Root sees every child,
+                        // exactly as before.
+                        let mut visible = 0usize;
+                        for index in 0..record.vfs_child_count(path) {
                             let (kind, name, size) =
                                 record.vfs_child_at(path, index).expect("counted");
+                            let mut child = [0u8; crate::storage::VFS_PATH_MAX_BYTES];
+                            if path.len() + 1 + name.len() > child.len() {
+                                continue;
+                            }
+                            let child_len = if path == b"/" {
+                                child[0] = b'/';
+                                child[1..1 + name.len()].copy_from_slice(name);
+                                1 + name.len()
+                            } else {
+                                child[..path.len()].copy_from_slice(path);
+                                child[path.len()] = b'/';
+                                child[path.len() + 1..path.len() + 1 + name.len()]
+                                    .copy_from_slice(name);
+                                path.len() + 1 + name.len()
+                            };
+                            if record.access_allowed(uid, &child[..child_len], false) != Some(true)
+                            {
+                                continue;
+                            }
+                            if visible < offset {
+                                visible += 1;
+                                continue;
+                            }
+                            visible += 1;
                             let entry_len = name.len() + 1 + kind.as_str().len() + 1 + 4;
                             if out_len + entry_len + usize::from(returned > 0) > NODE_LINE_BYTES {
                                 break;
@@ -276,7 +358,9 @@ fn handle_store_vfs(
                 context.store.alloc_span(1 + chunks)
             };
             let outcome = match start {
-                Some(start) => context.store.vfs_put_big_record(path, total_len, start),
+                Some(start) => context
+                    .store
+                    .vfs_put_big_record_as(uid, path, total_len, start),
                 None if total_len == 0 || total_len > crate::storage::BIG_OBJECT_MAX_BYTES => {
                     Err(crate::storage::FsError::InvalidData)
                 }
@@ -308,6 +392,7 @@ fn handle_store_vfs(
             name[..base.len()].copy_from_slice(base);
             let append = io::PendingAppend {
                 record,
+                owner: slot as u8,
                 kind: io::AppendKind::FsPutBig {
                     name,
                     name_len: base.len(),
@@ -322,11 +407,11 @@ fn handle_store_vfs(
         // Single-append mutations.
         _ => {
             let outcome = match subop {
-                1 => context.store.vfs_mkdir_record(path),
-                2 => context.store.vfs_rmdir_record(path),
-                5 => context.store.vfs_rename_record(path, payload),
-                6 => context.store.vfs_put_record(path, payload),
-                _ => context.store.vfs_delete_record(path),
+                1 => context.store.vfs_mkdir_record_as(uid, path),
+                2 => context.store.vfs_rmdir_record_as(uid, path),
+                5 => context.store.vfs_rename_record_as(uid, path, payload),
+                6 => context.store.vfs_put_record_as(uid, path, payload),
+                _ => context.store.vfs_delete_record_as(uid, path),
             };
             let record = match outcome {
                 Ok(record) => record,
@@ -353,6 +438,7 @@ fn handle_store_vfs(
             stored_path[..path_len].copy_from_slice(path);
             let append = io::PendingAppend {
                 record,
+                owner: slot as u8,
                 kind: io::AppendKind::Vfs {
                     subop,
                     path: stored_path,
@@ -393,14 +479,18 @@ fn log_users_refused(subop: u8, class: &str, errno: i64) {
     serial::write_str("\r\n");
 }
 
-/// USR-02 (ADR-155): STORE_USERS dispatch. Init-only
-/// is enforced by the caller (pid 1 store gate);
-/// shape, buffer, model class, quota, then device,
-/// mirroring the VFS refusal order. Identity is
-/// operator-selected, never authenticated. Mutations
-/// append one v6 record and flush before returning;
-/// list/check/meta/read-as serve last-good, with
-/// mode-bit enforcement on check/read-as/write-as.
+/// USR-02 (ADR-155): STORE_USERS dispatch. USR-03:
+/// administrative subops (create/disable/chmod/chown)
+/// stay init/root-only; check/read-as/write-as may
+/// name only the caller unless the caller is root;
+/// meta needs caller read access; list needs a known
+/// enabled caller. Shape, buffer, model class, quota,
+/// then device, mirroring the VFS refusal order.
+/// Identity is operator-selected, never
+/// authenticated. Mutations append one v6 record
+/// and flush before returning; list/check/meta/
+/// read-as serve last-good, with mode-bit
+/// enforcement on check/read-as/write-as.
 #[inline(never)]
 fn handle_store_users(
     context: &mut UnifiedContext,
@@ -408,6 +498,8 @@ fn handle_store_users(
     slot: usize,
     root: u64,
     mut frame: UserFrame,
+    pid: u64,
+    uid: u16,
 ) {
     let input_len = frame.rdx;
     if !(2..=NODE_LINE_BYTES as u64).contains(&input_len)
@@ -470,6 +562,35 @@ fn handle_store_users(
     if !shape_ok {
         log_users_refused(subop, "invalid", EINVAL);
         frame.rax = (-EINVAL) as u64;
+        resume(context, id, slot, frame);
+        return;
+    }
+    // USR-03 caller-uid gates, before quota/device.
+    let named_user: Option<&[u8]> = match subop {
+        6 => Some(&payload[1..]),
+        7 => Some(payload),
+        8 => Some(&payload[1..1 + usize::from(payload[0])]),
+        _ => None,
+    };
+    let gate: Option<(&str, i64)> = if matches!(subop, 1 | 3 | 4 | 5) && (pid != 1 || uid != 0) {
+        Some(("perm", EPERM))
+    } else if let Some(name) = named_user {
+        match context.store.record.user_by_name(name) {
+            // Unknown user keeps its ENOENT class below.
+            Some(user) if uid != 0 && user.uid != uid => Some(("denied", EACCES)),
+            _ => None,
+        }
+    } else if subop == 9
+        && context.store.record.vfs_stat(arg).is_some()
+        && context.store.record.access_allowed(uid, arg, false) != Some(true)
+    {
+        Some(("denied", EACCES))
+    } else {
+        None
+    };
+    if let Some((class, errno)) = gate {
+        log_users_refused(subop, class, errno);
+        frame.rax = (-errno) as u64;
         resume(context, id, slot, frame);
         return;
     }
@@ -677,6 +798,7 @@ fn handle_store_users(
             stored_arg[..arg_len].copy_from_slice(arg);
             let append = io::PendingAppend {
                 record,
+                owner: slot as u8,
                 kind: io::AppendKind::Users {
                     subop,
                     arg: stored_arg,
@@ -937,6 +1059,64 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             frame.rax = pid;
             resume(context, id, slot, frame);
         }
+        SYS_GETUID if context.production => {
+            // USR-03: descriptor uid of the caller.
+            let Some(uid) = context.spawn.uid_of(pid) else {
+                fail("auth", pid);
+            };
+            frame.rax = u64::from(uid);
+            resume(context, id, slot, frame);
+        }
+        SYS_SETUID if context.production => {
+            // USR-03: root-only audited transition.
+            // Non-root is refused first (no target
+            // probing), uid unchanged; the target must
+            // name an enabled user.
+            let Some(old) = context.spawn.uid_of(pid) else {
+                fail("auth", pid);
+            };
+            let target = frame.rdi;
+            let (class, errno) = if old != 0 {
+                ("perm", EPERM)
+            } else if target > u64::from(u16::MAX) {
+                ("invalid", EINVAL)
+            } else {
+                match context.store.record.user_by_uid(target as u16) {
+                    None => ("missing", ENOENT),
+                    Some(user) if user.disabled => ("disabled", EACCES),
+                    Some(_) => ("", 0),
+                }
+            };
+            if errno != 0 {
+                serial::write_str("[RT-UID] op=setuid pid=");
+                serial::write_dec_u64(pid);
+                serial::write_str(" old=");
+                serial::write_dec_u64(u64::from(old));
+                serial::write_str(" new=");
+                serial::write_dec_u64(target);
+                serial::write_str(" result=refused class=");
+                serial::write_str(class);
+                serial::write_str(" errno=");
+                serial::write_dec_u64(errno as u64);
+                serial::write_str("\r\n");
+                frame.rax = (-errno) as u64;
+            } else {
+                match context.spawn.setuid(pid, target as u16) {
+                    Ok((old, new)) => {
+                        serial::write_str("[RT-UID] op=setuid pid=");
+                        serial::write_dec_u64(pid);
+                        serial::write_str(" old=");
+                        serial::write_dec_u64(u64::from(old));
+                        serial::write_str(" new=");
+                        serial::write_dec_u64(u64::from(new));
+                        serial::write_str(" result=ok\r\n");
+                        frame.rax = 0;
+                    }
+                    Err(_) => fail("state", pid),
+                }
+            }
+            resume(context, id, slot, frame);
+        }
         SYS_SLEEP => {
             let ticks = frame.rdi;
             if ticks == 0 || ticks > um::SLEEP_MAX_TICKS {
@@ -956,9 +1136,50 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 maybe_deliver_pending_kill(context, pid);
             }
         }
-        SYS_SPAWN if context.production => {
-            if pid != 1 {
+        SYS_SPAWN | SYS_SPAWN_AS if context.production => {
+            // USR-03: spawn inherits the caller uid;
+            // spawn_as (init/root only, unsupervised)
+            // fixes the child uid to an enabled user.
+            let spawn_as = frame.rax == SYS_SPAWN_AS;
+            let caller_uid = context.spawn.uid_of(pid).unwrap_or(u16::MAX);
+            let service = if spawn_as { 0 } else { frame.rdx };
+            let target: Result<u16, (&str, i64)> = if !spawn_as {
+                Ok(caller_uid)
+            } else if frame.rdx > u64::from(u16::MAX) {
+                Err(("invalid", EINVAL))
+            } else {
+                match context.store.record.user_by_uid(frame.rdx as u16) {
+                    None => Err(("missing", ENOENT)),
+                    Some(user) if user.disabled => Err(("disabled", EACCES)),
+                    Some(user) => Ok(user.uid),
+                }
+            };
+            if pid != 1 || (spawn_as && caller_uid != 0) {
+                if spawn_as {
+                    serial::write_str("[RT-UID] op=spawn-as pid=");
+                    serial::write_dec_u64(pid);
+                    serial::write_str(" uid=");
+                    serial::write_dec_u64(frame.rdx);
+                    serial::write_str(" image=");
+                    serial::write_dec_u64(frame.rdi);
+                    serial::write_str(" result=refused class=perm errno=");
+                    serial::write_dec_u64(EPERM as u64);
+                    serial::write_str("\r\n");
+                }
                 frame.rax = (-EPERM) as u64;
+            } else if let Err((class, errno)) = target {
+                serial::write_str("[RT-UID] op=spawn-as pid=");
+                serial::write_dec_u64(pid);
+                serial::write_str(" uid=");
+                serial::write_dec_u64(frame.rdx);
+                serial::write_str(" image=");
+                serial::write_dec_u64(frame.rdi);
+                serial::write_str(" result=refused class=");
+                serial::write_str(class);
+                serial::write_str(" errno=");
+                serial::write_dec_u64(errno as u64);
+                serial::write_str("\r\n");
+                frame.rax = (-errno) as u64;
             } else if !QuotaTable::child_admissible(context.spawn.unreaped_children(1)) {
                 // RES-01 (ADR-110): child quota exhausted.
                 // Checked before the pending spawn is
@@ -977,11 +1198,11 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 serial::write_dec_u64(crate::process::quotas::CHILD_QUOTA_PER_PARENT);
                 serial::write_str(" frames=0\r\n");
                 frame.rax = (-EAGAIN) as u64;
-            } else if frame.rdx != 0
+            } else if service != 0
                 && context
                     .supervisor
                     .check_start(
-                        frame.rdx,
+                        service,
                         frame.rdi,
                         frame.rsi,
                         exceptions::userpreempt::tick_cell(),
@@ -995,7 +1216,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 let error = context
                     .supervisor
                     .check_start(
-                        frame.rdx,
+                        service,
                         frame.rdi,
                         frame.rsi,
                         exceptions::userpreempt::tick_cell(),
@@ -1017,9 +1238,9 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     context.spawn_eagain += 1;
                 }
                 serial::write_str("[RT-SVC-REJECT] svc=");
-                serial::write_dec_u64(frame.rdx);
+                serial::write_dec_u64(service);
                 serial::write_str(" name=");
-                serial::write_str(Supervisor::def(frame.rdx).map_or("unknown", |def| def.name));
+                serial::write_str(Supervisor::def(service).map_or("unknown", |def| def.name));
                 serial::write_str(" class=");
                 serial::write_str(error.as_str());
                 serial::write_str(" errno=");
@@ -1032,10 +1253,20 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                         if context.pending.is_some() {
                             fail("state", pid);
                         }
+                        if spawn_as {
+                            serial::write_str("[RT-UID] op=spawn-as pid=");
+                            serial::write_dec_u64(pid);
+                            serial::write_str(" uid=");
+                            serial::write_dec_u64(u64::from(target.unwrap_or(0)));
+                            serial::write_str(" image=");
+                            serial::write_dec_u64(frame.rdi);
+                            serial::write_str(" result=ok\r\n");
+                        }
                         context.pending = Some(Pending::Spawn {
                             image: frame.rdi,
                             grants: frame.rsi,
-                            service: frame.rdx,
+                            service,
+                            uid: target.unwrap_or(0),
                             auto: false,
                         });
                         frame.rax = 0;
@@ -1392,7 +1623,14 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     None => fail("kill", target),
                 };
                 let target_entity = context.table.workers() + 1 + target_slot as u64;
-                if context.table.state(target_entity) == Some(um::EntityState::Blocked) {
+                if io::io_busy_owner(context) == Some(target_slot) {
+                    // USR-03: the target is io-blocked on
+                    // a store append; killing it would
+                    // orphan the completion. Classed
+                    // -EAGAIN, retry after it wakes.
+                    frame.rax = (-EAGAIN) as u64;
+                    resume(context, id, slot, frame);
+                } else if context.table.state(target_entity) == Some(um::EntityState::Blocked) {
                     deliver_operator_kill(context, target, "immediate");
                     frame.rax = 0;
                     resume(context, id, slot, frame);
@@ -1486,15 +1724,49 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
             resume(context, id, slot, frame);
         }
         SYS_STORE if context.production => {
-            // NV-07 note storage: init-only. Write copies
+            // NV-07 note storage plus FS/VFS/users.
+            // USR-03: administrative ops (note, format,
+            // install-format, GPT repair) stay
+            // init/root-only; fs/VFS/users ops are open
+            // to any process and enforce the caller
+            // descriptor uid in the kernel. Write copies
             // the note in, appends a CRC record to the
             // next slot and flushes before returning;
             // read copies the mounted note out (loaded
             // from disk at boot, updated on write) or
             // -ENOENT when no note is stored.
             let op = frame.rdi;
-            if pid != 1 {
-                frame.rax = (-EPERM) as u64;
+            let uid = context.spawn.uid_of(pid).unwrap_or(u16::MAX);
+            let admin_op = matches!(
+                op,
+                STORE_WRITE_NOTE
+                    | STORE_READ_NOTE
+                    | STORE_FORMAT
+                    | STORE_INSTALL_FORMAT
+                    | STORE_GPT_REPAIR
+            );
+            if (admin_op && (pid != 1 || uid != 0))
+                || (!admin_op
+                    && matches!(
+                        op,
+                        STORE_FS_PUT
+                            | STORE_FS_GET
+                            | STORE_FS_LIST
+                            | STORE_FS_DELETE
+                            | STORE_FS_PUT_BIG
+                            | STORE_FS_GET_BIG
+                            | STORE_FS_VFS
+                            | STORE_USERS
+                    )
+                    && !caller_enabled(context, uid))
+            {
+                // Classed refusal: admin gate is EPERM,
+                // a disabled/unknown caller uid EACCES.
+                frame.rax = if admin_op {
+                    (-EPERM) as u64
+                } else {
+                    (-EACCES) as u64
+                };
             } else if op == STORE_WRITE_NOTE {
                 let len = frame.rdx;
                 if len == 0 || len > crate::storage::NOTE_MAX_BYTES as u64 {
@@ -1545,6 +1817,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                         // init io-blocks until completion.
                         let append = io::PendingAppend {
                             record,
+                            owner: slot as u8,
                             kind: io::AppendKind::Note,
                         };
                         if let Some(errno) = io::start(context, id, frame, Some(append)) {
@@ -1801,10 +2074,10 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                 }
                 return;
             } else if op == STORE_FS_VFS {
-                handle_store_vfs(context, id, slot, root, frame);
+                handle_store_vfs(context, id, slot, root, frame, uid);
                 return;
             } else if op == STORE_USERS {
-                handle_store_users(context, id, slot, root, frame);
+                handle_store_users(context, id, slot, root, frame, pid, uid);
                 return;
             } else if matches!(
                 op,
@@ -1903,11 +2176,13 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                     STORE_FS_PUT | STORE_FS_DELETE => {
                         let data_len = data_range.end - data_range.start;
                         let outcome = if op == STORE_FS_PUT {
-                            context
-                                .store
-                                .fs_put_record(&name[..name_len], &input[data_range])
+                            context.store.fs_put_record_as(
+                                uid,
+                                &name[..name_len],
+                                &input[data_range],
+                            )
                         } else {
-                            context.store.fs_delete_record(&name[..name_len])
+                            context.store.fs_delete_record_as(uid, &name[..name_len])
                         };
                         let record = match outcome {
                             Ok(record) => record,
@@ -1956,9 +2231,16 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                         } else {
                             io::AppendKind::FsDelete { name, name_len }
                         };
-                        if let Some(errno) =
-                            io::start(context, id, frame, Some(io::PendingAppend { record, kind }))
-                        {
+                        if let Some(errno) = io::start(
+                            context,
+                            id,
+                            frame,
+                            Some(io::PendingAppend {
+                                record,
+                                kind,
+                                owner: slot as u8,
+                            }),
+                        ) {
                             frame.rax = (-errno) as u64;
                             resume(context, id, slot, frame);
                         }
@@ -1977,11 +2259,12 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                                 context.store.alloc_span(1 + chunks)
                             };
                         let outcome = match start {
-                            Some(start) => {
-                                context
-                                    .store
-                                    .fs_put_big_record(&name[..name_len], total_len, start)
-                            }
+                            Some(start) => context.store.fs_put_big_record_as(
+                                uid,
+                                &name[..name_len],
+                                total_len,
+                                start,
+                            ),
                             None if total_len == 0
                                 || total_len > crate::storage::BIG_OBJECT_MAX_BYTES =>
                             {
@@ -2016,6 +2299,7 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                         }
                         let append = io::PendingAppend {
                             record,
+                            owner: slot as u8,
                             kind: io::AppendKind::FsPutBig {
                                 name,
                                 name_len,
@@ -2045,6 +2329,10 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                             .big_object()
                             .filter(|big| big.name_bytes() == &name[..name_len]);
                         match descriptor {
+                            Some(_) if !flat_read_allowed(context, uid, &name[..name_len]) => {
+                                log_fs_refused(op_name, "denied", EACCES, None);
+                                frame.rax = (-EACCES) as u64;
+                            }
                             Some(big) if install_workspace().big_cache.validates(&big) => {
                                 let mut out = [0u8; 7];
                                 out[..2].copy_from_slice(&(big.total_len as u16).to_le_bytes());
@@ -2104,6 +2392,10 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                                     bytes.len()
                                 });
                         match found {
+                            Some(_) if !flat_read_allowed(context, uid, &name[..name_len]) => {
+                                log_fs_refused("get", "denied", EACCES, None);
+                                frame.rax = (-EACCES) as u64;
+                            }
                             Some(len) => {
                                 copyout(context, root, frame.rsi, &data[..len]);
                                 serial::write_str("[RT-STORE-FS] op=get result=ok seq=");
@@ -2152,7 +2444,15 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                                 .record
                                 .object_at(index)
                                 .expect("validated region");
-                            if index > 0 {
+                            // USR-03: hide entries the
+                            // caller may not read
+                            // (fabric.key included).
+                            let mut entry = [0u8; crate::storage::OBJECT_NAME_MAX_BYTES];
+                            entry[..entry_name.len()].copy_from_slice(entry_name);
+                            if !flat_read_allowed(context, uid, &entry[..entry_name.len()]) {
+                                continue;
+                            }
+                            if len > 0 {
                                 listing[len] = b' ';
                                 len += 1;
                             }
@@ -2176,7 +2476,12 @@ fn dispatch(context: &mut UnifiedContext, event: UserEvent) {
                                 len += 1;
                             }
                         }
-                        if let Some(big) = context.store.record.big_object() {
+                        if let Some(big) = context
+                            .store
+                            .record
+                            .big_object()
+                            .filter(|big| flat_read_allowed(context, uid, big.name_bytes()))
+                        {
                             if len > 0 {
                                 listing[len] = b' ';
                                 len += 1;

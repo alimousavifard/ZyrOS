@@ -235,6 +235,18 @@ pub const STORE_FS_VFS: u64 = abi::STORE_FS_VFS;
 /// mode store op over the named-object store.
 #[allow(dead_code)]
 pub const STORE_USERS: u64 = abi::STORE_USERS;
+/// USR-03 (ADR-157, ABI v0.26 append): process uid
+/// syscalls. `getuid` returns the caller descriptor
+/// uid; `setuid` is a root-only audited transition;
+/// `spawn_as` is init/root-only and starts a child
+/// under an enabled user's uid (children otherwise
+/// inherit). Store/VFS ops enforce the caller uid.
+#[allow(dead_code)]
+pub const SYS_GETUID: u64 = abi::SYS_GETUID;
+#[allow(dead_code)]
+pub const SYS_SETUID: u64 = abi::SYS_SETUID;
+#[allow(dead_code)]
+pub const SYS_SPAWN_AS: u64 = abi::SYS_SPAWN_AS;
 #[allow(dead_code)]
 pub const EACCES: i64 = abi::EACCES;
 #[allow(dead_code)]
@@ -484,6 +496,13 @@ pub const IMAGE_ELF_QUOTA: u64 = 12;
 /// can never spawn a second init.
 #[allow(dead_code)]
 pub const IMAGE_INIT: u64 = 13;
+/// Embedded image id (USR-03, ADR-157): the uid
+/// probe (`userspace/uidprobe`), spawned by init
+/// under an operator-selected uid via `spawn-as
+/// <user>`; it reports getuid, alice/bob/fabric.key
+/// store decisions and its setuid attempt on the
+/// console, then exits 0.
+pub const IMAGE_UIDPROBE: u64 = 14;
 /// USR-01 init boot-flags slot (ABI v0.15 append):
 /// the kernel publishes the scenario flags word at
 /// `DATA_VA + INIT_BOOT_FLAGS_OFFSET` in init's data
@@ -1107,6 +1126,42 @@ mod tests {
             table.wait_status(child, grandchild),
             Err(SpawnError::NoChild)
         );
+    }
+
+    #[test]
+    fn usr03_process_uid_inherit_spawn_as_and_setuid() {
+        // Init/legacy default is root; a plain spawn
+        // inherits the parent's uid.
+        let mut table = SpawnTable::new();
+        assert_eq!(table.uid_of(1), Some(ROOT_UID));
+        let (legacy, _) = table.commit_spawn(1, IMAGE_EXIT7, 0).unwrap();
+        assert_eq!(table.uid_of(legacy), Some(ROOT_UID));
+        // spawn-as fixes the child's uid; its own
+        // child inherits it, and reparenting to init
+        // does not change it.
+        let (alice, _) = table
+            .commit_spawn_as(1, IMAGE_UIDPROBE, grant_send(CHAN_CONSOLE_OUT), 2)
+            .unwrap();
+        assert_eq!(table.uid_of(alice), Some(2));
+        let (grandchild, _) = table.commit_spawn(alice, IMAGE_EXIT7, 0).unwrap();
+        assert_eq!(table.uid_of(grandchild), Some(2));
+        assert_eq!(table.reparent_to_init(alice), 1);
+        assert_eq!(table.uid_of(grandchild), Some(2));
+        // Non-root setuid is denied, uid unchanged,
+        // even to itself or back to root.
+        assert_eq!(table.setuid(alice, ROOT_UID), Err(SpawnError::Perm));
+        assert_eq!(table.setuid(alice, 2), Err(SpawnError::Perm));
+        assert_eq!(table.uid_of(alice), Some(2));
+        // Root setuid transitions once and is then
+        // stuck (no way back); unknown/zombie refuse.
+        let (root_child, _) = table.commit_spawn(1, IMAGE_EXIT7, 0).unwrap();
+        assert_eq!(table.setuid(root_child, 3), Ok((ROOT_UID, 3)));
+        assert_eq!(table.setuid(root_child, ROOT_UID), Err(SpawnError::Perm));
+        assert_eq!(table.setuid(999, 2), Err(SpawnError::NoChild));
+        table.terminate(legacy, 7, false).unwrap();
+        assert_eq!(table.setuid(legacy, 2), Err(SpawnError::Illegal));
+        assert_eq!(table.uid_of(999), None);
+        assert_eq!(table.check_spawn(IMAGE_UIDPROBE, 1), Ok(()));
     }
 
     #[test]
@@ -2471,6 +2526,9 @@ mod tests {
             (b"su alice".as_slice(), OperatorCommand::ShellSu, 71),
             (b"history".as_slice(), OperatorCommand::ShellHistory, 72),
             (b"exit".as_slice(), OperatorCommand::ShellExit, 73),
+            (b"spawn-as alice".as_slice(), OperatorCommand::SpawnAs, 74),
+            (b"spawn-as".as_slice(), OperatorCommand::Unknown, 0),
+            (b"spawn-as Alice".as_slice(), OperatorCommand::Unknown, 0),
             (b"cat a//b".as_slice(), OperatorCommand::Unknown, 0),
             (b"echo hi >".as_slice(), OperatorCommand::Unknown, 0),
             (b"su Alice".as_slice(), OperatorCommand::Unknown, 0),
@@ -2570,6 +2628,9 @@ mod tests {
         assert_eq!((STORE_FS_PUT_BIG, STORE_FS_GET_BIG), (9, 10));
         assert_eq!(STORE_FS_VFS, 11);
         assert_eq!((STORE_USERS, EACCES), (12, 13));
+        // USR-03 append pins: process-uid syscalls.
+        assert_eq!((SYS_GETUID, SYS_SETUID, SYS_SPAWN_AS), (21, 22, 23));
+        assert_eq!(IMAGE_UIDPROBE, 14);
         assert_eq!(
             fs_putbig_parts(b"fs putbig blob 1500"),
             Some((b"blob".as_slice(), 1500))

@@ -2621,6 +2621,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                     image,
                     grants,
                     service,
+                    uid,
                     auto,
                 } => {
                     // REC-01: refusal answer for this
@@ -2782,7 +2783,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                         // the rest are zeroed once the leaf
                         // plan below names them.
                     }
-                    let (pid, slot) = match context.spawn.commit_spawn(1, image, grants) {
+                    let (pid, slot) = match context.spawn.commit_spawn_as(1, image, grants, uid) {
                         Ok(pair) => pair,
                         Err(error) => {
                             // FIX-03: commit refused after the
@@ -3095,6 +3096,8 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                     serial::write_dec_u64(buddy_before);
                     serial::write_str(" buddy_free_after=");
                     serial::write_dec_u64(buddy_after);
+                    serial::write_str(" uid=");
+                    serial::write_dec_u64(u64::from(uid));
                     serial::write_str("\r\n");
                     if service != 0 {
                         // NV-05: commit the supervised start now

@@ -1,12 +1,18 @@
 # ZyrOS ABI & SDK (AD-09)
 
-The user/kernel contract is **frozen at ABI v0.25**
+The user/kernel contract is **frozen at ABI v0.26**
 (ADR-107, appended by ADR-112, ADR-113, ADR-115,
 ADR-116, ADR-118, ADR-119, ADR-120, ADR-122, ADR-124,
-ADR-140, ADR-150, ADR-152, ADR-154 and ADR-155).
-USR-02 appends no syscall number: it adds the
+ADR-140, ADR-150, ADR-152, ADR-154, ADR-155 and
+ADR-157). USR-03 appends `getuid` (21), `setuid`
+(22, root-only audited transition) and `spawn_as`
+(23, init/root-only) and makes the store ops
+enforce the caller descriptor uid against
+owner/mode in the kernel (root bypasses,
+`fabric.key` root-only, administrative ops stay
+init/root-only). USR-02 appends no syscall number: it adds the
 `STORE_USERS` (12) op to `store` (users and file
-owner/mode, init-only; identity is operator-selected,
+owner/mode; identity is operator-selected,
 never authenticated). VFS-01 appends
 no syscall number: it adds the `STORE_FS_VFS` (11) op
 to `store` (directories/paths, init-only). STO-19 appends no
@@ -43,7 +49,7 @@ Rust init (`userspace/init`) runs entirely on the SDK. The single source of trut
 every ring-3 program compile against the same
 constants, so the two sides cannot drift. The
 `zyros-abi` package version tracks the ABI minor
-(`0.25.0` for ABI v0.25, ADR-126); every append
+(`0.26.0` for ABI v0.26, ADR-126); every append
 bumps the package version and this document
 together.
 
@@ -54,8 +60,8 @@ Four distinct numbers; do not conflate them:
 | Number | Value | Source of truth |
 |---|---|---|
 | Kernel package | `0.4.1` | root `Cargo.toml` |
-| ABI protocol | v0.25 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
-| `zyros-abi` package | `0.25.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
+| ABI protocol | v0.26 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
+| `zyros-abi` package | `0.26.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
 | Entry ABI | v1 | `ENTRY_ABI_VERSION` in `crates/zyros-abi/src/numbers.rs` |
 
 ## Compatibility rules
@@ -252,6 +258,25 @@ and flush before returning. Operator surface:
 `user create|list|disable`, `fs chmod|chown`,
 `as <user> read|write <target> [text]` (codes 52-58).
 
+USR-03 process uid (ABI v0.26, ADR-157): every
+process descriptor carries a uid (init/legacy
+services root 0, children inherit, `spawn_as` fixes
+an enabled user's uid at spawn). `getuid()` returns
+it; `setuid(uid)` is a root-only audited transition
+(non-root `-EPERM`, unknown `-ENOENT`, disabled
+`-EACCES`, no way back after dropping). Store/VFS
+ops enforce the caller uid: read/stat/list/meta
+need read access, existing-file writes need write
+access, create/delete/rename/mkdir/rmdir need
+write+execute on the parent, new paths are owned
+by the caller (644/755), listings hide unreadable
+children, and `fabric.key` is root-only for every
+op. Note/format/install-format/GPT-repair and user
+create/disable/chmod/chown stay init/root-only;
+check/read-as/write-as may name only the caller
+unless root. Operator surface: `spawn-as <user>`
+(code 74) runs the uid-probe image under that uid.
+
 ## SDK
 
 Enable the `sdk` feature of `zyros-abi` for typed
@@ -302,12 +327,14 @@ explicit-confirmation duty). FS-01 adds
 `store_fs_put`, `store_fs_get`,
 `store_fs_list` and `store_fs_delete`, STO-19 adds
 `store_fs_put_big`/`store_fs_get_big`, VFS-01
-adds `store_fs_vfs` and USR-02 adds `store_users`
+adds `store_fs_vfs`, USR-02 adds `store_users` and
+USR-03 adds `getuid`, `setuid` and `spawn_as`
 over the
 caller-supplied 256-byte buffer
-(the kernel still refuses non-init callers with
-`-EPERM`); negative results decode to `Error`, so a
+(the kernel enforces the caller uid, USR-03);
+negative results decode to `Error`, so a
 refused spawn can never be mistaken for a pid.
 `userspace/hello`, `userspace/oksvc`,
-`userspace/netsvc` and `userspace/init` are the
+`userspace/netsvc`, `userspace/uidprobe` and
+`userspace/init` are the
 living examples; all run entirely on the SDK.

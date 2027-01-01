@@ -35,11 +35,12 @@ Or paste the same changes through the GitHub web editor.
 - Guest-proof steps after the memory-capacity proof,
   booting the serial ISO already built by the job:
   PCI inventory, boot panel, UEFI, PS/2 keyboard, and
-  every storage proof STO-02..STO-19, VFS-01, USR-02 and SHL-01 (GPT discovery,
+  every storage proof STO-02..STO-19, VFS-01, USR-02, SHL-01 and USR-03 (GPT discovery,
   ESP/FAT, ESP bootloader, install plan, install
   format, data store, store identity, backup GPT, AHCI
   read-only, AHCI format, NVMe read-only, NVMe format,
-  GPT repair, store capacity, big object, VFS directories, users/owner/mode).
+  GPT repair, store capacity, big object, VFS directories, users/owner/mode,
+  interactive shell, process uid).
 
 Until this patch is applied by the owner, those proofs
 are local-only evidence and their STATUS records remain

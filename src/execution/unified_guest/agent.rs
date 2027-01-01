@@ -794,6 +794,7 @@ pub(super) fn agent_check(context: &mut UnifiedContext) {
                         image: def.image,
                         grants: def.grants,
                         service: id,
+                        uid: 0,
                         auto: true,
                     });
                 }

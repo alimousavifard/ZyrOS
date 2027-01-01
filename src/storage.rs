@@ -162,6 +162,14 @@ pub const DEFAULT_FILE_MODE: u16 = 0o644;
 /// USR-02 legacy/default directory mode (owner rwx,
 /// other rx).
 pub const DEFAULT_DIR_MODE: u16 = 0o755;
+/// USR-03 (ADR-157): reserved object basename holding
+/// the provisioned fabric key (SEC-01). It is
+/// root-only for every store/VFS operation, whatever
+/// its owner/mode metadata says: a non-root caller
+/// uid is denied read/write/create/delete/rename/
+/// stat/list visibility in the kernel, not only by
+/// the operator surface refusing the name.
+pub const FABRIC_KEY_BASENAME: &[u8] = b"fabric.key";
 /// Legacy NV-07 record version, still accepted on decode.
 pub const RECORD_VERSION_V1: u32 = 1;
 /// Byte offset of the node identity inside a v2 record.
@@ -578,6 +586,11 @@ impl Record {
         }
         if uid == ROOT_UID {
             return Some(true);
+        }
+        // USR-03: fabric.key is root-only regardless
+        // of owner/mode (see FABRIC_KEY_BASENAME).
+        if vfs_basename(path) == FABRIC_KEY_BASENAME {
+            return Some(false);
         }
         // Ancestors: `/`, then each parent prefix.
         let mut ancestor: &[u8] = b"/";
@@ -2695,36 +2708,91 @@ impl StoreState {
         Ok(record)
     }
 
+    /// USR-03: caller-uid gate for one existing path.
+    /// Root bypasses mode bits (but a disabled/unknown
+    /// uid never reaches here as root: the guest only
+    /// passes a descriptor uid, and `access_allowed`
+    /// denies disabled/unknown identities). Denial is
+    /// classed `PermissionDenied` and appends nothing.
+    fn caller_allowed(&self, uid: u16, path: &[u8], write: bool) -> Result<(), FsError> {
+        if self.record.access_allowed(uid, path, write) == Some(true) {
+            Ok(())
+        } else {
+            Err(FsError::PermissionDenied)
+        }
+    }
+
+    /// USR-03: fabric.key is root-only even where the
+    /// path does not exist yet (create/rename target).
+    fn fabric_guard(uid: u16, path: &[u8]) -> Result<(), FsError> {
+        if uid != ROOT_UID && vfs_basename(path) == FABRIC_KEY_BASENAME {
+            Err(FsError::PermissionDenied)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// USR-03: metadata tail for a path a non-root
+    /// caller creates (owned by the caller); root
+    /// creations keep the legacy default with no entry.
+    fn created_tail<'a>(uid: u16, path: &'a [u8], mode: u16) -> TailEdit<'a> {
+        if uid == ROOT_UID {
+            TailEdit::Keep
+        } else {
+            TailEdit::SetMeta {
+                path,
+                owner: uid,
+                mode,
+            }
+        }
+    }
+
     /// VFS-01: `mkdir` record for one absolute path.
     pub fn vfs_mkdir_record(&self, path: &[u8]) -> Result<Record, FsError> {
+        self.vfs_mkdir_record_as(ROOT_UID, path)
+    }
+
+    /// USR-03: `mkdir` as caller `uid`: write+execute
+    /// on the parent directory, the new directory is
+    /// owned by the caller mode 755.
+    pub fn vfs_mkdir_record_as(&self, uid: u16, path: &[u8]) -> Result<Record, FsError> {
         if !self.writable() {
             return Err(FsError::ReadOnly);
         }
         if !vfs_path_is_valid(path) {
             return Err(FsError::InvalidName);
         }
+        Self::fabric_guard(uid, path)?;
         self.vfs_parent_check(path)?;
         if self.record.vfs_stat(path).is_some() {
             return Err(FsError::Exists);
         }
+        self.caller_allowed(uid, vfs_parent(path), true)?;
         self.vfs_table_record(
             VfsAction::Add {
                 kind: VfsKind::Dir,
                 path,
                 second_dir: None,
             },
-            TailEdit::Keep,
+            Self::created_tail(uid, path, DEFAULT_DIR_MODE),
         )
     }
 
     /// VFS-01: `rmdir` record; only an empty directory.
     pub fn vfs_rmdir_record(&self, path: &[u8]) -> Result<Record, FsError> {
+        self.vfs_rmdir_record_as(ROOT_UID, path)
+    }
+
+    /// USR-03: `rmdir` as caller `uid`: write+execute
+    /// on the parent directory (no sticky bit exists).
+    pub fn vfs_rmdir_record_as(&self, uid: u16, path: &[u8]) -> Result<Record, FsError> {
         if !self.writable() {
             return Err(FsError::ReadOnly);
         }
         if !vfs_path_is_valid(path) {
             return Err(FsError::InvalidName);
         }
+        Self::fabric_guard(uid, path)?;
         match self.record.vfs_stat(path) {
             None => return Err(FsError::NotFound),
             Some(stat) if stat.kind == VfsKind::File => return Err(FsError::NotDir),
@@ -2733,17 +2801,27 @@ impl StoreState {
         if self.record.vfs_child_count(path) > 0 {
             return Err(FsError::NotEmpty);
         }
+        self.caller_allowed(uid, vfs_parent(path), true)?;
         self.vfs_table_record(VfsAction::Remove(path), TailEdit::Keep)
     }
 
     /// VFS-01: put a small file at an absolute path.
     pub fn vfs_put_record(&self, path: &[u8], data: &[u8]) -> Result<Record, FsError> {
+        self.vfs_put_record_as(ROOT_UID, path, data)
+    }
+
+    /// USR-03: put as caller `uid`: an existing file
+    /// needs write access (owner/mode preserved); a
+    /// new file needs write+execute on the parent and
+    /// is owned by the caller mode 644.
+    pub fn vfs_put_record_as(&self, uid: u16, path: &[u8], data: &[u8]) -> Result<Record, FsError> {
         if !self.writable() {
             return Err(FsError::ReadOnly);
         }
         if !vfs_path_is_valid(path) {
             return Err(FsError::InvalidName);
         }
+        Self::fabric_guard(uid, path)?;
         self.vfs_parent_check(path)?;
         if self.record.vfs_find(path) == Some(VfsKind::Dir) {
             return Err(FsError::IsDir);
@@ -2753,7 +2831,19 @@ impl StoreState {
             if existing != path {
                 return Err(FsError::Exists);
             }
+            self.caller_allowed(uid, path, true)?;
             return self.fs_put_inner(name, data, VfsAction::Keep, TailEdit::Keep);
+        }
+        // A legacy root file/big object has no table
+        // entry yet: it still counts as existing for
+        // the write check and keeps its owner/mode,
+        // while the append adds its table entry
+        // exactly as the root surface always did.
+        let existing = self.record.vfs_stat(path).is_some();
+        if existing {
+            self.caller_allowed(uid, path, true)?;
+        } else {
+            self.caller_allowed(uid, vfs_parent(path), true)?;
         }
         self.fs_put_inner(
             name,
@@ -2763,7 +2853,11 @@ impl StoreState {
                 path,
                 second_dir: None,
             },
-            TailEdit::Keep,
+            if existing {
+                TailEdit::Keep
+            } else {
+                Self::created_tail(uid, path, DEFAULT_FILE_MODE)
+            },
         )
     }
 
@@ -2776,12 +2870,25 @@ impl StoreState {
         total_len: usize,
         start_slot: usize,
     ) -> Result<Record, FsError> {
+        self.vfs_put_big_record_as(ROOT_UID, path, total_len, start_slot)
+    }
+
+    /// USR-03: putbig as caller `uid`, same write
+    /// rules as [`Self::vfs_put_record_as`].
+    pub fn vfs_put_big_record_as(
+        &self,
+        uid: u16,
+        path: &[u8],
+        total_len: usize,
+        start_slot: usize,
+    ) -> Result<Record, FsError> {
         if !self.writable() {
             return Err(FsError::ReadOnly);
         }
         if !vfs_path_is_valid(path) {
             return Err(FsError::InvalidName);
         }
+        Self::fabric_guard(uid, path)?;
         self.vfs_parent_check(path)?;
         if self.record.vfs_find(path) == Some(VfsKind::Dir) {
             return Err(FsError::IsDir);
@@ -2791,6 +2898,7 @@ impl StoreState {
             if existing != path {
                 return Err(FsError::Exists);
             }
+            self.caller_allowed(uid, path, true)?;
             return self.fs_put_big_inner(
                 name,
                 total_len,
@@ -2798,6 +2906,12 @@ impl StoreState {
                 VfsAction::Keep,
                 TailEdit::Keep,
             );
+        }
+        let existing = self.record.vfs_stat(path).is_some();
+        if existing {
+            self.caller_allowed(uid, path, true)?;
+        } else {
+            self.caller_allowed(uid, vfs_parent(path), true)?;
         }
         self.fs_put_big_inner(
             name,
@@ -2808,26 +2922,40 @@ impl StoreState {
                 path,
                 second_dir: None,
             },
-            TailEdit::Keep,
+            if existing {
+                TailEdit::Keep
+            } else {
+                Self::created_tail(uid, path, DEFAULT_FILE_MODE)
+            },
         )
     }
 
     /// VFS-01: delete the file at an absolute path
     /// (object and table entry in one append).
     pub fn vfs_delete_record(&self, path: &[u8]) -> Result<Record, FsError> {
+        self.vfs_delete_record_as(ROOT_UID, path)
+    }
+
+    /// USR-03: delete as caller `uid`: write+execute
+    /// on the parent directory.
+    pub fn vfs_delete_record_as(&self, uid: u16, path: &[u8]) -> Result<Record, FsError> {
         if !self.writable() {
             return Err(FsError::ReadOnly);
         }
         if !vfs_path_is_valid(path) {
             return Err(FsError::InvalidName);
         }
+        Self::fabric_guard(uid, path)?;
         match self.record.vfs_stat(path) {
             None => Err(FsError::NotFound),
             Some(stat) if stat.kind == VfsKind::Dir => Err(FsError::IsDir),
             // Remove also drops any metadata entry,
             // including for a legacy root file with no
             // directory-table entry (USR-02).
-            Some(_) => self.fs_delete_inner(vfs_basename(path), VfsAction::Remove(path)),
+            Some(_) => {
+                self.caller_allowed(uid, vfs_parent(path), true)?;
+                self.fs_delete_inner(vfs_basename(path), VfsAction::Remove(path))
+            }
         }
     }
 
@@ -2835,6 +2963,18 @@ impl StoreState {
     /// Object name and table entry change in the same
     /// append, so a torn rename keeps the old name.
     pub fn vfs_rename_record(&self, from: &[u8], to: &[u8]) -> Result<Record, FsError> {
+        self.vfs_rename_record_as(ROOT_UID, from, to)
+    }
+
+    /// USR-03: rename as caller `uid`: write+execute
+    /// on the shared parent directory; neither side
+    /// may be the root-only fabric.key for non-root.
+    pub fn vfs_rename_record_as(
+        &self,
+        uid: u16,
+        from: &[u8],
+        to: &[u8],
+    ) -> Result<Record, FsError> {
         if !vfs_path_is_valid(from) || !vfs_path_is_valid(to) {
             return Err(FsError::InvalidName);
         }
@@ -2844,6 +2984,8 @@ impl StoreState {
         if !self.writable() {
             return Err(FsError::ReadOnly);
         }
+        Self::fabric_guard(uid, from)?;
+        Self::fabric_guard(uid, to)?;
         match self.record.vfs_stat(from) {
             None => return Err(FsError::NotFound),
             Some(stat) if stat.kind == VfsKind::Dir => return Err(FsError::IsDir),
@@ -2853,6 +2995,7 @@ impl StoreState {
         {
             return Err(FsError::Exists);
         }
+        self.caller_allowed(uid, vfs_parent(from), true)?;
         let mut record = self.next_record().ok_or(FsError::SequenceExhausted)?;
         let old_name = vfs_basename(from);
         let new_name = vfs_basename(to);
@@ -3083,6 +3226,9 @@ impl StoreState {
         if user.disabled {
             return Err(FsError::PermissionDenied);
         }
+        // USR-03: fabric.key is root-only on the
+        // write-as surface too, create included.
+        Self::fabric_guard(user.uid, path)?;
         self.vfs_parent_check(path)?;
         let name = vfs_basename(path);
         match self.record.vfs_stat(path) {
@@ -3183,6 +3329,14 @@ impl StoreState {
     /// Replacement keeps the object's list position.
     /// Every refusal appends nothing.
     pub fn fs_put_record(&self, name: &[u8], data: &[u8]) -> Result<Record, FsError> {
+        self.fs_put_record_as(ROOT_UID, name, data)
+    }
+
+    /// USR-03: flat put as caller `uid` (root path
+    /// `/<name>`): existing file needs write access, a
+    /// new file needs write+execute on `/` and is
+    /// owned by the caller mode 644.
+    pub fn fs_put_record_as(&self, uid: u16, name: &[u8], data: &[u8]) -> Result<Record, FsError> {
         // VFS-01: the flat surface is root-scoped; a
         // same-basename file in a directory conflicts.
         if let Some(path) = self.record.vfs_file_path_for(name) {
@@ -3190,7 +3344,27 @@ impl StoreState {
                 return Err(FsError::Exists);
             }
         }
-        self.fs_put_inner(name, data, VfsAction::Keep, TailEdit::Keep)
+        let mut path = [0u8; 1 + OBJECT_NAME_MAX_BYTES];
+        if name.len() > OBJECT_NAME_MAX_BYTES {
+            return Err(FsError::InvalidName);
+        }
+        path[0] = b'/';
+        path[1..1 + name.len()].copy_from_slice(name);
+        let path = &path[..1 + name.len()];
+        Self::fabric_guard(uid, path)?;
+        let existing = self.record.vfs_stat(path).is_some();
+        if existing {
+            self.caller_allowed(uid, path, true)?;
+            self.fs_put_inner(name, data, VfsAction::Keep, TailEdit::Keep)
+        } else {
+            self.caller_allowed(uid, b"/", true)?;
+            self.fs_put_inner(
+                name,
+                data,
+                VfsAction::Keep,
+                Self::created_tail(uid, path, DEFAULT_FILE_MODE),
+            )
+        }
     }
 
     fn fs_put_inner(
@@ -3286,12 +3460,45 @@ impl StoreState {
         total_len: usize,
         start_slot: usize,
     ) -> Result<Record, FsError> {
+        self.fs_put_big_record_as(ROOT_UID, name, total_len, start_slot)
+    }
+
+    /// USR-03: flat putbig as caller `uid`, same
+    /// write rules as [`Self::fs_put_record_as`].
+    pub fn fs_put_big_record_as(
+        &self,
+        uid: u16,
+        name: &[u8],
+        total_len: usize,
+        start_slot: usize,
+    ) -> Result<Record, FsError> {
         if let Some(path) = self.record.vfs_file_path_for(name) {
             if vfs_parent(path) != b"/" {
                 return Err(FsError::Exists);
             }
         }
-        self.fs_put_big_inner(name, total_len, start_slot, VfsAction::Keep, TailEdit::Keep)
+        let mut path = [0u8; 1 + OBJECT_NAME_MAX_BYTES];
+        if name.len() > OBJECT_NAME_MAX_BYTES {
+            return Err(FsError::InvalidName);
+        }
+        path[0] = b'/';
+        path[1..1 + name.len()].copy_from_slice(name);
+        let path = &path[..1 + name.len()];
+        Self::fabric_guard(uid, path)?;
+        let existing = self.record.vfs_stat(path).is_some();
+        if existing {
+            self.caller_allowed(uid, path, true)?;
+            self.fs_put_big_inner(name, total_len, start_slot, VfsAction::Keep, TailEdit::Keep)
+        } else {
+            self.caller_allowed(uid, b"/", true)?;
+            self.fs_put_big_inner(
+                name,
+                total_len,
+                start_slot,
+                VfsAction::Keep,
+                Self::created_tail(uid, path, DEFAULT_FILE_MODE),
+            )
+        }
     }
 
     fn fs_put_big_inner(
@@ -3370,6 +3577,21 @@ impl StoreState {
     /// Deleting the last object returns the record to
     /// v2 form. Every refusal appends nothing.
     pub fn fs_delete_record(&self, name: &[u8]) -> Result<Record, FsError> {
+        self.fs_delete_record_as(ROOT_UID, name)
+    }
+
+    /// USR-03: flat delete as caller `uid`:
+    /// write+execute on `/`.
+    pub fn fs_delete_record_as(&self, uid: u16, name: &[u8]) -> Result<Record, FsError> {
+        Self::fabric_guard(uid, name)?;
+        if self.record.object_get(name).is_some()
+            || self
+                .record
+                .big_object()
+                .is_some_and(|big| big.name_bytes() == name)
+        {
+            self.caller_allowed(uid, b"/", true)?;
+        }
         // VFS-01: root-scoped; deleting a root file
         // also drops its table entry in the same append.
         match self.record.vfs_file_path_for(name) {
@@ -4684,5 +4906,130 @@ mod tests {
         // The capped record still round-trips.
         let sector = encode_record(&state.record);
         assert_eq!(decode_sector(&sector).0, SlotClass::Valid);
+    }
+
+    #[test]
+    fn usr03_caller_uid_enforcement_and_fabric_key() {
+        // Fresh store, alice (2) + bob (3), alice's
+        // 600 secret, bob's 600 secret, root fabric.key.
+        let slots = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        let mut state = StoreState::mount(&scan_slots(&slots));
+        let boot = state.boot_record_with_identity(7).unwrap();
+        state.commit_append(boot);
+        for name in [&b"alice"[..], b"bob"] {
+            let (rec, _) = state.user_create_record(name, None).unwrap();
+            state.commit_append(rec);
+        }
+        // Caller-uid create: owned by the caller.
+        let rec = state
+            .vfs_put_record_as(2, b"/home/alice/secret", b"alice-secret")
+            .unwrap();
+        state.commit_append(rec);
+        assert_eq!(
+            state.record.path_owner_mode(b"/home/alice/secret"),
+            Some((2, DEFAULT_FILE_MODE))
+        );
+        let rec = state.chmod_record(b"/home/alice/secret", 0o600).unwrap();
+        state.commit_append(rec);
+        let rec = state
+            .vfs_put_record_as(3, b"/home/bob/bsecret", b"bob-secret")
+            .unwrap();
+        state.commit_append(rec);
+        let rec = state.chmod_record(b"/home/bob/bsecret", 0o600).unwrap();
+        state.commit_append(rec);
+        let rec = state.fs_put_record(b"fabric.key", &[7u8; 32]).unwrap();
+        state.commit_append(rec);
+        // Even chowned to alice with mode 644, the key
+        // stays root-only.
+        let rec = state.chown_record(b"/fabric.key", b"alice").unwrap();
+        state.commit_append(rec);
+
+        // Read decisions by caller uid (the syscall
+        // layer's access_allowed gate).
+        assert_eq!(
+            state.record.access_allowed(2, b"/home/alice/secret", false),
+            Some(true)
+        );
+        assert_eq!(
+            state.record.access_allowed(3, b"/home/alice/secret", false),
+            Some(false)
+        );
+        assert_eq!(
+            state.record.access_allowed(2, b"/home/bob/bsecret", false),
+            Some(false)
+        );
+        assert_eq!(
+            state
+                .record
+                .access_allowed(ROOT_UID, b"/home/alice/secret", false),
+            Some(true)
+        );
+        assert_eq!(
+            state.record.access_allowed(2, b"/fabric.key", false),
+            Some(false)
+        );
+        assert_eq!(
+            state.record.access_allowed(ROOT_UID, b"/fabric.key", false),
+            Some(true)
+        );
+        // Unknown uid fails closed, never as root.
+        assert_eq!(
+            state.record.access_allowed(9, b"/home/alice/secret", false),
+            None
+        );
+
+        // Write/create/delete/rename/mkdir/rmdir as bob
+        // in alice's home: all denied, nothing appended
+        // (record seq is the proof).
+        let seq = state.record.seq;
+        for denied in [
+            state.vfs_put_record_as(3, b"/home/alice/secret", b"pwned"),
+            state.vfs_put_record_as(3, b"/home/alice/new", b"x"),
+            state.vfs_delete_record_as(3, b"/home/alice/secret"),
+            state.vfs_rename_record_as(3, b"/home/alice/secret", b"/home/alice/stolen"),
+            state.vfs_mkdir_record_as(3, b"/home/alice/evil"),
+            state.fs_put_record_as(3, b"alpha", b"x"),
+            state.fs_delete_record_as(3, b"fabric.key"),
+            state.vfs_put_record_as(2, b"/home/alice/fabric.key", b"x"),
+            state.write_as_record(b"alice", b"/fabric.key", b"x"),
+        ] {
+            assert_eq!(denied, Err(FsError::PermissionDenied));
+        }
+        assert_eq!(state.record.seq, seq);
+        // Alice mkdir/rename/delete in her own home and
+        // root everywhere still work; new dir is hers.
+        let rec = state.vfs_mkdir_record_as(2, b"/home/alice/docs").unwrap();
+        state.commit_append(rec);
+        assert_eq!(
+            state.record.path_owner_mode(b"/home/alice/docs"),
+            Some((2, DEFAULT_DIR_MODE))
+        );
+        assert_eq!(
+            state.vfs_rmdir_record_as(3, b"/home/alice/docs"),
+            Err(FsError::PermissionDenied)
+        );
+        let rec = state
+            .vfs_rename_record_as(2, b"/home/alice/secret", b"/home/alice/vault")
+            .unwrap();
+        state.commit_append(rec);
+        assert_eq!(
+            state.record.path_owner_mode(b"/home/alice/vault"),
+            Some((2, 0o600))
+        );
+        let rec = state
+            .vfs_delete_record_as(ROOT_UID, b"/home/alice/vault")
+            .unwrap();
+        state.commit_append(rec);
+        // Disabled caller is denied even its own file.
+        let rec = state.user_disable_record(b"bob").unwrap();
+        state.commit_append(rec);
+        assert_eq!(
+            state.record.access_allowed(3, b"/home/bob/bsecret", false),
+            Some(false)
+        );
+        assert_eq!(
+            state.vfs_put_record_as(3, b"/home/bob/bsecret", b"x"),
+            Err(FsError::PermissionDenied)
+        );
     }
 }

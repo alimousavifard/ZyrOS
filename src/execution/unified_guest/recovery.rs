@@ -504,6 +504,7 @@ pub(super) fn svc_auto_restart_check(context: &mut UnifiedContext) {
             image: def.image,
             grants: def.grants,
             service: def.id,
+            uid: 0,
             auto: true,
         });
     }

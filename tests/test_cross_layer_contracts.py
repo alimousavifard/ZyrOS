@@ -409,7 +409,7 @@ class QuotaUserspaceContractTests(unittest.TestCase):
                                  "frame.rax = match net_tx"),
             # Child quota, before any frame claim.
             "quota-child": segment(syscall, "child_admissible",
-                                   "} else if frame.rdx != 0"),
+                                   "check_spawn(frame.rdi"),
         }
         for quota_class, block in boundaries.items():
             self.assertIn(f"class={quota_class}", block)
@@ -804,7 +804,7 @@ class FsContractTests(unittest.TestCase):
         self.assertEqual(abi["STORE_INSTALL_FORMAT"], 7)
         self.assertEqual(
             (abi["ABI_VERSION_MAJOR"], abi["ABI_VERSION_MINOR"]),
-            (0, 25))
+            (0, 26))
         syscall = read("src/execution/unified_guest/syscall.rs")
         self.assertIn("op == STORE_INSTALL_FORMAT", syscall)
         self.assertIn("check_consent", syscall)
@@ -923,10 +923,18 @@ class FsContractTests(unittest.TestCase):
         abi = abi_consts()
         self.assertEqual(abi["STORE_USERS"], 12)
         self.assertEqual(abi["EACCES"], 13)
-        self.assertEqual(abi["ABI_VERSION_MINOR"], 25)
+        # USR-03: ABI v0.26 process uid numbers.
+        self.assertEqual(abi["ABI_VERSION_MINOR"], 26)
+        self.assertEqual(abi["SYS_GETUID"], 21)
+        self.assertEqual(abi["SYS_SETUID"], 22)
+        self.assertEqual(abi["SYS_SPAWN_AS"], 23)
+        self.assertIn("Self::SpawnAs => 74,", operator)
+        self.assertIn("74 => spawn_as_command(),", init)
         syscall = read("src/execution/unified_guest/syscall.rs")
         self.assertIn("op == STORE_USERS", syscall)
         self.assertIn("handle_store_users", syscall)
+        self.assertIn("[RT-UID] op=setuid", syscall)
+        self.assertIn("flat_read_allowed", syscall)
         io = read("src/execution/unified_guest/io.rs")
         self.assertIn("AppendKind::Users", io)
         storage = read("src/storage.rs")

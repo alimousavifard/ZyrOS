@@ -50,6 +50,10 @@ fn build_userspace() {
         "userspace/init/build.rs",
         "userspace/init/linker.ld",
         "userspace/init/src/main.rs",
+        "userspace/uidprobe/Cargo.toml",
+        "userspace/uidprobe/build.rs",
+        "userspace/uidprobe/linker.ld",
+        "userspace/uidprobe/src/main.rs",
         "crates/zyros-abi/src/sdk.rs",
         "crates/zyros-abi/src/lib.rs",
         "crates/zyros-abi/src/numbers.rs",
@@ -107,6 +111,15 @@ fn build_userspace() {
     let init = target_dir.join("x86_64-unknown-none/release/zyros-init");
     assert!(init.is_file(), "init ELF missing: {}", init.display());
     println!("cargo:rustc-env=ZYROS_INIT_ELF={}", init.display());
+    // USR-03 (ADR-157): uid probe, embedded as
+    // image 14 for `spawn-as <user>`.
+    let uidprobe = target_dir.join("x86_64-unknown-none/release/zyros-uidprobe");
+    assert!(
+        uidprobe.is_file(),
+        "uidprobe ELF missing: {}",
+        uidprobe.display()
+    );
+    println!("cargo:rustc-env=ZYROS_UIDPROBE_ELF={}", uidprobe.display());
 }
 
 fn main() {
