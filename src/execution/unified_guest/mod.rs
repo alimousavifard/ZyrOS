@@ -226,6 +226,11 @@ struct UnifiedContext {
     console_line_len: u64,
     console_lines: u64,
     ack_received: bool,
+    /// USR-04 (ADR-158): next console line is a
+    /// password: echo and checksum logging are
+    /// suppressed and the line is delivered as
+    /// operator code 78 (secret line).
+    secret_next_line: bool,
     /// NV-06 operator phase: command/power accounting,
     /// parked `opcmd` buffer VA (0 = not parked; console
     /// input is consumed only while parked), deferred

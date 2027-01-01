@@ -70,3 +70,9 @@ commands); no new syscall or ABI version.
 
 Guest proof: `scripts/test_shell_guest.py` (not
 CI-wired yet; STATUS candidate).
+
+USR-04 (ADR-158): `login <user>`, `logout` and
+`passwd <user>` (operator codes 75-77); the
+password is the next line in kernel secret-line
+mode (code 78, no echo/checksum/history). `su`
+requires the target password unless root.

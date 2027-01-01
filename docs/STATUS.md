@@ -1,3 +1,22 @@
+## Password authentication and login (USR-04, ADR-158, candidate)
+
+Salted iterated SHA-256 password digests persist
+in record v7 (8-byte salt, 16-byte truncated
+digest, 4096 rounds, constant-time verify; older
+kernels class v7 unsupported). Shell `login` sets
+the session user only on success, `su` requires
+the target password unless root, `passwd` prompts
+new+confirm, `logout` returns to operator; legacy
+users without a digest class must-set; 3 failures
+lock login/su for 5 commands. The password line
+is kernel secret-line mode: no echo, no checksum
+log, never in history or the record. ABI v0.27
+(`STORE_USERS` subops 10-12), operator codes
+75-78. Acceptance after exact-commit CI; guest
+proof `scripts/test_login_guest.py` passes locally
+and its CI wiring rides the pending manual
+workflow package.
+
 ## Process uid (USR-03, ADR-157, candidate)
 
 Every process descriptor carries a uid (init and

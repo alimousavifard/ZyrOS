@@ -465,6 +465,9 @@ fn user_op_name(subop: u8) -> &'static str {
         7 => "read-as",
         8 => "write-as",
         9 => "meta",
+        10 => "passwd",
+        11 => "auth",
+        12 => "secret-next",
         _ => "users",
     }
 }
@@ -517,7 +520,7 @@ fn handle_store_users(
     let subop = input[0];
     let arg_len = usize::from(input[1]);
     let total = input_len as usize;
-    if !(1..=9).contains(&subop)
+    if !(1..=12).contains(&subop)
         || arg_len > crate::storage::VFS_PATH_MAX_BYTES
         || 2 + arg_len > total
     {
@@ -557,6 +560,15 @@ fn handle_store_users(
                     <= crate::storage::OBJECT_DATA_MAX_BYTES
         }
         9 => path_ok && payload.is_empty(),
+        // USR-04: arg user name, payload plaintext
+        // password (shape only; never logged).
+        10 | 11 => {
+            crate::storage::user_name_is_valid(arg)
+                && (crate::storage::PASSWD_MIN_BYTES..=crate::storage::PASSWD_MAX_BYTES)
+                    .contains(&payload.len())
+                && payload.iter().all(|&byte| (0x21..=0x7e).contains(&byte))
+        }
+        12 => arg.is_empty() && payload.is_empty(),
         _ => false,
     };
     if !shape_ok {
@@ -572,7 +584,10 @@ fn handle_store_users(
         8 => Some(&payload[1..1 + usize::from(payload[0])]),
         _ => None,
     };
-    let gate: Option<(&str, i64)> = if matches!(subop, 1 | 3 | 4 | 5) && (pid != 1 || uid != 0) {
+    let gate: Option<(&str, i64)> = if (matches!(subop, 1 | 3 | 4 | 5 | 10)
+        && (pid != 1 || uid != 0))
+        || (matches!(subop, 11 | 12) && pid != 1)
+    {
         Some(("perm", EPERM))
     } else if let Some(name) = named_user {
         match context.store.record.user_by_name(name) {
@@ -597,7 +612,7 @@ fn handle_store_users(
     let tick = exceptions::userpreempt::tick_cell();
     match subop {
         // Read-only subops serve the mounted last-good.
-        2 | 6 | 7 | 9 => {
+        2 | 6 | 7 | 9 | 11 | 12 => {
             if !context.quotas.admit_storage_read(tick) {
                 log_users_refused(subop, "quota-storage", EAGAIN);
                 frame.rax = (-EAGAIN) as u64;
@@ -665,6 +680,14 @@ fn handle_store_users(
                         }
                         Ok(out_len)
                     }
+                    11 => match record.authenticate(arg, payload) {
+                        crate::storage::AuthOutcome::Ok(auth_uid) => Ok(usize::from(auth_uid)),
+                        crate::storage::AuthOutcome::Denied
+                        | crate::storage::AuthOutcome::Disabled => Err(EACCES),
+                        crate::storage::AuthOutcome::MustSet => Err(EAGAIN),
+                        crate::storage::AuthOutcome::Missing => Err(ENOENT),
+                    },
+                    12 => Ok(0),
                     _ => {
                         // read-as: enforcement first, then
                         // the bytes (small) or the big
@@ -709,13 +732,16 @@ fn handle_store_users(
                     // kind byte + data/header; check
                     // copies nothing.
                     let copy_len = match subop {
-                        6 => 0,
+                        6 | 11 | 12 => 0,
                         7 if out[0] == 1 => 8,
                         7 => 1 + len,
                         _ => len,
                     };
                     if copy_len > 0 {
                         copyout(context, root, frame.rsi, &out[..copy_len]);
+                    }
+                    if subop == 12 {
+                        context.secret_next_line = true;
                     }
                     serial::write_str("[RT-USERS] op=");
                     serial::write_str(user_op_name(subop));
@@ -738,6 +764,7 @@ fn handle_store_users(
                         match errno {
                             ENOENT => "missing",
                             EACCES => "denied",
+                            EAGAIN => "must-set",
                             EISDIR => "is-dir",
                             _ => "corrupt",
                         },
@@ -767,6 +794,26 @@ fn handle_store_users(
                     .store
                     .chown_record(arg, payload)
                     .map(|record| (record, 0)),
+                10 => {
+                    // Salt from the boot entropy facts:
+                    // tick, node identity, record seq
+                    // and uid, SplitMix64-expanded.
+                    // Not a CSPRNG claim; uniqueness
+                    // per set is the contract.
+                    let mut seed = tick
+                        ^ context.store.record.node_id
+                        ^ context.store.record.seq.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                        ^ u64::from(context.store.record.user_by_name(arg).map_or(0, |u| u.uid));
+                    let mut salt = [0u8; crate::storage::PASSWD_SALT_BYTES];
+                    for chunk in salt.chunks_mut(8) {
+                        seed = crate::storage::generate_node_id(seed);
+                        chunk.copy_from_slice(&seed.to_le_bytes()[..chunk.len()]);
+                    }
+                    context
+                        .store
+                        .set_password_record(arg, payload, salt)
+                        .map(|record| (record, 0))
+                }
                 _ => {
                     let name_len = usize::from(payload[0]);
                     context

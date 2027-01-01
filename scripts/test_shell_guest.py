@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """SHL-01 (ADR-156): interactive shell over VFS.
 
-Identity is operator-selected, never authenticated
-(no passwords anywhere in this proof or the record).
+USR-04: su needs the target password (fixture
+passwords below), root su needs none.
 
 1. consent-format a ready disk, create alice/bob,
    enter the shell as operator, `su alice` lands in
@@ -44,7 +44,17 @@ def main():
          ("user create bob", b"user: created uid=3"),
          ("shell", b"operator@/$ "),
          ("whoami", b"operator\noperator@/$ "),
-         ("su alice", ALICE),
+         ("passwd alice", b"new password: "),
+         ("alice-pass-1", b"confirm password: "),
+         ("alice-pass-1", b"sh: passwd ok"),
+         ("passwd bob", b"new password: "),
+         ("bob-pass-123", b"confirm password: "),
+         ("bob-pass-123", b"sh: passwd ok"),
+         ("passwd root", b"new password: "),
+         ("root-pass-12", b"confirm password: "),
+         ("root-pass-12", b"sh: passwd ok"),
+         ("su alice", b"password: "),
+         ("alice-pass-1", ALICE),
          ("pwd", b"/home/alice\n" + ALICE),
          ("mkdir docs", b"sh: ok\n" + ALICE),
          ("cd docs", b"alice@/home/alice/docs$ "),
@@ -66,14 +76,17 @@ def main():
          ("pwd", b"sh: not active"),
          ("fs chmod 600 /home/alice/docs/memo", b"fs: ok"),
          ("shell", b"operator@/$ "),
-         ("su bob", BOB),
+         ("su bob", b"password: "),
+         ("bob-pass-123", BOB),
          ("cat /home/alice/docs/memo", b"sh: denied"),
          ("echo pwned > /home/alice/docs/memo", b"sh: denied"),
          ("mkdir /home/alice/evil", b"sh: denied"),
-         ("su alice", ALICE),
+         ("su alice", b"password: "),
+         ("alice-pass-1", ALICE),
          ("echo owner-write > docs/memo", b"sh: ok"),
          ("cat docs/memo", b"owner-write\n"),
-         ("su root", ROOT),
+         ("su root", b"password: "),
+         ("root-pass-12", ROOT),
          ("cat /home/alice/docs/memo", b"owner-write\n"),
          ("su ghost", b"sh: missing"),
          ("exit", b"sh: exit")],
@@ -86,7 +99,8 @@ def main():
     again, _ = run(
         build, "shell-reboot", formatted,
         [("shell", b"operator@/$ "),
-         ("su alice", ALICE),
+         ("su alice", b"password: "),
+         ("alice-pass-1", ALICE),
          ("cat docs/memo", b"owner-write\n"),
          ("ls docs", b"memo:file:11"),
          ("exit", b"sh: exit")],

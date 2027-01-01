@@ -144,12 +144,19 @@ pub(super) fn poll_console_input(context: &mut UnifiedContext) {
         match context.line.feed(byte) {
             LineEvent::Ignored => {}
             LineEvent::Echo(bytes, len) => {
+                // USR-04: a secret (password) line is
+                // never echoed.
+                if context.secret_next_line {
+                    continue;
+                }
                 if let Some(batch) = context.echo_batch.push(&bytes[..len]) {
                     send_echo_batch(context, batch);
                     return;
                 }
             }
             LineEvent::Complete => {
+                let secret = context.secret_next_line;
+                context.secret_next_line = false;
                 if let Some(batch) = context.echo_batch.push(b"\r\n") {
                     send_echo_batch(context, batch);
                 }
@@ -162,10 +169,17 @@ pub(super) fn poll_console_input(context: &mut UnifiedContext) {
                 context.console_lines += 1;
                 serial::write_str("[RT-CONSOLE-LINE] seq=");
                 serial::write_dec_u64(context.console_lines);
-                serial::write_str(" len=");
-                serial::write_dec_u64(line_len as u64);
-                serial::write_str(" checksum=");
-                serial::write_hex_u64(checksum_fnv1a64(&line_bytes[..line_len]));
+                if secret {
+                    // USR-04: no length, no checksum:
+                    // nothing about the password is
+                    // logged.
+                    serial::write_str(" class=secret");
+                } else {
+                    serial::write_str(" len=");
+                    serial::write_dec_u64(line_len as u64);
+                    serial::write_str(" checksum=");
+                    serial::write_hex_u64(checksum_fnv1a64(&line_bytes[..line_len]));
+                }
                 serial::write_str(" source=");
                 serial::write_str(if cfg!(zyros_keyboard) {
                     "ps2"
@@ -238,7 +252,11 @@ pub(super) fn poll_console_input(context: &mut UnifiedContext) {
                     // the NUL terminator to size `write note`
                     // text (NV-07).
                     let input = crate::process::operator_line(&line_bytes[..line_len]);
-                    let parsed = parse_operator_command(input);
+                    let parsed = if secret {
+                        crate::process::OperatorCommand::SecretLine
+                    } else {
+                        parse_operator_command(input)
+                    };
                     // FIX-08 (ADR-113): net requests while
                     // netsvc is not running are answered
                     // `net: stopped` from live supervisor
@@ -284,14 +302,24 @@ pub(super) fn poll_console_input(context: &mut UnifiedContext) {
                         return;
                     }
                     copyout(context, context.user_roots[0], ptr, &canonical);
+                    if secret {
+                        canonical.fill(0);
+                        line_bytes.fill(0);
+                        core::hint::black_box(&canonical);
+                        core::hint::black_box(&line_bytes);
+                    }
                     serial::write_str("[RT-OP-CMD] seq=");
                     serial::write_dec_u64(context.operator.commands());
                     serial::write_str(" cmd=");
                     serial::write_str(command.as_str());
-                    serial::write_str(" len=");
-                    serial::write_dec_u64(line_len as u64);
-                    serial::write_str(" checksum=");
-                    serial::write_hex_u64(checksum_fnv1a64(&line_bytes[..line_len]));
+                    if secret {
+                        serial::write_str(" class=secret");
+                    } else {
+                        serial::write_str(" len=");
+                        serial::write_dec_u64(line_len as u64);
+                        serial::write_str(" checksum=");
+                        serial::write_hex_u64(checksum_fnv1a64(&line_bytes[..line_len]));
+                    }
                     serial::write_str(" result=");
                     if command.is_known() {
                         serial::write_dec_u64(command.code());
