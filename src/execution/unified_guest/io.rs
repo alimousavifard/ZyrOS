@@ -1096,6 +1096,13 @@ pub(super) fn service(context: &mut UnifiedContext) {
                 );
                 context.store.formats += 1;
                 context.store.record.node_id = plan.identity;
+                // STO-20: the format boot is boot 1 of the
+                // new store; records written this boot must
+                // carry boot_count >= 1 or the next mount
+                // scan classes them corrupt (decode_sector
+                // rejects boot_count == 0) and the note/fs
+                // records vanish on reboot.
+                context.store.record.boot_count = 1;
                 install_workspace().store_base_lba = data.first_lba + 2;
                 install_workspace().store_end_lba = data.last_lba + 1;
                 install_workspace().store_capacity = capacity;

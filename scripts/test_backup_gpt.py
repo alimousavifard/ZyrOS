@@ -79,7 +79,7 @@ def main():
          (consent, b"install: busy")],
         [b"gpt=backup-recovered class=header-crc",
          b"[INFO] install-state state=formatted generation=1 "
-         b"identity=match store=mounted-data",
+         b"identity=match slots=1024 store=mounted-data",
          b"[INFO] store-identity state=reused",
          b"[INFO] install-format result=refused "
          b"class=gpt-recovered writes=0"],
@@ -95,7 +95,7 @@ def main():
          ("write note nope", b"note: refused")],
         [b"gpt=backup-recovered class=header-crc",
          b"[INFO] install-state state=none generation=0 "
-         b"identity=match store=refused",
+         b"identity=match slots=0 store=refused",
          b"[INFO] install-format result=refused "
          b"class=gpt-recovered writes=0"],
     )

@@ -102,9 +102,13 @@ def main():
         if guest.proc.poll() is None:
             guest.proc.kill()
             guest.proc.wait()
-    if b"[INFO] ahci class=no-port writes=refused" not in log:
-        raise SystemExit("empty AHCI controller not classified no-port")
-    print("ahci empty: no-port classified, clean shutdown")
+    # The boot CD-ROM sits on the chipset AHCI as ATAPI,
+    # so the empty boot classifies not-ata (no ATA disk);
+    # no-port is the same outcome without the CD-ROM.
+    if (b"[INFO] ahci class=no-port writes=refused" not in log
+            and b"[INFO] ahci class=not-ata writes=refused" not in log):
+        raise SystemExit("empty AHCI controller not classified")
+    print("ahci empty: classified, clean shutdown")
 
 
 if __name__ == "__main__":

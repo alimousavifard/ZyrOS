@@ -1,3 +1,22 @@
+## Guest-proof verification (STO-20, ADR-153, candidate)
+
+Every storage/hardware guest proof now passes locally
+against the serial ISO: GPT, ESP FAT/bootloader, install
+plan/format, data store, identity, backup GPT, AHCI and
+NVMe read-only and format, GPT repair, capacity, big
+object, PCI, boot panel, UEFI (256M/512M) and keyboard.
+Running them exposed real defects, now fixed: shutdown
+accounting had no partitioned/session store shapes,
+AHCI/NVMe MMIO was unmapped under the Limine HHDM (BAR
+leaves are now installed in retained table frames),
+NVMe queue bases were not page-aligned (`CSTS.CFS`),
+format-boot records carried `boot_count=0` and vanished
+on reboot, and the shutdown invariant rejected session
+stores. The CI wiring for all proofs plus the Clippy
+ratchet is prepared as `docs/CI_WORKFLOW_BUNDLE.patch`
+for the owner to apply (ADR-133); records stay candidate
+until the first green exact-commit run on `main`.
+
 ## Multi-sector named objects (STO-19, ADR-152, candidate)
 
 One big object up to 3840 bytes (8 chunk sectors x 480)

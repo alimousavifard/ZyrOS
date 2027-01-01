@@ -917,7 +917,7 @@ pub(super) fn run<S: memory::MemoryRegionSource>(
     }
     if snapshot.terminal == 0 {
         if state.model.finish(evidence).is_err() {
-            fail("accounting", evidence.ticks);
+            fail("accounting", evidence.consistent_fail_mask());
         }
     } else if state.model.finish_terminal(snapshot.terminal == 1).is_err() {
         fail("state", snapshot.terminal);

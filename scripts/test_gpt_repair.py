@@ -24,7 +24,7 @@ from pathlib import Path
 from test_backup_gpt import corrupt_backup, corrupt_primary, with_backup
 from test_data_store import STORE_END, STORE_FIRST, outside_store, run
 from test_gpt_discovery import SECTOR
-from test_install_format import SUFFIX, ready_disk
+from test_install_format import DATA_FIRST, SUFFIX, ready_disk
 
 WRONG = "00000000" if SUFFIX != "00000000" else "ffffffff"
 # Primary GPT region: header LBA 1 + 32 entry sectors.
@@ -59,8 +59,8 @@ def main():
     # Repair touched only the primary GPT region; the
     # format+note touched only the store region.
     if not (corrupt[:SECTOR] == repaired[:SECTOR]
-            and corrupt[GPT_END:STORE_FIRST * SECTOR]
-            == repaired[GPT_END:STORE_FIRST * SECTOR]
+            and corrupt[GPT_END:DATA_FIRST * SECTOR]
+            == repaired[GPT_END:DATA_FIRST * SECTOR]
             and corrupt[STORE_END * SECTOR:] == repaired[STORE_END * SECTOR:]):
         raise SystemExit("repair/format writes escaped their regions")
     if repaired[SECTOR:GPT_END] != original[SECTOR:GPT_END]:

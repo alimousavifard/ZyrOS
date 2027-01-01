@@ -42,7 +42,9 @@ def run(build, name, image, commands, markers):
 
 
 def outside_store(before, after):
-    head = STORE_FIRST * SECTOR
+    # Journal headers at DATA_FIRST..STORE_FIRST are
+    # part of the allowed format window.
+    head = DATA_FIRST * SECTOR
     tail = STORE_END * SECTOR
     return before[:head] == after[:head] and before[tail:] == after[tail:]
 

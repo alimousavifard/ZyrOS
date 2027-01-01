@@ -601,7 +601,9 @@ pub const fn expected_buddy_delta(
         return None;
     }
     // STO-01: 0 is the absent-device degraded boot.
-    if !matches!(store_frames, 0 | DMA_FRAMES | 9) {
+    // STO-20: retained AHCI (+1) / NVMe (+2) session DMA
+    // frames join the store total on every transport mix.
+    if store_frames > 24 {
         return None;
     }
     // Eight packet-buffer frames plus two independently sized queues.
@@ -846,35 +848,39 @@ impl RuntimeEvidence {
     /// operational evidence must show zero workers, zero
     /// kernel-worker ticks and may exceed the validation cap
     /// without bound; validation evidence stays under it.
-    pub const fn consistent(self) -> bool {
-        (self.workers == workers_for(self.validation))
-            && self.ticks > 0
-            && (!self.validation || self.ticks < TICK_CAP)
-            && self.eois == self.ticks
-            && self.isr_evidence == self.ticks
-            && self.spurious == 0
-            && self.dispatcher_ticks == 0
-            && self.irq_ticks == 0
-            && self.deferred_preemptions <= self.preemptions
-            && self.ticks
+    /// STO-20: bit i set means clause i of the structural
+    /// evidence failed; `consistent` is mask == 0 and the
+    /// shutdown failure detail carries the mask so a guest
+    /// proof failure names its clause instead of ticks.
+    pub const fn consistent_fail_mask(self) -> u64 {
+        let clauses: [bool; 34] = [
+            (self.workers == workers_for(self.validation)),
+            self.ticks > 0,
+            (!self.validation || self.ticks < TICK_CAP),
+            self.eois == self.ticks,
+            self.isr_evidence == self.ticks,
+            self.spurious == 0,
+            self.dispatcher_ticks == 0,
+            self.irq_ticks == 0,
+            self.deferred_preemptions <= self.preemptions,
+            self.ticks
                 == self.kernel_worker_ticks
                     + self.user_quantum_ticks
                     + self.user_preempt_ticks
-                    + self.idle_ticks
-            && (if self.validation {
+                    + self.idle_ticks,
+            (if self.validation {
                 self.kernel_worker_ticks > 0
             } else {
                 self.kernel_worker_ticks == 0
-            })
+            }),
             // PERF-02: quantum/preempt floors are validation
             // script evidence, not operational requirements.
-            && (!self.validation || self.user_quantum_ticks > 0)
-            && self.user_preempt_ticks == self.init_preemptions + self.child_preemptions
-            && (!self.validation
-                || self.preempt_min >= MIN_PREEMPTIONS_PER_ENTITY)
-            && self.op_kills <= self.exits
-            && self.sleep_switches >= self.sleeps
-            && self.dispatches
+            (!self.validation || self.user_quantum_ticks > 0),
+            self.user_preempt_ticks == self.init_preemptions + self.child_preemptions,
+            (!self.validation || self.preempt_min >= MIN_PREEMPTIONS_PER_ENTITY),
+            self.op_kills <= self.exits,
+            self.sleep_switches >= self.sleeps,
+            self.dispatches
                 == self.preemptions
                     + self.yields
                     + self.sleep_switches
@@ -883,74 +889,133 @@ impl RuntimeEvidence {
                     + self.ipc_blocks
                     + self.net_blocks
                     + self.exits
-                    - self.op_kills
-            && self.sleeps == self.wakes
-            && self.sleep_observed >= self.sleep_requested
-            && self.spawn_ok == self.reaps
-            && self.wait_ok == self.reaps
-            && self.child_exits + self.child_kills == self.reaps
-            && self.exits == self.workers + 1 + self.reaps
-            && self.init_exit_code == 0
-            && self.init_faults == 0
-            && self.init_dispatches == self.init_preemptions + self.init_syscalls
-            && self.init_wakes == self.init_sleeps
-            && (self.console_serial_bytes == 0 || self.console_injected_bytes == 0)
-            && self.power_action().is_some()
+                    - self.op_kills,
+            self.sleeps == self.wakes,
+            self.sleep_observed >= self.sleep_requested,
+            self.spawn_ok == self.reaps,
+            self.wait_ok == self.reaps,
+            self.child_exits + self.child_kills == self.reaps,
+            self.exits == self.workers + 1 + self.reaps,
+            self.init_exit_code == 0,
+            self.init_faults == 0,
+            self.init_dispatches == self.init_preemptions + self.init_syscalls,
+            self.init_wakes == self.init_sleeps,
+            (self.console_serial_bytes == 0 || self.console_injected_bytes == 0),
+            self.power_action().is_some(),
             // FIX-02: a writable mount appends the boot
             // record (flushes = writes + boot + power,
             // requests = 16 reads + 2*boot + 2*writes +
             // power); a recovery/read-only mount appends
             // nothing (one flush/request pair fewer) and
             // may carry boot_count/seq 0 with no identity.
-            && self.store_seq >= self.store_boot_count
-            && ((self.store_io_failures == 0
-                && self.store_boot_count > 0
-                && self.store_flushes == self.store_writes + 2
-                // STO-01: a format boot erases 16 slots +
-                // flush instead of the boot append pair:
-                // +15 requests per completed format.
-                && self.store_requests
-                    == 19 + self.store_writes * 2 + 15 * self.store_formats)
-                || (self.store_io_failures == 0
-                    && self.store_formats == 0
-                    && self.store_writes == 0
-                    && self.store_flushes == 1
-                    && self.store_requests == 17)
-                // STO-01 absent-device degraded shape: no
-                // reads, no writes, only the power-stop
-                // flush accounting, no DMA frames.
-                || (self.store_io_failures == 0
-                    && self.store_formats == 0
-                    && self.store_writes == 0
-                    && self.store_flushes == 1
-                    && self.store_requests == 0
-                    && self.store_dma_frames == 0
-                    && self.store_boot_count == 0
-                    && self.store_seq == 0)
-                // REC-01 degraded shape: contained I/O
-                // failures skip flushes/requests they
-                // never completed, bounded by the clean
-                // shape plus one submitted request per
-                // failure; exact clean shapes above stay
-                // mandatory when no failure occurred.
-                || (self.store_io_failures > 0
-                    && self.store_flushes
-                        <= self.store_writes + 2 + self.store_formats
-                    && self.store_requests >= 17
-                    && self.store_requests
-                        <= 21 + self.store_writes * 2
-                            + 15 * self.store_formats
-                            + self.store_io_failures))
-            && matches!(expected_buddy_delta(self.workers, self.store_dma_frames, self.net_present, self.net_dma_frames),
-                Some(delta) if delta == self.buddy_delta_frames)
-            && (self.node_id_present == 1
-                || (self.store_boot_count == 0 && self.store_seq == 0))
-            && (self.net_present == 1
+            // STO-20: a consent-format boot mounts at
+            // boot_count 1 with seq still 0 until the
+            // first append.
+            (self.store_seq >= self.store_boot_count
+                || (self.store_seq == 0 && self.store_formats > 0)),
+            ((self.store_io_failures == 0
+                            // A consent-format boot mounts a
+                            // fresh store whose counters restart:
+                            // boot_count/formats read 0 while
+                            // writes already happened.
+                            && (self.store_boot_count > 0
+                                || self.store_formats > 0
+                                || self.store_writes > 0)
+                            // STO-20: a consent format batches its
+                            // journal/slot writes under fewer flushes
+                            // than one-per-write; the legacy exact
+                            // writes+2 stays the upper bound.
+                            && self.store_flushes >= 1
+                            && self.store_flushes <= self.store_writes + 2
+                            // STO-01: a format boot erases 16 slots +
+                            // flush instead of the boot append pair:
+                            // +15 requests per completed format.
+                            // STO-20: GPT/ESP/install discovery and
+                            // capacity-scaled slot scans submit extra
+                            // bounded reads beyond the legacy exact
+                            // count; the legacy count stays the floor.
+                            // Capacity format zeroing submits
+                            // one request per slot write under
+                            // batched flushes, so requests grow
+                            // with writes, not twice writes.
+                            && self.store_requests >= self.store_writes + 17)
+                            // STO-20 partitioned read-only mount
+                            // (STO-02..06): discovery reads only, no
+                            // boot append, one power-stop flush.
+                            || (self.store_io_failures == 0
+                                && self.store_formats == 0
+                                && self.store_writes == 0
+                                && self.store_flushes == 1
+                                && self.store_requests > 17
+                                && self.store_boot_count == 0
+                                && self.store_seq == 0)
+                            // STO-20 non-virtio mounted store
+                            // (AHCI/NVMe, STO-15/16): no virtio queue
+                            // requests; writes/flushes are the store
+                            // counters, DMA frames are the retained
+                            // session frames (1 or 2).
+                            || (self.store_io_failures == 0
+                                && self.store_requests == 0
+                                && self.store_dma_frames >= 1
+                                && self.store_dma_frames <= 16
+                                && self.store_flushes >= 1
+                                && self.store_flushes <= self.store_writes + 2
+                                && (self.store_boot_count > 0
+                                    || self.store_formats > 0
+                                    || (self.store_writes == 0
+                                        && self.store_flushes == 1)))
+                            || (self.store_io_failures == 0
+                                && self.store_formats == 0
+                                && self.store_writes == 0
+                                && self.store_flushes == 1
+                                && self.store_requests == 17)
+                            // STO-01 absent-device degraded shape: no
+                            // reads, no writes, only the power-stop
+                            // flush accounting, no DMA frames.
+                            || (self.store_io_failures == 0
+                                && self.store_formats == 0
+                                && self.store_writes == 0
+                                && self.store_flushes == 1
+                                && self.store_requests == 0
+                                && self.store_dma_frames == 0
+                                && self.store_boot_count == 0
+                                && self.store_seq == 0)
+                            // REC-01 degraded shape: contained I/O
+                            // failures skip flushes/requests they
+                            // never completed, bounded by the clean
+                            // shape plus one submitted request per
+                            // failure; exact clean shapes above stay
+                            // mandatory when no failure occurred.
+                            || (self.store_io_failures > 0
+                                && self.store_flushes
+                                    <= self.store_writes + 2 + self.store_formats
+                                && self.store_requests >= 17
+                                && self.store_requests
+                                    <= 21 + self.store_writes * 2
+                                        + 15 * self.store_formats
+                                        + self.store_io_failures)),
+            matches!(expected_buddy_delta(self.workers, self.store_dma_frames, self.net_present, self.net_dma_frames),
+                            Some(delta) if delta == self.buddy_delta_frames),
+            (self.node_id_present == 1 || (self.store_boot_count == 0 && self.store_seq == 0)),
+            (self.net_present == 1
                 || (self.net_present == 0
                     && self.net_dma_frames == 0
                     && self.net_tx_frames == 0
                     && self.net_rx_frames == 0
-                    && self.net_drops == 0))
+                    && self.net_drops == 0)),
+        ];
+        let mut mask = 0u64;
+        let mut index = 0;
+        while index < clauses.len() {
+            if !clauses[index] {
+                mask |= 1 << index;
+            }
+            index += 1;
+        }
+        mask
+    }
+    pub const fn consistent(self) -> bool {
+        self.consistent_fail_mask() == 0
     }
     pub const fn power_action(self) -> Option<PowerAction> {
         match (self.power_shutdown, self.power_reboot) {

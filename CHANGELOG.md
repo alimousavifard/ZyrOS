@@ -12,6 +12,21 @@ accepted only after exact-commit CI passes; see
 
 ### Fixed
 
+- Storage guest proofs verified end-to-end (STO-20,
+  ADR-153): shutdown accounting gained partitioned and
+  AHCI/NVMe session store shapes (failure detail is now
+  a per-clause mask), AHCI/NVMe BAR MMIO is mapped into
+  retained page-table frames (HHDM covers RAM only),
+  NVMe queues are page-aligned, format-boot records
+  carry `boot_count=1` so they survive reboot, and the
+  shutdown invariant accepts session stores. All
+  STO-02..STO-19 proofs plus PCI/panel/UEFI/keyboard
+  pass locally; CI wiring is prepared as an
+  owner-applied patch (`docs/CI_WORKFLOW_BUNDLE.patch`)
+  and STATUS records remain candidate until it lands.
+  Clippy baseline regenerated 286 -> 295 for the
+  STO-11..19 dead_code surface.
+
 - Bootstrap-stack headroom at the unified dispatcher
   checkpoint (STO-07): the owner CI log showed calibration
   samples passing and 32104 bytes headroom vs the 32 KiB
