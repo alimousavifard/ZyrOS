@@ -1812,8 +1812,9 @@ if [[ "$LOG_PREFIX" == "qemu-normal" ]]; then
   # STO-20: mapping the q35 AHCI ABAR into the HHDM
   # claims two retained page-table frames, counted in
   # store DMA accounting, so the validation Buddy delta
-  # is 124 with a NIC and 108 without (was 122/106).
-  if ! grep -Eq '\[RT-RESULT\] terminal=clean ticks=[1-9][0-9]* .*spurious=0 .*dispatcher_ticks=0 irq_ticks=0 .*buddy_delta=(110|126) .*mode=validation watchdog=bounded .*retained=1 if=0' "$SERIAL_LOG" 2>/dev/null; then
+  # is 127 with a NIC and 111 without (SHL-01 init
+  # claim 21; the grep carries +2 store DMA frames).
+  if ! grep -Eq '\[RT-RESULT\] terminal=clean ticks=[1-9][0-9]* .*spurious=0 .*dispatcher_ticks=0 irq_ticks=0 .*buddy_delta=(113|129) .*mode=validation watchdog=bounded .*retained=1 if=0' "$SERIAL_LOG" 2>/dev/null; then
     echo "BOOT DIAGNOSIS: NV-01b clean terminal evidence is missing or inconsistent." >&2
     exit 1
   fi

@@ -1,3 +1,21 @@
+## Interactive shell (SHL-01, ADR-156, candidate)
+
+An operator shell session in init over the VFS-01
+tree: prompt with user and cwd, pwd/cd/ls/cat/
+echo>file/mkdir/rmdir/rm/mv/stat/whoami/su/history/
+help/exit, relative paths resolved lexically
+against the cwd, USR-02 mode enforcement for the
+session user (identity operator-selected, never
+authenticated; root bypasses). Serial and PS/2 feed
+the same console line surface. Operator codes
+59-73, no new syscall. Init text grew 6 -> 9 pages:
+frame claim 18 -> 21, Buddy delta 127/111/95, ELF
+mapped-bytes quota 40 -> 48 KiB. Acceptance after
+exact-commit CI; guest proof
+`scripts/test_shell_guest.py` passes locally and
+its CI wiring rides the pending manual workflow
+package.
+
 ## Users and owner/mode (USR-02, ADR-155, candidate)
 
 A v6 record carries a user table (at most 6 users

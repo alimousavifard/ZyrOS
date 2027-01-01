@@ -10,6 +10,21 @@ accepted only after exact-commit CI passes; see
 
 ## [Unreleased]
 
+### Added
+
+- Interactive shell (SHL-01, ADR-156): operator
+  shell session in init over the VFS-01 tree with
+  prompt (user/cwd), pwd/cd/ls/cat/echo>file/mkdir/
+  rmdir/rm/mv/stat/whoami/su/history/help/exit,
+  relative paths and USR-02 mode enforcement for
+  the operator-selected session user (no
+  authentication; root bypasses). Operator codes
+  59-73; init frame claim 18 -> 21 and ELF
+  mapped-bytes quota 40 -> 48 KiB. Guest proof
+  `scripts/test_shell_guest.py` passes locally;
+  STATUS candidate until exact-commit CI and the
+  manual workflow package.
+
 ### Fixed
 
 - Storage guest proofs verified end-to-end (STO-20,

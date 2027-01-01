@@ -79,8 +79,8 @@ NET_FRAME = re.compile(
 HARNESS_MAC = "52:54:00:12:34:56"
 STORE_GEOMETRY = re.compile(
     r"\[RT-STORE-BASE\] [^\n]*? queue_size=(\d+) dma_frames=(\d+) ")
-# USR-02: Rust init claim 18 frames (text 6 pages).
-PRE_DEVICE_FRAMES = 64 + 16 + 5 + 18
+# SHL-01: Rust init claim 21 frames (text 9 pages).
+PRE_DEVICE_FRAMES = 64 + 16 + 5 + 21
 # STO-20: mapping the q35 AHCI ABAR into the HHDM claims
 # two retained page-table frames after the net claim;
 # they join store DMA accounting, so the final Buddy
