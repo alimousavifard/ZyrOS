@@ -187,6 +187,7 @@ impl SpawnTable {
     /// live process (send copy), or remove it (recv
     /// transfer). Policy is checked in the IPC table
     /// before either is applied.
+    #[allow(dead_code)]
     pub fn grant_to(&mut self, pid: u64, grant: u64) -> bool {
         match self
             .entries
@@ -201,6 +202,7 @@ impl SpawnTable {
             None => false,
         }
     }
+    #[allow(dead_code)]
     pub fn revoke_from(&mut self, pid: u64, grant: u64) -> bool {
         match self
             .entries

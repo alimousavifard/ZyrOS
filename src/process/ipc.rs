@@ -117,6 +117,7 @@ impl IpcPolicy {
         };
         (self.mode >> shift) & bits == bits
     }
+    #[allow(dead_code)]
     pub const fn pack(&self) -> u64 {
         self.owner as u64 | ((self.gid as u64) << 16) | ((self.mode as u64) << 32)
     }
@@ -127,6 +128,7 @@ pub const IPC_AUDIT_SEND: u8 = 0;
 pub const IPC_AUDIT_RECV: u8 = 1;
 pub const IPC_AUDIT_DELEGATE: u8 = 2;
 pub const IPC_AUDIT_SET: u8 = 3;
+#[allow(dead_code)]
 pub const IPC_AUDIT_GET: u8 = 4;
 pub const IPC_AUDIT_WRITE: u8 = 5;
 

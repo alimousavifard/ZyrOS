@@ -555,9 +555,13 @@ pub const SYS_SPAWN_AS: u64 = 23;
 /// (owner = claimant uid, gid = claimant primary
 /// gid, mode 0o770).
 pub const SYS_IPC_POLICY: u64 = 24;
+#[allow(dead_code)]
 pub const IPC_POLICY_SET: u64 = 0;
+#[allow(dead_code)]
 pub const IPC_POLICY_GET: u64 = 1;
+#[allow(dead_code)]
 pub const IPC_POLICY_DELEGATE: u64 = 2;
+#[allow(dead_code)]
 pub const IPC_POLICY_AUDIT_DRAIN: u64 = 3;
 #[allow(dead_code)]
 pub const IPC_DELEGATE_SEND: u64 = 0;

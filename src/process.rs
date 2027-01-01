@@ -256,9 +256,13 @@ pub const SYS_SPAWN_AS: u64 = abi::SYS_SPAWN_AS;
 /// IPC-01 (ADR-162, ABI v0.31 append): endpoint
 /// owner/gid/mode policy, delegation, audit drain.
 pub const SYS_IPC_POLICY: u64 = abi::SYS_IPC_POLICY;
+#[allow(dead_code)]
 pub const IPC_POLICY_SET: u64 = abi::IPC_POLICY_SET;
+#[allow(dead_code)]
 pub const IPC_POLICY_GET: u64 = abi::IPC_POLICY_GET;
+#[allow(dead_code)]
 pub const IPC_POLICY_DELEGATE: u64 = abi::IPC_POLICY_DELEGATE;
+#[allow(dead_code)]
 pub const IPC_POLICY_AUDIT_DRAIN: u64 = abi::IPC_POLICY_AUDIT_DRAIN;
 #[allow(dead_code)]
 pub const EACCES: i64 = abi::EACCES;
