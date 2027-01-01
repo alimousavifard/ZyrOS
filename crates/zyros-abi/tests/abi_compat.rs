@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! AD-09 (ADR-107) ABI compatibility gate: the frozen
-//! v0.27 contract (USR-04 append: STORE_USERS
+//! v0.28 contract (SVC-02 append: STORE_UNITS;
+//! USR-04 append: STORE_USERS
 //! passwd/auth/secret-next subops; USR-03 append: getuid/setuid/
 //! spawn_as process uid; USR-02 append: STORE_USERS;
 //! VFS-01 append: STORE_FS_VFS;
@@ -22,8 +23,8 @@
 use zyros_abi::*;
 
 #[test]
-fn frozen_v027_syscall_table() {
-    assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 27));
+fn frozen_v028_syscall_table() {
+    assert_eq!((ABI_VERSION_MAJOR, ABI_VERSION_MINOR), (0, 28));
     assert_eq!(SYSCALL_VECTOR, 0x80);
     let table = [
         ("exit", SYS_EXIT, 0),
@@ -89,6 +90,16 @@ fn frozen_v019_errno_and_constants() {
     assert_eq!((STORE_FS_PUT_BIG, STORE_FS_GET_BIG), (9, 10));
     assert_eq!(STORE_FS_VFS, 11);
     assert_eq!(STORE_USERS, 12);
+    assert_eq!(STORE_UNITS, 13);
+    assert_eq!(
+        (
+            UNIT_OP_DEFINE,
+            UNIT_OP_LIST,
+            UNIT_OP_SET_AUTOSTART,
+            UNIT_OP_RECORD_EXIT
+        ),
+        (1, 2, 3, 4)
+    );
     assert_eq!(
         (USER_OP_PASSWD, USER_OP_AUTH, USER_OP_SECRET_NEXT),
         (10, 11, 12)

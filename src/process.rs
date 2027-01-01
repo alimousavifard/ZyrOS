@@ -235,6 +235,11 @@ pub const STORE_FS_VFS: u64 = abi::STORE_FS_VFS;
 /// mode store op over the named-object store.
 #[allow(dead_code)]
 pub const STORE_USERS: u64 = abi::STORE_USERS;
+/// SVC-02 (ADR-159, ABI v0.28 append): persisted
+/// service-unit store op over the named-object
+/// store, init-only.
+#[allow(dead_code)]
+pub const STORE_UNITS: u64 = abi::STORE_UNITS;
 /// USR-03 (ADR-157, ABI v0.26 append): process uid
 /// syscalls. `getuid` returns the caller descriptor
 /// uid; `setuid` is a root-only audited transition;
@@ -1646,10 +1651,11 @@ mod tests {
     fn elf_multi_page_quota_and_proportional_frames() {
         // AD-07: the over-quota twin rejects classed quota
         // (-ENOMEM), before placement would also fail.
-        // SHL-01 raised the mapped-bytes quota to 48 KiB,
-        // so the twin's memsz is pushed past it here.
+        // SVC-02 raised the mapped-bytes quota to
+        // 60 KiB, so the twin's memsz is pushed past
+        // it here.
         let mut over = ELF_QUOTA_IMAGE;
-        over[104..112].copy_from_slice(&52000u64.to_le_bytes());
+        over[104..112].copy_from_slice(&70000u64.to_le_bytes());
         assert_eq!(parse_elf(&over), Err(ElfError::Quota));
         assert_eq!(ElfError::Quota.as_str(), "quota");
         assert_eq!(ElfError::Quota.errno(), ENOMEM);
@@ -2530,6 +2536,53 @@ mod tests {
             (b"login alice".as_slice(), OperatorCommand::ShellLogin, 75),
             (b"logout".as_slice(), OperatorCommand::ShellLogout, 76),
             (b"passwd alice".as_slice(), OperatorCommand::ShellPasswd, 77),
+            (b"service list".as_slice(), OperatorCommand::Service, 79),
+            (
+                b"service define base ok never 0".as_slice(),
+                OperatorCommand::Service,
+                79,
+            ),
+            (
+                b"service define app waiter on-failure 2 base".as_slice(),
+                OperatorCommand::Service,
+                79,
+            ),
+            (
+                b"service start app".as_slice(),
+                OperatorCommand::Service,
+                79,
+            ),
+            (
+                b"service status app".as_slice(),
+                OperatorCommand::Service,
+                79,
+            ),
+            (
+                b"service enable base".as_slice(),
+                OperatorCommand::Service,
+                79,
+            ),
+            (
+                b"service define app net never 0".as_slice(),
+                OperatorCommand::Unknown,
+                0,
+            ),
+            (
+                b"service define app ok sometimes 0".as_slice(),
+                OperatorCommand::Unknown,
+                0,
+            ),
+            (
+                b"service define app ok never 4".as_slice(),
+                OperatorCommand::Unknown,
+                0,
+            ),
+            (b"service start".as_slice(), OperatorCommand::Unknown, 0),
+            (
+                b"service frobnicate app".as_slice(),
+                OperatorCommand::Unknown,
+                0,
+            ),
             (b"login Alice".as_slice(), OperatorCommand::Unknown, 0),
             (b"passwd".as_slice(), OperatorCommand::Unknown, 0),
             (b"spawn-as".as_slice(), OperatorCommand::Unknown, 0),
@@ -2633,6 +2686,7 @@ mod tests {
         assert_eq!((STORE_FS_PUT_BIG, STORE_FS_GET_BIG), (9, 10));
         assert_eq!(STORE_FS_VFS, 11);
         assert_eq!((STORE_USERS, EACCES), (12, 13));
+        assert_eq!(STORE_UNITS, 13);
         // USR-03 append pins: process-uid syscalls.
         assert_eq!((SYS_GETUID, SYS_SETUID, SYS_SPAWN_AS), (21, 22, 23));
         assert_eq!(IMAGE_UIDPROBE, 14);

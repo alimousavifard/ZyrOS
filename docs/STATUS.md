@@ -1,3 +1,34 @@
+## Service units (SVC-02, ADR-159, candidate)
+
+Persisted service-manager units (at most 4) in
+record v8 after the v7 password table (possibly
+empty password table; older records decode zero
+units, older kernels class v8 unsupported). ABI
+v0.28 `STORE_UNITS` (13, init-only:
+define/list/set-autostart/record-exit; the kernel
+validates owner enabled, image in the fixed
+spawnable set {once/fault/ok/waiter/hello} with
+fixed init grants, dependency exists, no
+self-dependency/cycle, unique name). Shell
+`service define|list|status|start|stop|restart|
+enable|disable` (operator code 79): root any
+unit, other sessions only their own (dependency
+chain included), list visible to all, denial
+spawns/writes nothing. Init supervises inline:
+dependency first, short-lived units waited on
+with bounded on-failure restarts (backoff
+min(2<<n,16), at most 3) and persisted exits,
+long-running ok/waiter pid-tracked with
+kill+wait+record-exit stop; autostart at
+operator-loop entry on production boots only
+(demo accounting untouched). Init text 9 -> 11
+pages, frame claim 21 -> 24, Buddy delta
+130/114/98, ELF mapped-bytes quota 60 KiB.
+Acceptance after exact-commit CI; guest proof
+`scripts/test_service_units_guest.py` passes
+locally and its CI wiring rides the pending
+manual workflow package.
+
 ## Password authentication and login (USR-04, ADR-158, candidate)
 
 Salted iterated SHA-256 password digests persist

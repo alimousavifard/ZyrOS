@@ -177,6 +177,40 @@ pub const PASSWD_ITERATIONS: u32 = 4096;
 /// USR-04 password length contract in bytes.
 pub const PASSWD_MIN_BYTES: usize = 4;
 pub const PASSWD_MAX_BYTES: usize = 64;
+/// SVC-02 (ADR-159) record version carrying a
+/// service-unit table after the password table.
+/// Older kernels class it unsupported (FIX-02) and
+/// never overwrite it. A v8 record always carries
+/// the password table too (possibly empty, when no
+/// password is set yet) so the unit tail offset is
+/// unambiguous; v7 keeps its at-least-one-digest
+/// form and decodes with zero units.
+pub const RECORD_VERSION_V8: u32 = 8;
+/// SVC-02 unit-table marker after the password table.
+pub const UNIT_TABLE_MARKER: u8 = 0x53;
+/// SVC-02: maximum persisted service units. The
+/// 404-byte packed region is the tighter bound when
+/// objects, users, digests and units coexist.
+pub const MAX_UNITS: usize = 4;
+/// SVC-02: maximum unit name length in bytes
+/// (sanitized like user names, see
+/// [`unit_name_is_valid`]).
+pub const UNIT_NAME_MAX_BYTES: usize = 12;
+/// SVC-02 restart policies: never restart, or
+/// restart on a failure exit (nonzero or killed).
+pub const UNIT_POLICY_NEVER: u8 = 0;
+pub const UNIT_POLICY_ON_FAILURE: u8 = 1;
+/// SVC-02: maximum bounded restarts per start.
+pub const UNIT_MAX_RESTARTS: u8 = 3;
+/// SVC-02 `last_exit` sentinel: the unit never ran.
+pub const UNIT_NEVER_RAN: i16 = -1;
+/// SVC-02 spawnable image set (fixed grants live in
+/// init, never user-controlled): once=1, fault=2,
+/// ok=8, waiter=9, hello=11. The kernel validates
+/// the define image byte against this set and the
+/// record validator rejects any other byte, so a
+/// unit can never name an arbitrary image.
+pub const UNIT_IMAGES: [u8; 5] = [1, 2, 8, 9, 11];
 /// USR-02 built-in root uid. Root bypasses mode bits
 /// in access checks; it cannot be disabled.
 pub const ROOT_UID: u16 = 0;
@@ -632,6 +666,64 @@ impl Record {
         })
     }
 
+    /// SVC-02: byte offset of the unit table (v8
+    /// tail after the password table), if present.
+    /// Legacy records (v7 and older) have no unit
+    /// table and decode with zero units.
+    pub fn unit_table_offset(&self) -> Option<usize> {
+        let mut cursor = self.passwd_table_offset()? + 2;
+        cursor += self.passwd_count() * (2 + PASSWD_SALT_BYTES + PASSWD_HASH_BYTES);
+        (cursor < self.objects_len && self.objects[cursor] == UNIT_TABLE_MARKER).then_some(cursor)
+    }
+
+    /// SVC-02: number of persisted service units.
+    pub fn unit_count(&self) -> usize {
+        self.unit_table_offset()
+            .map_or(0, |at| usize::from(self.objects[at + 1]))
+    }
+
+    /// SVC-02: the `index`-th unit, in define order.
+    /// Entry layout: owner uid u16, image u8, flags
+    /// u8 (bit 0 autostart), policy u8, max_restarts
+    /// u8, depends_mask u8 (over unit indices),
+    /// last_exit i16, name_len u8, name.
+    pub fn unit_at(&self, index: usize) -> Option<UnitInfo> {
+        let mut cursor = self.unit_table_offset()? + 2;
+        for entry in 0..self.unit_count() {
+            let name_len = usize::from(self.objects[cursor + 9]);
+            if entry == index {
+                let mut unit = UnitInfo {
+                    owner_uid: u16::from_le_bytes([self.objects[cursor], self.objects[cursor + 1]]),
+                    image: self.objects[cursor + 2],
+                    autostart: self.objects[cursor + 3] & 1 != 0,
+                    policy: self.objects[cursor + 4],
+                    max_restarts: self.objects[cursor + 5],
+                    depends_mask: self.objects[cursor + 6],
+                    last_exit: i16::from_le_bytes([
+                        self.objects[cursor + 7],
+                        self.objects[cursor + 8],
+                    ]),
+                    name_len,
+                    name: [0; UNIT_NAME_MAX_BYTES],
+                };
+                unit.name[..name_len]
+                    .copy_from_slice(&self.objects[cursor + 10..cursor + 10 + name_len]);
+                return Some(unit);
+            }
+            cursor += 10 + name_len;
+        }
+        None
+    }
+
+    /// SVC-02: unit with this exact name, and its
+    /// index (the dependency-mask coordinate).
+    pub fn unit_by_name(&self, name: &[u8]) -> Option<(usize, UnitInfo)> {
+        (0..self.unit_count()).find_map(|index| {
+            let unit = self.unit_at(index)?;
+            (unit.name_bytes() == name).then_some((index, unit))
+        })
+    }
+
     /// USR-04: verify `password` for `name` against
     /// the persisted digest, constant-time. A user
     /// with no digest (every legacy v6 user) classes
@@ -929,6 +1021,31 @@ impl UserInfo {
     }
 }
 
+/// SVC-02 (ADR-159): one persisted service unit.
+/// The image byte names a fixed spawnable image
+/// (grants are fixed in init); `depends_mask` is
+/// over unit indices; `last_exit` is the persisted
+/// wait status of the last completed run, or
+/// [`UNIT_NEVER_RAN`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnitInfo {
+    pub owner_uid: u16,
+    pub image: u8,
+    pub autostart: bool,
+    pub policy: u8,
+    pub max_restarts: u8,
+    pub depends_mask: u8,
+    pub last_exit: i16,
+    pub name_len: usize,
+    pub name: [u8; UNIT_NAME_MAX_BYTES],
+}
+
+impl UnitInfo {
+    pub fn name_bytes(&self) -> &[u8] {
+        &self.name[..self.name_len]
+    }
+}
+
 /// USR-02 built-in identities, present on every mount
 /// (persisted verbatim once a v6 tail is written).
 fn builtin_user(index: usize) -> UserInfo {
@@ -960,6 +1077,56 @@ pub fn user_name_is_valid(name: &[u8]) -> bool {
         && name.iter().all(|&byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
         })
+}
+
+/// SVC-02 unit name contract: sanitized like user
+/// names but at most 12 bytes: first `[a-z]`, rest
+/// `[a-z0-9_-]`, console- and record-safe verbatim.
+pub fn unit_name_is_valid(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name.len() <= UNIT_NAME_MAX_BYTES
+        && name[0].is_ascii_lowercase()
+        && name.iter().all(|&byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+        })
+}
+
+/// SVC-02: whether dependency masks over `count`
+/// units are acyclic. Bounded walk: repeatedly
+/// clear units whose dependencies are all cleared;
+/// anything left is on (or below) a cycle. A mask
+/// naming an index at or past `count`, or the unit
+/// itself, is also rejected. Define only ever adds
+/// a new unit depending on an existing one, so a
+/// cycle cannot form through the operator surface;
+/// this walk is the record validator's and the
+/// define path's defensive proof.
+pub fn unit_masks_acyclic(masks: &[u8; MAX_UNITS], count: usize) -> bool {
+    if count > MAX_UNITS {
+        return false;
+    }
+    let mut remaining: u8 = (1u8 << count) - 1;
+    for (index, &mask) in masks.iter().take(count).enumerate() {
+        if mask & !remaining != 0 || mask & (1u8 << index) != 0 {
+            return false;
+        }
+    }
+    loop {
+        let mut progressed = false;
+        for (index, &mask) in masks.iter().take(count).enumerate() {
+            let bit = 1u8 << index;
+            if remaining & bit != 0 && mask & remaining == 0 {
+                remaining &= !bit;
+                progressed = true;
+            }
+        }
+        if remaining == 0 {
+            return true;
+        }
+        if !progressed {
+            return false;
+        }
+    }
 }
 
 /// USR-02: whether `mode` grants every bit in `bits`
@@ -1381,7 +1548,11 @@ fn validate_user_meta_tail(
     names: &[(&[u8], usize)],
     big_name: &[u8],
     table: &[(VfsKind, &[u8])],
-    with_passwd: bool,
+    // Tail form: 0 = v6 (user/meta only), 1 = v7
+    // (+ password table, at least one digest),
+    // 2 = v8 (+ password table, possibly empty,
+    // + unit table with at least one unit).
+    tail_form: u8,
 ) -> Option<usize> {
     if cursor + 2 > OBJECT_REGION_BYTES || region[cursor] != USER_TABLE_MARKER {
         return None;
@@ -1485,16 +1656,19 @@ fn validate_user_meta_tail(
             }
         }
     }
-    if with_passwd {
+    if tail_form >= 1 {
         // USR-04: password table, one entry per known
         // uid at most; a v7 record always carries at
         // least one digest (the writer only upgrades
-        // on the first set).
+        // on the first set). SVC-02: a v8 record may
+        // carry an empty password table before its
+        // unit table (units defined before any
+        // password was set).
         if cursor + 2 > OBJECT_REGION_BYTES || region[cursor] != PASSWD_TABLE_MARKER {
             return None;
         }
         let entries = usize::from(region[cursor + 1]);
-        if entries == 0 || entries > users {
+        if entries > users || (tail_form == 1 && entries == 0) {
             return None;
         }
         cursor += 2;
@@ -1514,6 +1688,60 @@ fn validate_user_meta_tail(
             }
             seen[index] = uid;
             cursor = end;
+        }
+    }
+    if tail_form == 2 {
+        // SVC-02: unit table. The writer only
+        // upgrades on the first define, so a v8
+        // record always carries at least one unit;
+        // owners are known users, images are in the
+        // spawnable set, names unique, dependency
+        // masks acyclic (self-dep included).
+        if cursor + 2 > OBJECT_REGION_BYTES || region[cursor] != UNIT_TABLE_MARKER {
+            return None;
+        }
+        let units = usize::from(region[cursor + 1]);
+        if units == 0 || units > MAX_UNITS {
+            return None;
+        }
+        cursor += 2;
+        let mut unit_names: [&[u8]; MAX_UNITS] = [&[]; MAX_UNITS];
+        let mut masks = [0u8; MAX_UNITS];
+        for index in 0..units {
+            if cursor + 10 > OBJECT_REGION_BYTES {
+                return None;
+            }
+            let owner = u16::from_le_bytes([region[cursor], region[cursor + 1]]);
+            let image = region[cursor + 2];
+            let flags = region[cursor + 3];
+            let policy = region[cursor + 4];
+            let max_restarts = region[cursor + 5];
+            let mask = region[cursor + 6];
+            let last_exit = i16::from_le_bytes([region[cursor + 7], region[cursor + 8]]);
+            let name_len = usize::from(region[cursor + 9]);
+            let end = cursor + 10 + name_len;
+            if end > OBJECT_REGION_BYTES
+                || flags & !1 != 0
+                || policy != UNIT_POLICY_NEVER && policy != UNIT_POLICY_ON_FAILURE
+                || max_restarts > UNIT_MAX_RESTARTS
+                || last_exit < UNIT_NEVER_RAN
+                || !UNIT_IMAGES.contains(&image)
+                || !user_table[..users]
+                    .iter()
+                    .any(|&(known, _, _, _)| known == owner)
+            {
+                return None;
+            }
+            let name = &region[cursor + 10..end];
+            if !unit_name_is_valid(name) || unit_names[..index].contains(&name) {
+                return None;
+            }
+            unit_names[index] = name;
+            masks[index] = mask;
+            cursor = end;
+        }
+        if !unit_masks_acyclic(&masks, units) {
+            return None;
         }
     }
     Some(cursor)
@@ -1692,7 +1920,11 @@ fn validate_object_region(region: &[u8; OBJECT_REGION_BYTES], version: u32) -> O
                 &names[..count],
                 big_name,
                 &table[..entries],
-                version == RECORD_VERSION_V7,
+                match version {
+                    RECORD_VERSION_V8 => 2,
+                    RECORD_VERSION_V7 => 1,
+                    _ => 0,
+                },
             )?;
         }
     }
@@ -1831,6 +2063,8 @@ pub fn encode_record(record: &Record) -> [u8; SECTOR_BYTES] {
     sector[..8].copy_from_slice(RECORD_MAGIC);
     let version = if record.objects_len == 0 {
         RECORD_VERSION
+    } else if record.unit_count() > 0 {
+        RECORD_VERSION_V8
     } else if record.passwd_count() > 0 {
         RECORD_VERSION_V7
     } else if record.has_user_table() {
@@ -1885,6 +2119,7 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
         && version != RECORD_VERSION_V5
         && version != RECORD_VERSION_V6
         && version != RECORD_VERSION_V7
+        && version != RECORD_VERSION_V8
         && stored_crc == sector_crc(sector)
     {
         return (SlotClass::Unsupported, None);
@@ -1896,7 +2131,8 @@ pub fn decode_sector(sector: &[u8; SECTOR_BYTES]) -> (SlotClass, Option<Record>)
             && version != RECORD_VERSION_V4
             && version != RECORD_VERSION_V5
             && version != RECORD_VERSION_V6
-            && version != RECORD_VERSION_V7)
+            && version != RECORD_VERSION_V7
+            && version != RECORD_VERSION_V8)
         || stored_crc != sector_crc(sector)
     {
         return (SlotClass::Corrupt, None);
@@ -2439,6 +2675,26 @@ enum TailEdit<'a> {
         salt: [u8; PASSWD_SALT_BYTES],
         hash: [u8; PASSWD_HASH_BYTES],
     },
+    /// SVC-02: append one service unit (validated by
+    /// `unit_define_record` before the rebuild).
+    DefineUnit {
+        name: &'a [u8],
+        owner_uid: u16,
+        image: u8,
+        policy: u8,
+        max_restarts: u8,
+        depends_mask: u8,
+    },
+    /// SVC-02: set one unit's autostart flag.
+    SetUnitAutostart {
+        name: &'a [u8],
+        autostart: bool,
+    },
+    /// SVC-02: persist one unit's last exit status.
+    RecordUnitExit {
+        name: &'a [u8],
+        status: i16,
+    },
 }
 
 impl StoreState {
@@ -2969,12 +3225,26 @@ impl StoreState {
         // USR-04 password table: mounted digests are
         // preserved verbatim across every mutation;
         // the tail edit replaces or adds one entry.
-        // No entries and no edit keeps the v6 form.
+        // No entries and no edit keeps the v6 form,
+        // unless SVC-02 units exist (or this edit
+        // creates one): a v8 record always carries
+        // the password table, possibly empty, before
+        // its unit table.
         let replacing = match tail {
             TailEdit::SetPassword { uid, .. } => Some(uid),
             _ => None,
         };
-        if self.record.passwd_count() == 0 && replacing.is_none() {
+        let unit_edit = matches!(
+            tail,
+            TailEdit::DefineUnit { .. }
+                | TailEdit::SetUnitAutostart { .. }
+                | TailEdit::RecordUnitExit { .. }
+        );
+        if self.record.passwd_count() == 0
+            && replacing.is_none()
+            && self.record.unit_count() == 0
+            && !unit_edit
+        {
             return Some(at);
         }
         if at + 2 > OBJECT_REGION_BYTES {
@@ -3013,6 +3283,97 @@ impl StoreState {
         }
         objects[passwd_at] = PASSWD_TABLE_MARKER;
         objects[passwd_at + 1] = entries as u8;
+        // SVC-02 unit table: mounted units are
+        // preserved verbatim across every mutation;
+        // the tail edit appends one unit or rewrites
+        // one unit's autostart/last_exit in place in
+        // the rebuilt region. No units and no edit
+        // keeps the v6/v7 form above.
+        if self.record.unit_count() == 0 && !unit_edit {
+            return Some(at);
+        }
+        if at + 2 > OBJECT_REGION_BYTES {
+            return None;
+        }
+        let unit_at = at;
+        at += 2;
+        let mut units = 0usize;
+        let mut emit_unit = |objects: &mut [u8; OBJECT_REGION_BYTES],
+                             at: &mut usize,
+                             name: &[u8],
+                             owner_uid: u16,
+                             image: u8,
+                             autostart: bool,
+                             policy: u8,
+                             max_restarts: u8,
+                             depends_mask: u8,
+                             last_exit: i16|
+         -> Option<()> {
+            let end = *at + 10 + name.len();
+            if units >= MAX_UNITS || end > OBJECT_REGION_BYTES {
+                return None;
+            }
+            objects[*at..*at + 2].copy_from_slice(&owner_uid.to_le_bytes());
+            objects[*at + 2] = image;
+            objects[*at + 3] = u8::from(autostart);
+            objects[*at + 4] = policy;
+            objects[*at + 5] = max_restarts;
+            objects[*at + 6] = depends_mask;
+            objects[*at + 7..*at + 9].copy_from_slice(&last_exit.to_le_bytes());
+            objects[*at + 9] = name.len() as u8;
+            objects[*at + 10..end].copy_from_slice(name);
+            *at = end;
+            units += 1;
+            Some(())
+        };
+        for index in 0..self.record.unit_count() {
+            let unit = self.record.unit_at(index)?;
+            let (autostart, last_exit) = match tail {
+                TailEdit::SetUnitAutostart { name, autostart } if name == unit.name_bytes() => {
+                    (autostart, unit.last_exit)
+                }
+                TailEdit::RecordUnitExit { name, status } if name == unit.name_bytes() => {
+                    (unit.autostart, status)
+                }
+                _ => (unit.autostart, unit.last_exit),
+            };
+            emit_unit(
+                objects,
+                &mut at,
+                unit.name_bytes(),
+                unit.owner_uid,
+                unit.image,
+                autostart,
+                unit.policy,
+                unit.max_restarts,
+                unit.depends_mask,
+                last_exit,
+            )?;
+        }
+        if let TailEdit::DefineUnit {
+            name,
+            owner_uid,
+            image,
+            policy,
+            max_restarts,
+            depends_mask,
+        } = tail
+        {
+            emit_unit(
+                objects,
+                &mut at,
+                name,
+                owner_uid,
+                image,
+                false,
+                policy,
+                max_restarts,
+                depends_mask,
+                UNIT_NEVER_RAN,
+            )?;
+        }
+        objects[unit_at] = UNIT_TABLE_MARKER;
+        objects[unit_at + 1] = units as u8;
         Some(at)
     }
 
@@ -3536,6 +3897,133 @@ impl StoreState {
                 uid: user.uid,
                 salt,
                 hash,
+            },
+        )
+    }
+
+    /// SVC-02 (ADR-159): define one service unit in
+    /// one append. The owner must be an existing
+    /// enabled user, the image must be in the fixed
+    /// spawnable set, the optional dependency must
+    /// already exist (a self-dependency and any
+    /// dependency cycle are refused by the mask
+    /// walk), and the name must be unique. Every
+    /// refusal appends nothing; capacity (unit count
+    /// or the packed region) is `Full` (`-ENOSPC`).
+    #[inline(never)]
+    pub fn unit_define_record(
+        &self,
+        name: &[u8],
+        owner_uid: u16,
+        image: u8,
+        policy: u8,
+        max_restarts: u8,
+        dep_name: Option<&[u8]>,
+    ) -> Result<Record, FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        if !unit_name_is_valid(name) {
+            return Err(FsError::InvalidName);
+        }
+        if !UNIT_IMAGES.contains(&image)
+            || policy != UNIT_POLICY_NEVER && policy != UNIT_POLICY_ON_FAILURE
+            || max_restarts > UNIT_MAX_RESTARTS
+        {
+            return Err(FsError::InvalidData);
+        }
+        if self.record.unit_by_name(name).is_some() {
+            return Err(FsError::Exists);
+        }
+        let owner = self
+            .record
+            .user_by_uid(owner_uid)
+            .ok_or(FsError::NotFound)?;
+        if owner.disabled {
+            return Err(FsError::PermissionDenied);
+        }
+        let depends_mask = match dep_name {
+            None => 0,
+            Some(dep) => {
+                if dep == name || !unit_name_is_valid(dep) {
+                    return Err(FsError::InvalidData);
+                }
+                let (index, _) = self.record.unit_by_name(dep).ok_or(FsError::NotFound)?;
+                1u8 << index
+            }
+        };
+        if self.record.unit_count() >= MAX_UNITS {
+            return Err(FsError::Full);
+        }
+        // Defensive cycle proof over the would-be
+        // table (define-new + dep-exists already makes
+        // a cycle unformable through this surface).
+        let mut masks = [0u8; MAX_UNITS];
+        for (index, slot) in masks.iter_mut().take(self.record.unit_count()).enumerate() {
+            *slot = self.record.unit_at(index).expect("counted").depends_mask;
+        }
+        masks[self.record.unit_count()] = depends_mask;
+        if !unit_masks_acyclic(&masks, self.record.unit_count() + 1) {
+            return Err(FsError::InvalidData);
+        }
+        self.vfs_table_record(
+            VfsAction::Keep,
+            TailEdit::DefineUnit {
+                name,
+                owner_uid,
+                image,
+                policy,
+                max_restarts,
+                depends_mask,
+            },
+        )
+    }
+
+    /// SVC-02: set one unit's autostart flag in one
+    /// append (idempotent value, still one append so
+    /// the persisted state is always the last-good
+    /// record's).
+    pub fn unit_set_autostart_record(
+        &self,
+        name: &[u8],
+        autostart: bool,
+    ) -> Result<Record, FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        if !unit_name_is_valid(name) {
+            return Err(FsError::InvalidName);
+        }
+        if self.record.unit_by_name(name).is_none() {
+            return Err(FsError::NotFound);
+        }
+        self.vfs_table_record(
+            VfsAction::Keep,
+            TailEdit::SetUnitAutostart { name, autostart },
+        )
+    }
+
+    /// SVC-02: persist one unit's last exit status
+    /// (wait status, 0..=511: exit code or 256+signal)
+    /// in one append.
+    pub fn unit_record_exit_record(&self, name: &[u8], status: u16) -> Result<Record, FsError> {
+        if !self.writable() {
+            return Err(FsError::ReadOnly);
+        }
+        if !unit_name_is_valid(name) {
+            return Err(FsError::InvalidName);
+        }
+        if status > 511 {
+            return Err(FsError::InvalidData);
+        }
+        if self.record.unit_by_name(name).is_none() {
+            return Err(FsError::NotFound);
+        }
+        self.vfs_table_record(
+            VfsAction::Keep,
+            TailEdit::RecordUnitExit {
+                name,
+                status: status as i16,
             },
         )
     }
@@ -5499,5 +5987,153 @@ mod tests {
             recovered.record.authenticate(b"alice", b"rotated-pass"),
             AuthOutcome::Denied
         );
+    }
+
+    #[test]
+    fn svc02_units_v8_legacy_cycle_torn_and_capacity() {
+        let mut slots = [[0u8; SECTOR_BYTES]; SLOT_COUNT];
+        let mut state = StoreState::mount(&scan_slots(&slots));
+        let boot = state.boot_record_with_identity(11).unwrap();
+        slots[state.next_slot] = encode_record(&boot);
+        state.commit_append(boot);
+        for name in [&b"alice"[..], b"bob"] {
+            let (rec, _) = state.user_create_record(name, None).unwrap();
+            slots[state.next_slot] = encode_record(&rec);
+            state.commit_append(rec);
+        }
+        // Legacy v6 record: zero units, never an error.
+        assert_eq!(state.record.unit_count(), 0);
+        // Refusals append nothing (seq is the proof):
+        // bad name/image/policy/restarts, unknown and
+        // self dependency, unknown owner.
+        let seq = state.record.seq;
+        for refused in [
+            state.unit_define_record(b"Bad", 2, 8, 0, 0, None),
+            state.unit_define_record(b"toolongname13", 2, 8, 0, 0, None),
+            state.unit_define_record(b"base", 2, 3, 0, 0, None),
+            state.unit_define_record(b"base", 2, 8, 2, 0, None),
+            state.unit_define_record(b"base", 2, 8, 0, 4, None),
+            state.unit_define_record(b"base", 9, 8, 0, 0, None),
+            state.unit_define_record(b"base", 2, 8, 0, 0, Some(b"ghost")),
+            state.unit_define_record(b"base", 2, 8, 0, 0, Some(b"base")),
+        ] {
+            assert!(refused.is_err());
+        }
+        assert_eq!(state.record.seq, seq);
+        // Define base (ok, never) with no password set:
+        // the record upgrades to v8 with an empty
+        // password table before the unit table.
+        let rec = state
+            .unit_define_record(b"base", 2, 8, UNIT_POLICY_NEVER, 0, None)
+            .unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        assert_eq!(
+            u32::from_le_bytes(slots[state.next_slot][8..12].try_into().unwrap()),
+            RECORD_VERSION_V8
+        );
+        state.commit_append(rec);
+        assert_eq!(state.record.passwd_count(), 0);
+        let (index, base) = state.record.unit_by_name(b"base").unwrap();
+        assert_eq!(index, 0);
+        assert_eq!(
+            (base.owner_uid, base.image, base.autostart, base.last_exit),
+            (2, 8, false, UNIT_NEVER_RAN)
+        );
+        // Duplicate name is Exists; app depends on base.
+        assert_eq!(
+            state.unit_define_record(b"base", 2, 8, 0, 0, None),
+            Err(FsError::Exists)
+        );
+        let rec = state
+            .unit_define_record(b"app", 2, 9, UNIT_POLICY_ON_FAILURE, 2, Some(b"base"))
+            .unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        assert_eq!(state.record.unit_by_name(b"app").unwrap().1.depends_mask, 1);
+        // Cycle proof: hand-built masks 0->1, 1->0 and
+        // a self-mask are rejected by the walk the
+        // record validator and define path share.
+        assert!(!unit_masks_acyclic(&[0b10, 0b01, 0, 0], 2));
+        assert!(!unit_masks_acyclic(&[0b01, 0, 0, 0], 1));
+        assert!(!unit_masks_acyclic(&[0b100, 0, 0, 0], 2));
+        assert!(unit_masks_acyclic(&[0, 0b01, 0b10, 0], 3));
+        // Autostart + last-exit persist across reboot,
+        // and a password set afterwards keeps units.
+        let rec = state.unit_set_autostart_record(b"base", true).unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        let rec = state.unit_record_exit_record(b"app", 270).unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        assert_eq!(
+            state.unit_record_exit_record(b"app", 512),
+            Err(FsError::InvalidData)
+        );
+        assert_eq!(
+            state.unit_set_autostart_record(b"ghost", true),
+            Err(FsError::NotFound)
+        );
+        let rec = state
+            .set_password_record(b"alice", b"correct-horse", [3u8; PASSWD_SALT_BYTES])
+            .unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        assert_eq!(
+            u32::from_le_bytes(slots[state.next_slot][8..12].try_into().unwrap()),
+            RECORD_VERSION_V8
+        );
+        state.commit_append(rec);
+        // Other mutations preserve the unit table.
+        let rec = state.fs_put_record(b"note1", b"hi").unwrap();
+        slots[state.next_slot] = encode_record(&rec);
+        state.commit_append(rec);
+        let mounted = StoreState::mount(&scan_slots(&slots));
+        assert_eq!(mounted.record.unit_count(), 2);
+        assert!(mounted.record.unit_by_name(b"base").unwrap().1.autostart);
+        assert_eq!(
+            mounted.record.unit_by_name(b"app").unwrap().1.last_exit,
+            270
+        );
+        assert_eq!(
+            mounted.record.authenticate(b"alice", b"correct-horse"),
+            AuthOutcome::Ok(2)
+        );
+        // Torn newest unit mutation: last-good units win.
+        let rec = mounted.unit_record_exit_record(b"app", 7).unwrap();
+        let mut torn = slots;
+        torn[mounted.next_slot] = encode_record(&rec);
+        torn[mounted.next_slot][320] ^= 0xff;
+        let recovered = StoreState::mount(&scan_slots(&torn));
+        assert_eq!(
+            recovered.record.unit_by_name(b"app").unwrap().1.last_exit,
+            270
+        );
+        // A hand-corrupted dependency cycle with a
+        // repaired CRC is still not a valid record.
+        let mut cyclic = encode_record(&mounted.record);
+        let unit_at = OBJECTS_OFFSET + mounted.record.unit_table_offset().unwrap();
+        // app (second entry) mask already 0b01; set
+        // base's mask to depend on app: 0->1, 1->0.
+        cyclic[unit_at + 2 + 6] = 0b10;
+        let crc = sector_crc(&cyclic);
+        cyclic[CRC_OFFSET..CRC_OFFSET + 4].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(decode_sector(&cyclic).0, SlotClass::Corrupt);
+        // Capacity: two more units fill the table, the
+        // fifth is Full and appends nothing.
+        let mut state = mounted;
+        for name in [&b"crash"[..], b"once1"] {
+            let rec = state.unit_define_record(name, 3, 2, 1, 3, None).unwrap();
+            state.commit_append(rec);
+        }
+        assert_eq!(state.record.unit_count(), MAX_UNITS);
+        let seq = state.record.seq;
+        assert_eq!(
+            state.unit_define_record(b"fifth", 3, 2, 1, 3, None),
+            Err(FsError::Full)
+        );
+        assert_eq!(state.record.seq, seq);
+        // Disabled owner cannot receive a new unit.
+        let rec = state.user_disable_record(b"bob").unwrap();
+        state.commit_append(rec);
+        assert_eq!(state.record.unit_count(), MAX_UNITS);
     }
 }

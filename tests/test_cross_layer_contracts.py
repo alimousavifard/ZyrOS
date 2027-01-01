@@ -804,7 +804,7 @@ class FsContractTests(unittest.TestCase):
         self.assertEqual(abi["STORE_INSTALL_FORMAT"], 7)
         self.assertEqual(
             (abi["ABI_VERSION_MAJOR"], abi["ABI_VERSION_MINOR"]),
-            (0, 27))
+            (0, 28))
         syscall = read("src/execution/unified_guest/syscall.rs")
         self.assertIn("op == STORE_INSTALL_FORMAT", syscall)
         self.assertIn("check_consent", syscall)
@@ -922,8 +922,9 @@ class FsContractTests(unittest.TestCase):
         abi = abi_consts()
         self.assertEqual(abi["STORE_USERS"], 12)
         self.assertEqual(abi["EACCES"], 13)
-        # USR-04: ABI v0.27 password subops.
-        self.assertEqual(abi["ABI_VERSION_MINOR"], 27)
+        # USR-04: ABI v0.27 password subops; SVC-02
+        # appends v0.28 STORE_UNITS (below).
+        self.assertEqual(abi["ABI_VERSION_MINOR"], 28)
         numbers = read("crates/zyros-abi/src/numbers.rs")
         for pin in ("pub const USER_OP_PASSWD: u8 = 10;",
                     "pub const USER_OP_AUTH: u8 = 11;",
@@ -954,6 +955,45 @@ class FsContractTests(unittest.TestCase):
                      "RECORD_VERSION_V7", "PASSWD_TABLE_MARKER",
                      "fn set_password_record", "fn authenticate",
                      "fn sha256", "fn password_digest"):
+            self.assertIn(name, storage)
+
+
+    def test_service_units_contract_across_layers(self):
+        # SVC-02: service line (79), ABI v0.28
+        # STORE_UNITS, v8 unit table, init supervision.
+        operator = read("src/process/operator.rs")
+        for pin in ("Self::Service => 79,", "fn service_line_is_valid",
+                    "fn unit_name_is_valid"):
+            self.assertIn(pin, operator)
+        init = init_source()
+        for pin in ("79 => service_command(),", "sdk::store_units",
+                    "UNIT_OP_DEFINE", "UNIT_OP_RECORD_EXIT",
+                    "fn service_autostart", "fn start_unit",
+                    "service: denied", "service: autostart "):
+            self.assertIn(pin, init)
+        abi = abi_consts()
+        self.assertEqual(abi["STORE_UNITS"], 13)
+        self.assertEqual(abi["ABI_VERSION_MINOR"], 28)
+        numbers = read("crates/zyros-abi/src/numbers.rs")
+        for pin in ("pub const UNIT_OP_DEFINE: u8 = 1;",
+                    "pub const UNIT_OP_LIST: u8 = 2;",
+                    "pub const UNIT_OP_SET_AUTOSTART: u8 = 3;",
+                    "pub const UNIT_OP_RECORD_EXIT: u8 = 4;"):
+            self.assertIn(pin, numbers)
+        sdk = read("crates/zyros-abi/src/sdk.rs")
+        self.assertIn("pub fn store_units(", sdk)
+        syscall = read("src/execution/unified_guest/syscall.rs")
+        self.assertIn("op == STORE_UNITS", syscall)
+        self.assertIn("handle_store_units", syscall)
+        self.assertIn("[RT-UNITS]", syscall)
+        io = read("src/execution/unified_guest/io.rs")
+        self.assertIn("AppendKind::Units", io)
+        storage = read("src/storage.rs")
+        for name in ("RECORD_VERSION_V8", "UNIT_TABLE_MARKER",
+                     "MAX_UNITS", "fn unit_define_record",
+                     "fn unit_set_autostart_record",
+                     "fn unit_record_exit_record",
+                     "fn unit_masks_acyclic"):
             self.assertIn(name, storage)
 
 

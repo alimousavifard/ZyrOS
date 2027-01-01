@@ -1,10 +1,13 @@
 # ZyrOS ABI & SDK (AD-09)
 
-The user/kernel contract is **frozen at ABI v0.27**
+The user/kernel contract is **frozen at ABI v0.28**
 (ADR-107, appended by ADR-112, ADR-113, ADR-115,
 ADR-116, ADR-118, ADR-119, ADR-120, ADR-122, ADR-124,
-ADR-140, ADR-150, ADR-152, ADR-154, ADR-155 and
-ADR-157). USR-03 appends `getuid` (21), `setuid`
+ADR-140, ADR-150, ADR-152, ADR-154, ADR-155,
+ADR-157, ADR-158 and ADR-159). SVC-02 appends
+no syscall number: it adds the `STORE_UNITS`
+(13) op to `store` (persisted service units,
+init-only). USR-03 appends `getuid` (21), `setuid`
 (22, root-only audited transition) and `spawn_as`
 (23, init/root-only) and makes the store ops
 enforce the caller descriptor uid against
@@ -49,7 +52,7 @@ Rust init (`userspace/init`) runs entirely on the SDK. The single source of trut
 every ring-3 program compile against the same
 constants, so the two sides cannot drift. The
 `zyros-abi` package version tracks the ABI minor
-(`0.27.0` for ABI v0.27, ADR-126); every append
+(`0.28.0` for ABI v0.28, ADR-126); every append
 bumps the package version and this document
 together.
 
@@ -60,8 +63,8 @@ Four distinct numbers; do not conflate them:
 | Number | Value | Source of truth |
 |---|---|---|
 | Kernel package | `0.4.1` | root `Cargo.toml` |
-| ABI protocol | v0.27 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
-| `zyros-abi` package | `0.27.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
+| ABI protocol | v0.28 | `ABI_VERSION_MAJOR/MINOR` in `crates/zyros-abi/src/numbers.rs` |
+| `zyros-abi` package | `0.28.0` | `crates/zyros-abi/Cargo.toml` (tracks ABI minor) |
 | Entry ABI | v1 | `ENTRY_ABI_VERSION` in `crates/zyros-abi/src/numbers.rs` |
 
 ## Compatibility rules
@@ -284,6 +287,20 @@ record v7), 11 auth (init only; uid or
 `-EACCES`/`-ENOENT`/`-EAGAIN` must-set), 12
 secret-next (next console line unechoed, code
 78). Shell `login|logout|passwd` codes 75-77.
+
+SVC-02 service units (ABI v0.28, ADR-159):
+`STORE_UNITS` (13) subops 1 define (arg unit
+name, payload owner uid/image/policy/max
+restarts/dependency name; kernel validates
+owner enabled, image in {1,2,8,9,11}, dependency
+exists, no self-dependency/cycle, unique name),
+2 list (count byte plus
+`name:owner:image:policy:restarts:autostart:dep:last_exit`
+entries), 3 set-autostart, 4 record-exit.
+Init-only; mutations append one v8 record and
+flush before returning. SDK wrapper
+`sdk::store_units`. Shell `service ...` is
+operator code 79.
 
 ## SDK
 

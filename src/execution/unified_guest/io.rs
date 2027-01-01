@@ -297,6 +297,13 @@ pub(super) enum AppendKind {
         arg_len: usize,
         result_len: usize,
     },
+    /// SVC-02: service-unit mutation; completion
+    /// logs the subop name and unit name, answers 0.
+    Units {
+        subop: u8,
+        arg: [u8; crate::storage::UNIT_NAME_MAX_BYTES],
+        arg_len: usize,
+    },
 }
 
 /// One record append in flight (write, then flush,
@@ -1126,6 +1133,27 @@ pub(super) fn service(context: &mut UnifiedContext) {
                     serial::write_dec_u64(context.store.record.meta_count() as u64);
                     serial::write_str(" flushed=1\r\n");
                     result_len as u64
+                }
+                AppendKind::Units {
+                    subop,
+                    arg,
+                    arg_len,
+                } => {
+                    serial::write_str("[RT-UNITS] op=");
+                    serial::write_str(match subop {
+                        1 => "define",
+                        3 => "set-autostart",
+                        4 => "record-exit",
+                        _ => "units",
+                    });
+                    serial::write_str(" result=ok seq=");
+                    serial::write_dec_u64(context.store.record.seq);
+                    serial::write_str(" arg=");
+                    serial::write_str(core::str::from_utf8(&arg[..arg_len]).unwrap_or("?"));
+                    serial::write_str(" units=");
+                    serial::write_dec_u64(context.store.record.unit_count() as u64);
+                    serial::write_str(" flushed=1\r\n");
+                    0
                 }
                 AppendKind::FsDelete { name, name_len } => {
                     serial::write_str("[RT-STORE-FS] op=delete result=ok seq=");
