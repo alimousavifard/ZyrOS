@@ -149,6 +149,7 @@ Current implementation status is maintained in [STATUS.md](../STATUS.md). Histor
 | [150](ADR-150-gpt-repair.md) | Consent-gated primary-GPT repair from backup, header last, ABI v0.22 | Candidate |
 | [151](ADR-151-store-capacity.md) | Store capacity scaling: journal-recorded slots up to 1024, legacy 16 exact | Candidate |
 | [152](ADR-152-big-objects.md) | Multi-sector named objects: v4 descriptor, chunk chain, header last, ABI v0.23 | Candidate |
+| [153](ADR-153-guest-proof-verification.md) | Storage guest-proof verification: MMIO mapping, NVMe queue alignment, format-boot boot_count, accounting shapes, owner-applied CI bundle | Candidate |
 | [142](ADR-142-store-identity.md) | Provision the store identity from the install-plan identity; idempotent reuse, mismatch/duplicate fail closed | Candidate |
 | [141](ADR-141-data-store-mount.md) | Mount the named-object store on the formatted data partition; checked slot-to-LBA region, slot erase inside the format journal | Candidate |
 | [140](ADR-140-install-format.md) | Consent-gated journaled data-partition format inside the partitioned mount; exact consent line, two header sectors, power-loss classification, ABI v0.21 | Candidate |

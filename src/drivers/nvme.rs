@@ -28,12 +28,17 @@ const SPIN_BUDGET: u32 = 5_000_000;
 /// DMA layout in two claimed frames: admin SQ, admin
 /// CQ, I/O SQ, I/O CQ (1 KiB each, depth <= 16), then
 /// one 4 KiB data page (Identify / sector reads).
-pub(crate) const DMA_BYTES: u64 = 8192;
+// STO-20: queue base addresses must be page-aligned
+// (ASQ/ACQ low 12 bits are reserved; the packed 1 KiB
+// layout set them and QEMU raised CSTS.CFS). Each queue
+// and the data page get their own frame: 5 frames used
+// of the order-3 (8-frame) claim.
+pub(crate) const DMA_BYTES: u64 = 20480;
 const OFF_ADMIN_SQ: u64 = 0;
-const OFF_ADMIN_CQ: u64 = 1024;
-const OFF_IO_SQ: u64 = 2048;
-const OFF_IO_CQ: u64 = 3072;
-const OFF_DATA: u64 = 4096;
+const OFF_ADMIN_CQ: u64 = 4096;
+const OFF_IO_SQ: u64 = 8192;
+const OFF_IO_CQ: u64 = 12288;
+const OFF_DATA: u64 = 16384;
 const MAX_DEPTH: u32 = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -289,7 +294,7 @@ fn spin_until(mut ready: impl FnMut() -> bool) -> bool {
 #[inline(never)]
 pub(crate) fn discover(
     hhdm: u64,
-    mmio_mapped: impl Fn(u64) -> bool,
+    mut mmio_mapped: impl FnMut(u64) -> bool,
 ) -> Result<Controller, NvmeClass> {
     let _ = hhdm;
     let mut found = None;

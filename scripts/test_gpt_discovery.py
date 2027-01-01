@@ -98,7 +98,14 @@ def exercise(build, name, image, markers):
             raise SystemExit(f"{name}: missing {marker!r} in guest log")
     if b" mount=partitioned " not in log:
         raise SystemExit(f"{name}: store not mounted partitioned")
-    if b"[RT-STORE-WRITE] seq=" in log or b"[RT-STORE-FLUSH]" in log:
+    # STO-20: the power-stop flush record and the
+    # refused-write record are accounting only; a real
+    # store write carries seq= and a real flush is not
+    # class=power-stop.
+    if b"[RT-STORE-WRITE] seq=" in log or (
+            b"[RT-STORE-FLUSH]" in log
+            and b"[RT-STORE-FLUSH] seq=0 boot_count=0 "
+                b"class=power-stop" not in log):
         raise SystemExit(f"{name}: store write/flush reached GPT disk")
     after = hashlib.sha256(disk_path.read_bytes()).hexdigest()
     if after != before:

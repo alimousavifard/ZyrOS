@@ -66,8 +66,8 @@ def absent_variant(serial):
                   "tx_reap_skips"):
         serial = re.sub(field + r"=\d+", field + "=0", serial)
     serial = serial.replace(
-        "buddy_free_after=64777 buddy_delta=122",
-        "buddy_free_after=64793 buddy_delta=106")
+        "buddy_free_after=64775 buddy_delta=124",
+        "buddy_free_after=64791 buddy_delta=108")
     serial = serial.replace(
         "net_present=1 net_tx=21 net_rx=27 net_drops=0 "
         "net_eperm=2 net_status=4 net_mac=2 net_dma_frames=16",
@@ -153,25 +153,25 @@ class NetworkCheckerTests(unittest.TestCase):
             serial = GOOD.replace("rx_queue_size=256", "rx_queue_size=1024")
             serial = serial.replace("tx_queue_size=256", f"tx_queue_size={tx_size}")
             serial = serial.replace("dma_frames=16", "dma_frames=" + frames)
-            serial = serial.replace("buddy_delta=122", f"buddy_delta={122 + extra}")
+            serial = serial.replace("buddy_delta=124", f"buddy_delta={124 + extra}")
             serial = re.sub(
                 r"(buddy_free_(?:before|after)=)(\d+)",
                 lambda m: m.group(1) + str(int(m.group(2)) - extra)
                 if int(m.group(2)) <= 64777 else m.group(0), serial)
-            self.assertEqual(check_runtime(serial)["buddy_delta"], 122 + extra)
+            self.assertEqual(check_runtime(serial)["buddy_delta"], 124 + extra)
 
     def test_present_nic_passes(self):
         self.assertEqual(check_network(GOOD, 64899), 1)
         evidence = check_runtime(GOOD)
         self.assertEqual(evidence["net_present"], 1)
-        self.assertEqual(evidence["buddy_delta"], 122)
+        self.assertEqual(evidence["buddy_delta"], 124)
 
     def test_absent_nic_demo_still_passes(self):
         absent = absent_variant(GOOD)
         self.assertEqual(check_network(absent, 64899), 0)
         evidence = check_runtime(absent)
         self.assertEqual(evidence["net_present"], 0)
-        self.assertEqual(evidence["buddy_delta"], 106)
+        self.assertEqual(evidence["buddy_delta"], 108)
 
     def test_mutations_rejected(self):
         mutations = [
@@ -188,7 +188,7 @@ class NetworkCheckerTests(unittest.TestCase):
             ("net_send_eperm=1", "net_send_eperm=0"),
             ("net_tx=21", "net_tx=20"),
             ("net_dma_frames=16", "net_dma_frames=0"),
-            ("buddy_delta=122", "buddy_delta=110"),
+            ("buddy_delta=124", "buddy_delta=110"),
             ("net_mac=2", "net_mac=1"),
             ("[RT-NET-FRAME] pid=32 dir=rx len=74",
              "[RT-NET-FRAME] pid=32 dir=rx len=73"),
@@ -207,7 +207,7 @@ class NetworkCheckerTests(unittest.TestCase):
         for old, new in [
             ("class=absent detail=0", "class=absent detail=4161"),
             ("result=absent tx=0", "result=absent tx=1"),
-            ("buddy_delta=106", "buddy_delta=122"),
+            ("buddy_delta=108", "buddy_delta=124"),
         ]:
             with self.subTest(old=old):
                 self.assertIn(old, absent)

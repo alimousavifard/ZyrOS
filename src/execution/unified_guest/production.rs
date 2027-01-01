@@ -1125,6 +1125,85 @@ fn nvme_record(
     serial::write_str("\r\n");
 }
 
+/// STO-20: map device MMIO pages into the HHDM window.
+/// Firmware/Limine HHDM covers RAM, not PCI BARs, so the
+/// AHCI ABAR and NVMe BAR0 were `mmio-unmapped` on q35
+/// and no guest proof ever reached the device. Walk the
+/// production root (the init root shares its HHDM PDPT),
+/// claim zeroed table frames from Buddy where a level is
+/// missing (retained, counted in store DMA accounting),
+/// and install present/RW/NX/PCD/PWT leaves. Existing
+/// leaves are left untouched. Returns false on any
+/// inconsistency; the caller then classifies unmapped
+/// and never dereferences the BAR.
+#[cfg(zyros_runtime)]
+fn ensure_mmio_mapped<S: MemoryRegionSource>(
+    manager: &mut ClaimedBuddyZoneManager<'_, '_, '_, '_, '_, S>,
+    hhdm_offset: u64,
+    root_phys: u64,
+    phys: u64,
+    pages: u64,
+    claimed: &mut u64,
+) -> bool {
+    const ADDR_MASK: u64 = 0x000f_ffff_ffff_f000;
+    // Present | writable | PWT | PCD | NX (UC- via PAT).
+    const LEAF: u64 = 1 | (1 << 1) | (1 << 3) | (1 << 4) | (1 << 63);
+    // Present | writable for intermediate tables.
+    const TABLE: u64 = 1 | (1 << 1);
+    if !phys.is_multiple_of(PAGE_BYTES) || pages == 0 || pages > 8 {
+        return false;
+    }
+    for page in 0..pages {
+        let target = phys + page * PAGE_BYTES;
+        let va = hhdm_offset + target;
+        let mut table = root_phys;
+        for (level, shift) in [39u32, 30, 21, 12].into_iter().enumerate() {
+            let index = (va >> shift) & 0x1ff;
+            let entry = hhdm_read_u64(hhdm_offset, table, index * 8);
+            if level == 3 {
+                if entry & 1 != 0 {
+                    if entry & ADDR_MASK != target {
+                        return false;
+                    }
+                } else {
+                    hhdm_write_u64(hhdm_offset, table, index * 8, target | LEAF);
+                }
+                break;
+            }
+            if entry & 1 != 0 {
+                if entry & (1 << 7) != 0 {
+                    // Large-page leaf already covers it.
+                    break;
+                }
+                table = entry & ADDR_MASK;
+                continue;
+            }
+            let allocation = match manager.allocate(0, None) {
+                Ok(Some(allocation)) if allocation.frame_count() == 1 => allocation,
+                _ => return false,
+            };
+            let frame = allocation.physical_start();
+            // SAFETY: exclusively claimed Buddy frame,
+            // zeroed through the audited HHDM before it is
+            // linked; retained for the boot (forgotten).
+            unsafe {
+                core::ptr::write_bytes((hhdm_offset + frame) as *mut u8, 0, PAGE_BYTES as usize);
+            }
+            #[allow(clippy::forget_non_drop)]
+            core::mem::forget(allocation);
+            *claimed += 1;
+            hhdm_write_u64(hhdm_offset, table, index * 8, frame | TABLE);
+            table = frame;
+        }
+        // SAFETY: invalidate the just-installed HHDM leaf
+        // on this CPU; no other CPU runs the guest yet.
+        unsafe {
+            core::arch::asm!("invlpg [{}]", in(reg) va, options(nostack, preserves_flags));
+        }
+    }
+    true
+}
+
 #[cfg(zyros_runtime)]
 #[inline(never)]
 pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
@@ -1494,7 +1573,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
         mut store_state,
         mut store_valid_slots,
         mut store_corrupt_slots,
-        store_dma_frames,
+        mut store_dma_frames,
         store_buddy_after,
         gpt_outcome,
         esp_outcome,
@@ -2104,7 +2183,14 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     {
         use crate::drivers::ahci::{self, AhciClass};
         let mapped = |abar: u64| {
-            walk_leaf(hhdm_offset, root, hhdm_offset + abar).is_some_and(|entry| entry & 1 != 0)
+            ensure_mmio_mapped(
+                manager,
+                hhdm_offset,
+                production_root,
+                abar,
+                2,
+                &mut store_dma_frames,
+            )
         };
         match ahci::discover(hhdm_offset, mapped) {
             Err(class) => {
@@ -2116,6 +2202,10 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                 let claimed = manager.allocate(0, None);
                 match claimed {
                     Ok(Some(allocation)) if allocation.frame_count() == 1 => {
+                        // STO-20: retained session DMA frame
+                        // joins store DMA accounting so the
+                        // final Buddy delta reconciles.
+                        store_dma_frames += 1;
                         let dma = DeviceDma::new([allocation]);
                         let dma_phys = dma.address(0);
                         let opened = ahci::Session::open(
@@ -2229,7 +2319,7 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     // STO-13/14 (ADR-146/147): NVMe probe + GPT/ESP/
     // install-plan discovery over bounded NVMe sector
     // reads, mirroring AHCI. Discovery is config reads
-    // only; two DMA frames are claimed (and retained)
+    // only; eight DMA frames are claimed (and retained)
     // only when a controller exists, so diskless boots
     // keep exact Buddy accounting.
     // STO-16 (ADR-149): when no virtio or AHCI plan
@@ -2241,7 +2331,14 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
     {
         use crate::drivers::nvme;
         let mapped = |bar0: u64| {
-            walk_leaf(hhdm_offset, root, hhdm_offset + bar0).is_some_and(|entry| entry & 1 != 0)
+            ensure_mmio_mapped(
+                manager,
+                hhdm_offset,
+                production_root,
+                bar0,
+                4,
+                &mut store_dma_frames,
+            )
         };
         match nvme::discover(hhdm_offset, mapped) {
             Err(class) => {
@@ -2250,9 +2347,10 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                 serial::write_str(" writes=refused\r\n");
             }
             Ok(controller) => {
-                let claimed = manager.allocate(1, None);
+                let claimed = manager.allocate(3, None);
                 match claimed {
-                    Ok(Some(allocation)) if allocation.frame_count() == 2 => {
+                    Ok(Some(allocation)) if allocation.frame_count() == 8 => {
+                        store_dma_frames += 8;
                         let dma = DeviceDma::new([allocation]);
                         let dma_phys = dma.address(0);
                         let opened = nvme::Session::open(
@@ -3227,6 +3325,9 @@ pub(in crate::execution) fn run_production<S: MemoryRegionSource>(
                     // STO-01: absent device is the degraded
                     // boot shape, not an invariant break.
                     || !(context.store_dev.present()
+                        // STO-20: an AHCI/NVMe session store
+                        // mounts with no virtio device.
+                        || install_workspace().session_store
                         || context.store.mount_state
                             == crate::storage::MountState::Absent)
                     || (context.store.writable() && context.store.record.node_id == 0)

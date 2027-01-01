@@ -149,7 +149,7 @@ pub(crate) fn parse_identify(data: &[u8; 512]) -> Result<Identify, AhciClass> {
         };
     }
     // Model words are byte-swapped pairs.
-    for pair in model.chunks_exact_mut(2) {
+    for pair in model.as_chunks_mut::<2>().0 {
         pair.swap(0, 1);
     }
     let lba48 = word(83) & 0x0400 != 0;
@@ -261,7 +261,7 @@ fn spin_until(mut ready: impl FnMut() -> bool) -> bool {
 #[inline(never)]
 pub(crate) fn discover(
     hhdm: u64,
-    mmio_mapped: impl Fn(u64) -> bool,
+    mut mmio_mapped: impl FnMut(u64) -> bool,
 ) -> Result<Controller, AhciClass> {
     let mut found = None;
     'scan: for slot in 0..32u64 {

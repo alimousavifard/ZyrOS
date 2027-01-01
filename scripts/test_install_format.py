@@ -172,7 +172,7 @@ def main():
         build, "corrupt", corrupt,
         [(consent, b"install: busy")],
         [b"[INFO] install-state state=corrupt generation=0 "
-         b"identity=unknown class=header-crc",
+         b"identity=unknown slots=0 class=header-crc",
          b"[INFO] install-format result=refused class=header-crc writes=0"],
     )
     if after != corrupt:

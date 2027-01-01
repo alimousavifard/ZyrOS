@@ -731,8 +731,7 @@ fn parse_format_slot(plan: &Plan, sector: &[u8; FORMAT_SECTOR_BYTES], slot: u8) 
     } else {
         recorded_capacity
     };
-    if slot_capacity < LEGACY_SLOT_CAPACITY
-        || slot_capacity > MAX_SLOT_CAPACITY
+    if !(LEGACY_SLOT_CAPACITY..=MAX_SLOT_CAPACITY).contains(&slot_capacity)
         || u64::from(slot_capacity) > data.size_sectors().saturating_sub(2)
     {
         return SlotParse::Corrupt("capacity");

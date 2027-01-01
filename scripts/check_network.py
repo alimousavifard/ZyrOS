@@ -81,6 +81,11 @@ STORE_GEOMETRY = re.compile(
     r"\[RT-STORE-BASE\] [^\n]*? queue_size=(\d+) dma_frames=(\d+) ")
 # USR-01: Rust init claim 14 frames (blob was 10).
 PRE_DEVICE_FRAMES = 64 + 16 + 5 + 16
+# STO-20: mapping the q35 AHCI ABAR into the HHDM claims
+# two retained page-table frames after the net claim;
+# they join store DMA accounting, so the final Buddy
+# delta carries them on top of the device geometry.
+MMIO_TABLE_FRAMES = 2
 
 
 class CheckError(Exception):
@@ -188,7 +193,8 @@ def check_network(serial, buddy_free_before=None):
         require(42 <= int(selftest.group(2)) <= 64,
                 "ARP reply length outside the padded class")
         require(tx == 21 and rx == 27 and dma_frames == expected_frames
-                and buddy_delta == (disk_delta + expected_frames),
+                and buddy_delta == (disk_delta + MMIO_TABLE_FRAMES
+                                + expected_frames),
                 "present-NIC result counters/delta wrong")
         # Exact netsvc frame sequence per run (pid 28,
         # then pid 32 after kill/restart; SVC-01 oksvc
@@ -234,7 +240,7 @@ def check_network(serial, buddy_free_before=None):
         require(NET_SELFTEST_ABSENT in serial,
                 "absent self-test record wrong")
         require(tx == 0 and rx == 0 and dma_frames == 0
-                and buddy_delta == disk_delta,
+                and buddy_delta == disk_delta + MMIO_TABLE_FRAMES,
                 "absent-NIC result counters/delta wrong")
         require(frames == [],
                 "absent-NIC boot carries frame records")
